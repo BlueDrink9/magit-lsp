@@ -2525,7 +2525,7 @@ def prepare_publication_runtime(event_path):
         'run_id': str(run_id), 'run_attempt': producing_attempt, 'event': RUN_EVENT,
         'version': original_ref[1:], 'target': ASSET, 'original_ref': tag_ref,
         'lock_hashes': {name: source_locks[name]
-                        for name in ('Cargo.lock', 'flake.lock')},
+                        for name in SOURCE_LOCK_FILES},
         'toolchain': {'rust': RELEASE_TOOLCHAIN},
     }
     validate_manifest_binding(manifest, trusted)
@@ -4129,8 +4129,7 @@ def run_self_tests():
             fail(f'self-test: the {name} source fixture must differ from the '
                  'publisher checkout')
     runtime_manifest = manifest_fixture(
-        lock_hashes={name: source_lock_hashes[name]
-                     for name in ('Cargo.lock', 'flake.lock')},
+        lock_hashes=dict(source_lock_hashes),
         archive_sha256=hashlib.sha256(tar_stream.getvalue()).hexdigest(),
         executable_sha256=hashlib.sha256(executable).hexdigest())
     runtime_manifest_bytes = json.dumps(runtime_manifest).encode()
@@ -4866,78 +4865,83 @@ def run_self_tests():
                 if handoff_path.exists():
                     fail(f'self-test: {description} must fail before the handoff')
             runtime_overrides.clear()
-            # A native manifest whose locks name another revision is rejected
-            # against the bound source even though its bytes are self-coherent.
-            mismatched_native_manifest = dict(
-                runtime_manifest,
-                lock_hashes={**runtime_manifest['lock_hashes'],
-                             'Cargo.lock': '0' * 64})
-            mismatched_native_bytes = json.dumps(mismatched_native_manifest).encode()
-            mismatched_native_assets = dict(
-                runtime_assets, **{
-                    'release-manifest.json': mismatched_native_bytes,
-                    'release-manifest.json.sha256':
-                        f'{hashlib.sha256(mismatched_native_bytes).hexdigest()}  '
-                        'release-manifest.json\n'.encode()})
-            mismatched_native_zip = zip_bytes(mismatched_native_assets)
-            mismatched_native_identity = dict(
-                runtime_identity,
-                artifact_digest='sha256:' +
-                hashlib.sha256(mismatched_native_zip).hexdigest())
-            mismatched_native_identity_zip = zip_bytes(
-                {'upload-identity.json': json.dumps(
-                    mismatched_native_identity).encode()})
-            runtime_zip_bytes['100'] = mismatched_native_zip
-            runtime_zip_bytes['101'] = mismatched_native_identity_zip
-            runtime_coherent_artifacts[0]['digest'] = \
-                mismatched_native_identity['artifact_digest']
-            runtime_coherent_artifacts[1]['digest'] = (
-                'sha256:' + hashlib.sha256(
-                    mismatched_native_identity_zip).hexdigest())
-            with patch.object(sys.modules[__name__], 'fetch_api', runtime_fetch), \
-                    patch.object(runtime_transport_module, 'request', runtime_transport):
-                expect_check('runtime collector rejects manifest locks from another '
-                             'source', prepare_publication_runtime, str(event_path),
-                             expected='lock_hashes differ from the bound release source')
-            runtime_zip_bytes['100'] = runtime_candidate_zip
-            runtime_zip_bytes['101'] = runtime_identity_zip
-            runtime_coherent_artifacts[0]['digest'] = runtime_identity['artifact_digest']
-            runtime_coherent_artifacts[1]['digest'] = (
-                'sha256:' + hashlib.sha256(runtime_identity_zip).hexdigest())
-            # The same holds for the VSIX manifest's source lock map.
-            mismatched_vsix_manifest = dict(
-                vsix_manifest,
-                lock_hashes={**vsix_manifest['lock_hashes'],
-                             'clients/vscode/pnpm-lock.yaml': '0' * 64})
-            mismatched_vsix_zip = zip_bytes({
-                vsix_name: vsix_bytes,
-                'vsix-manifest.json': json.dumps(
-                    mismatched_vsix_manifest).encode()})
-            mismatched_vsix_identity = dict(
-                runtime_vsix_identity,
-                artifact_digest='sha256:' +
-                hashlib.sha256(mismatched_vsix_zip).hexdigest())
-            mismatched_vsix_identity_zip = zip_bytes(
-                {'vsix-upload-identity.json': json.dumps(
-                    mismatched_vsix_identity).encode()})
-            runtime_zip_bytes['102'] = mismatched_vsix_zip
-            runtime_zip_bytes['103'] = mismatched_vsix_identity_zip
-            runtime_coherent_artifacts[2]['digest'] = \
-                mismatched_vsix_identity['artifact_digest']
-            runtime_coherent_artifacts[3]['digest'] = (
-                'sha256:' + hashlib.sha256(
-                    mismatched_vsix_identity_zip).hexdigest())
-            with patch.object(sys.modules[__name__], 'fetch_api', runtime_fetch), \
-                    patch.object(runtime_transport_module, 'request', runtime_transport):
-                expect_check('runtime collector rejects VSIX locks from another '
-                             'source', prepare_publication_runtime, str(event_path),
-                             expected='VSIX manifest provenance does not match')
-            runtime_zip_bytes['102'] = runtime_vsix_zip
-            runtime_zip_bytes['103'] = runtime_vsix_identity_zip
-            runtime_coherent_artifacts[2]['digest'] = \
-                runtime_vsix_identity['artifact_digest']
-            runtime_coherent_artifacts[3]['digest'] = (
-                'sha256:' + hashlib.sha256(runtime_vsix_identity_zip).hexdigest())
+            # Each bound lockfile is checked in turn: a native manifest naming
+            # another revision for any one lock is rejected against the bound
+            # source even though its bytes are self-coherent.
+            for corrupted_lock in SOURCE_LOCK_FILES:
+                mismatched_native_manifest = dict(
+                    runtime_manifest,
+                    lock_hashes={**runtime_manifest['lock_hashes'],
+                                 corrupted_lock: '0' * 64})
+                mismatched_native_bytes = json.dumps(mismatched_native_manifest).encode()
+                mismatched_native_assets = dict(
+                    runtime_assets, **{
+                        'release-manifest.json': mismatched_native_bytes,
+                        'release-manifest.json.sha256':
+                            f'{hashlib.sha256(mismatched_native_bytes).hexdigest()}  '
+                            'release-manifest.json\n'.encode()})
+                mismatched_native_zip = zip_bytes(mismatched_native_assets)
+                mismatched_native_identity = dict(
+                    runtime_identity,
+                    artifact_digest='sha256:' +
+                    hashlib.sha256(mismatched_native_zip).hexdigest())
+                mismatched_native_identity_zip = zip_bytes(
+                    {'upload-identity.json': json.dumps(
+                        mismatched_native_identity).encode()})
+                runtime_zip_bytes['100'] = mismatched_native_zip
+                runtime_zip_bytes['101'] = mismatched_native_identity_zip
+                runtime_coherent_artifacts[0]['digest'] = \
+                    mismatched_native_identity['artifact_digest']
+                runtime_coherent_artifacts[1]['digest'] = (
+                    'sha256:' + hashlib.sha256(
+                        mismatched_native_identity_zip).hexdigest())
+                with patch.object(sys.modules[__name__], 'fetch_api', runtime_fetch), \
+                        patch.object(runtime_transport_module, 'request', runtime_transport):
+                    expect_check(f'runtime collector rejects native manifest lock '
+                                 f'{corrupted_lock} from another source',
+                                 prepare_publication_runtime, str(event_path),
+                                 expected='lock_hashes differ from the bound release source')
+                runtime_zip_bytes['100'] = runtime_candidate_zip
+                runtime_zip_bytes['101'] = runtime_identity_zip
+                runtime_coherent_artifacts[0]['digest'] = runtime_identity['artifact_digest']
+                runtime_coherent_artifacts[1]['digest'] = (
+                    'sha256:' + hashlib.sha256(runtime_identity_zip).hexdigest())
+            # The same holds for each lock in the VSIX manifest's source map.
+            for corrupted_lock in SOURCE_LOCK_FILES:
+                mismatched_vsix_manifest = dict(
+                    vsix_manifest,
+                    lock_hashes={**vsix_manifest['lock_hashes'],
+                                 corrupted_lock: '0' * 64})
+                mismatched_vsix_zip = zip_bytes({
+                    vsix_name: vsix_bytes,
+                    'vsix-manifest.json': json.dumps(
+                        mismatched_vsix_manifest).encode()})
+                mismatched_vsix_identity = dict(
+                    runtime_vsix_identity,
+                    artifact_digest='sha256:' +
+                    hashlib.sha256(mismatched_vsix_zip).hexdigest())
+                mismatched_vsix_identity_zip = zip_bytes(
+                    {'vsix-upload-identity.json': json.dumps(
+                        mismatched_vsix_identity).encode()})
+                runtime_zip_bytes['102'] = mismatched_vsix_zip
+                runtime_zip_bytes['103'] = mismatched_vsix_identity_zip
+                runtime_coherent_artifacts[2]['digest'] = \
+                    mismatched_vsix_identity['artifact_digest']
+                runtime_coherent_artifacts[3]['digest'] = (
+                    'sha256:' + hashlib.sha256(
+                        mismatched_vsix_identity_zip).hexdigest())
+                with patch.object(sys.modules[__name__], 'fetch_api', runtime_fetch), \
+                        patch.object(runtime_transport_module, 'request', runtime_transport):
+                    expect_check(f'runtime collector rejects VSIX manifest lock '
+                                 f'{corrupted_lock} from another source',
+                                 prepare_publication_runtime, str(event_path),
+                                 expected='VSIX manifest provenance does not match')
+                runtime_zip_bytes['102'] = runtime_vsix_zip
+                runtime_zip_bytes['103'] = runtime_vsix_identity_zip
+                runtime_coherent_artifacts[2]['digest'] = \
+                    runtime_vsix_identity['artifact_digest']
+                runtime_coherent_artifacts[3]['digest'] = (
+                    'sha256:' + hashlib.sha256(runtime_vsix_identity_zip).hexdigest())
             # A partial re-run: the event and run document report attempt 2, the
             # mandatory jobs mix superseded attempt-1 rows with attempt-2 re-runs,
             # the native lane re-uploaded its candidate under a new id at attempt
