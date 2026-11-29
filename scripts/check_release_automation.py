@@ -619,11 +619,16 @@ def check_uploads(block, target, context, experimental):
                    'release-manifest.json.sha256'):
         if not any(path.endswith(suffix) for path in paths):
             fail(f'build workflow: {context} must upload the explicit {suffix} file')
-    identity_uploads = [path for step in steps
-                        for path in step_uploads(step, context)[1]
-                        if path == UPLOAD_IDENTITY_FILE]
-    if not identity_uploads:
+    identity_steps = [step for step in steps
+                      if UPLOAD_IDENTITY_FILE in step_uploads(step, context)[1]]
+    if not identity_steps:
         fail(f'build workflow: {context} must upload {UPLOAD_IDENTITY_FILE!r}')
+    identity_name, _ = step_uploads(identity_steps[0], context)
+    expected_identity_name = (f'{ARTIFACT_NAME}-identity' if not experimental
+                              else '${{ matrix.artifact }}-identity')
+    if identity_name != expected_identity_name:
+        fail(f'build workflow: {context} identity artifact {identity_name!r} '
+             f'must be named {expected_identity_name!r}')
 
     identity_step = job_step(block, 'steps.upload.outputs.artifact-id', context)
     identity_env = step_environment(identity_step, context)
@@ -5364,6 +5369,11 @@ def run_self_tests():
               (('          name: linux-x86_64-gnu-release-candidate',
                 '          name: release-candidate', 1),),
               'expected \'linux-x86_64-gnu-release-candidate\''),
+             ('build workflow renaming the fallback identity artifact',
+              (('          name: linux-x86_64-gnu-release-candidate-identity',
+                '          name: linux-x86_64-gnu-identity', 1),),
+              "identity artifact 'linux-x86_64-gnu-identity' must be named "
+              "'linux-x86_64-gnu-release-candidate-identity'"),
              ('build workflow selecting an experimental artifact for production',
               (('          name: linux-x86_64-gnu-release-candidate',
                 '          name: native-linux-x86_64-gnu-experimental', 1),),
