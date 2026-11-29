@@ -45,7 +45,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
     7. Version compatibility: what the package-version warning compares, what bumps `protocolVersion`, and what compatibility promise the Apache-2.0 protocol makes.
     8. Semantic-token legend and `tokenTypeGroups`: where documented, or add a link.
     9. Conformance: how an external author checks a client (example replay, conformance scenarios), and whether either runs against an external client.
-    10. Plain gaps: document exactly what "the server's manual open instruction" says (the Helix reference relies on it). The source request ended mid-item; finish this acceptance before planning.
+    10. Plain gaps: what exactly "the server's manual open instruction" says (the Helix reference relies on it), what `presentation_files` accepts, and whether `docs/plain-support.md` fully answers "which commands work at which level".
+    11. Secret prompts and repo-config trust: what a client must do.
+  - **Verify:** `make docs-check`. Each added statement carries its evidence in the commit message.
 
 - [ ] **T125 — VS Code: move switch arguments into a second menu.** User-directed (2026-11-29), not planned yet. With switch lists now present, the scroll menu is too long. Hide switch arguments behind a second menu opened by the preceding key (for example `-` or `=`), keeping the main menu shorter.
 - [ ] **T126 — VS Code: experiment with menus rendered in the document.** User-directed (2026-11-29), not planned yet. Add a user setting to choose document-text rendering of keys and menus instead of the native VS Code picker. In this mode the VS Code client passes keys through to the server rather than handling them itself.
