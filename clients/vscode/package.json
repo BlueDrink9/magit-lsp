@@ -1274,7 +1274,7 @@
           "enumDescriptions": [
             "Use an explicit server path, then a matching binary on PATH, then the pinned managed release.",
             "Use an explicit server path or a matching binary on PATH and never download.",
-            "Always use the pinned managed release, ignoring the server path."
+            "Use an explicit server path, otherwise the pinned managed release."
           ],
           "default": "auto",
           "scope": "machine",

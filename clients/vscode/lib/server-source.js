@@ -134,9 +134,10 @@ function probePath(env) {
  * `auto` prefers an explicit path, then a PATH binary whose version equals the
  * pinned extension version, then the managed pinned download. `system` never
  * downloads and reports a readable failure when PATH is missing or
- * incompatible. `managed` ignores the explicit path and always resolves the
- * pinned release. An explicit path is validated but never version-gated: it is
- * the user's override and the post-connect mismatch warning still applies.
+ * incompatible. `managed` uses the explicit path when set, otherwise always
+ * resolves the pinned release. An explicit path is validated but never
+ * version-gated: it is the user's override and the post-connect mismatch
+ * warning still applies.
  *
  * @param {ServerSourceOptions} options
  * @returns {Promise<ResolvedServerSource>}
@@ -161,12 +162,12 @@ async function resolveServerSource(options) {
     return { command: resolved.executable, origin: "managed", version: resolved.version };
   }
 
-  if (source === "managed") return managed();
-
   if (configured) {
     validateExplicit(configured);
     return { command: configured, origin: "explicit", version: null };
   }
+
+  if (source === "managed") return managed();
 
   const probe = probePath(options?.env ?? process.env);
   if (source === "system") {

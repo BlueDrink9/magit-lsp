@@ -2025,9 +2025,10 @@ async function run() {
   });
 
   await check(
-    "managed source ignores the explicit path and resolves the pinned release",
+    "managed source launches a valid explicit path without resolving a release",
     async () => {
       const explicit = fakeExplicitServer();
+      const pathFixture = fakePathServer();
       const managed = managedFixture();
       try {
         const selected = await resolveServerSource({
@@ -2035,19 +2036,61 @@ async function run() {
           path: explicit.path,
           version: VERSION,
           cacheRoot: "/cache",
+          env: pathFixture.env,
           managed: managed.resolve,
         });
         assert.deepEqual(
           selected,
-          { command: "/managed/cache/magit-lsp", origin: "managed", version: VERSION },
-          "managed mode ignores the explicit path",
+          { command: explicit.path, origin: "explicit", version: null },
+          "a valid explicit path is used verbatim in managed mode",
         );
-        assert.deepEqual(managed.calls, [{ version: VERSION, cacheRoot: "/cache" }]);
+        assert.equal(
+          fs.existsSync(pathFixture.marker),
+          false,
+          "explicit path skips the PATH probe",
+        );
+        assert.deepEqual(managed.calls, [], "explicit path never resolves a managed release");
       } finally {
         explicit.remove();
+        pathFixture.remove();
       }
     },
   );
+
+  await check("managed source reports an invalid explicit path without fallback", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "magit-server-invalid-"));
+    const pathFixture = fakePathServer();
+    const managed = managedFixture();
+    const nonExecutable = path.join(root, "magit-lsp");
+    fs.writeFileSync(nonExecutable, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(nonExecutable, 0o644);
+    try {
+      for (const [configured, pattern] of [
+        [path.join(root, "missing"), /does not exist/],
+        [root, /is not a file/],
+        [nonExecutable, /is not executable/],
+      ]) {
+        await rejectsSource(
+          resolveServerSource({
+            source: "managed",
+            path: configured,
+            version: VERSION,
+            cacheRoot: "/cache",
+            env: pathFixture.env,
+            managed: managed.resolve,
+          }),
+          /configured server path/,
+          new RegExp(configured.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+          pattern,
+        );
+      }
+      assert.equal(fs.existsSync(pathFixture.marker), false, "invalid path never probes PATH");
+      assert.deepEqual(managed.calls, [], "invalid path never starts a download");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      pathFixture.remove();
+    }
+  });
 
   await check("offline managed reuse never reaches the network", async () => {
     const root = temporaryRoot();

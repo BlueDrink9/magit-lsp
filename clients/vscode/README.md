@@ -40,8 +40,8 @@ in your workspace or user settings:
 ```
 
 Set `magit-lsp.server.source` to `system` to use only an explicit path or a
-`PATH` binary and never download, or to `managed` to always use the pinned
-managed release and ignore `magit-lsp.server.path`.
+`PATH` binary and never download, or to `managed` to use an explicit path when
+set and otherwise the pinned managed release.
 
 `magit-lsp.profile` selects the server keymap profile (`standard` or `vim`).
 The client requests static key delivery: the server sends rendered text and

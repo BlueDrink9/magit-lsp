@@ -908,14 +908,18 @@ async function testServerStartup() {
       await extension.deactivate();
     }
 
-    // A nonempty explicit path is launched as configured and never consults the
-    // download resolver or PATH discovery.
-    {
-      const configured = process.execPath;
+    // A nonempty explicit path is launched as configured in every source mode,
+    // including managed, and never consults the download resolver or PATH.
+    const configured = process.execPath;
+    for (const settings of [
+      { "magit-lsp.server.path": configured },
+      { "magit-lsp.server.source": "managed", "magit-lsp.server.path": configured },
+    ]) {
+      const label = JSON.stringify(settings);
       const events = [];
       let resolutions = 0;
       const harness = admissionHarness({
-        settings: { "magit-lsp.server.path": configured },
+        settings,
         events,
         protocolVersion: 1,
       });
@@ -927,16 +931,12 @@ async function testServerStartup() {
       });
       extension.activate({ subscriptions: [] });
       await require("../lib/store").store.clientReady;
-      assert.equal(resolutions, 0, `${configured}: resolution is skipped`);
-      assert.deepEqual(
-        events,
-        ["construct", "start"],
-        `${configured}: starts the configured command`,
-      );
+      assert.equal(resolutions, 0, `${label}: resolution is skipped`);
+      assert.deepEqual(events, ["construct", "start"], `${label}: starts the configured command`);
       assert.equal(
         harness.serverOptions().serverOptions.command,
         configured,
-        `${configured}: configured command is launched unchanged`,
+        `${label}: configured command is launched unchanged`,
       );
       await extension.deactivate();
     }
