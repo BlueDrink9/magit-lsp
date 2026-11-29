@@ -1,6 +1,5 @@
-//! The parity table generator (R-2.8): coverage, statuses and the README
-//! block. The README block is the only parity snapshot; the CLI output is
-//! compared against the generators directly.
+//! The parity table generator (R-2.8): coverage and statuses. The CLI output
+//! is compared against the generators directly.
 
 use magit_lsp::commands::{registry, CommandStatus, Scope};
 use magit_lsp::menu::MenuStatus;

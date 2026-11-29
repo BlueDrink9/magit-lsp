@@ -76,7 +76,7 @@ hygiene:
 	$(call run,clippy,cargo clippy -q --workspace --all-targets -- --cap-lints warn)
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/hygiene.py
 
-DOC_FILES ?= TASKS.md AGENTS.md README.md ui-test-plan.md LICENSING.md docs/ARCHITECTURE.md docs/PROTOCOL.md docs/KEYMAPS.md docs/VIEWS.md docs/TESTING.md docs/OPEN_QUESTIONS.md docs/CLIENT_SPEC.md docs/parity.md docs/plain-support.md docs/PLAIN_KEYS.md docs/known-client-behaviors.md docs/schema/payload-tables.md docs/schema/worked-exchanges.md docs/schema/worked-exchanges-01.md docs/schema/worked-exchanges-02.md docs/schema/worked-exchanges-03.md docs/schema/capability-levels.md
+DOC_FILES ?= TASKS.md AGENTS.md README.md ui-test-plan.md LICENSING.md docs/ARCHITECTURE.md docs/PROTOCOL.md docs/KEYMAPS.md docs/VIEWS.md docs/TESTING.md docs/OPEN_QUESTIONS.md docs/CLIENT_SPEC.md docs/CLI.md docs/CONFIGURATION.md docs/FEATURES.md docs/parity.md docs/plain-support.md docs/PLAIN_KEYS.md docs/known-client-behaviors.md docs/schema/payload-tables.md docs/schema/worked-exchanges.md docs/schema/worked-exchanges-01.md docs/schema/worked-exchanges-02.md docs/schema/worked-exchanges-03.md docs/schema/capability-levels.md
 
 docs-check:
 	$(call run,docs-check,PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/docs -p 'test_*.py' && PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_docs.py $(DOC_FILES))
@@ -517,4 +517,4 @@ color-spike-retirement-check:
 	$(call run,color-spike-retirement-check,test ! -e scripts/color_spike.lua && ! grep -qE '^color-spike:' Makefile && ! grep -qE '(^|[[:space:]])color-spike([[:space:]]|:)' Makefile && ! git ls-files '*status-*.html' | grep -q .)
 
 readme-shots:
-	@printf '%s\n' 'Human-only README image guidance: docs/SCREENSHOTS.md'
+	@printf '%s\n' 'Human-only README image guidance: scripts/readme-shots/README.md'

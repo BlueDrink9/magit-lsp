@@ -7,7 +7,7 @@ Neovim requires 0.11+; VSCode requires 1.85+. No GitHub Release assets,
 Marketplace, Open VSX or registry-published VSIX availability is claimed here.
 Only a locally packaged VSIX is produced (`make vscode-package`). See
 [release gates/platform limits](RELEASING.md) and the
-[README installer download-and-review example](../README.md#binary-release-installation-not-yet-published).
+[installer download-and-review example](#binary-release-installation-not-yet-published).
 Binary users do not need Rust. Until approved assets exist, build from source:
 
 ```sh
@@ -22,6 +22,33 @@ install -m 755 target/release/magit-lsp "$HOME/.local/bin/magit-lsp"
 The examples below use this absolute server location; change it if installed
 elsewhere. Add `~/.local/bin` to PATH **before launching the editor** if using
 PATH discovery. GUI editors may not inherit a shell's PATH.
+
+## Binary release installation (not yet published)
+
+Rust source builds remain the available installation path until the first
+approved assets are published. The reviewed standalone installer is prepared for
+Linux x86_64 GNU (glibc >=2.35); hosted/clean-machine release evidence is
+pending.
+
+After assets exist, download the installer from a reviewed repository revision
+without needing a clone, inspect it, then run it (Python >=3.9 and curl
+required):
+
+```sh
+revision=REPLACE_WITH_REVIEWED_COMMIT_SHA
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  "https://raw.githubusercontent.com/BlueDrink9/magit-lsp/$revision/scripts/install.sh" \
+  --output magit-lsp-install.sh
+less magit-lsp-install.sh                          # review before execution
+sh magit-lsp-install.sh                            # latest, ~/.local/bin
+sh magit-lsp-install.sh --version v0.1.0 --install-dir "$HOME/.local/bin"
+```
+
+These examples are conditional, not a claim that v0.1.0 assets are available.
+There is no sudo or source-build fallback. Add the install directory to PATH;
+Git and an editor client are still required, but binary users do not need Rust.
+Checksums over HTTPS check integrity, not independent publisher authenticity.
+See [release contracts, platform limits and approval gates](RELEASING.md).
 
 ## Mason server package (prepared, not submitted)
 
@@ -234,12 +261,56 @@ with a temporary repository and asserts the rendered status text and Git state.
 Test probes and state observations live in `tests/ui/plain_init.lua`, outside
 the block, so the snippet above stays user-facing.
 
-## VSCode source quickstart (no published install)
+## Trying Neovim without touching your config
 
-In a source checkout, install locked client dependencies with Node.js 22+:
+From a checkout, `make neovim` builds the debug server and starts an
+interactive Neovim that loads only this checkout, with `$MAGIT_LSP_BIN` pointing
+at `target/debug/magit-lsp`:
 
 ```sh
-npm --prefix clients/vscode ci
+make neovim                      # open the current working directory
+make neovim REPO=/path/to/repo   # open a chosen repository
+```
+
+It does not load your configuration, plugin managers or the test initializer.
+Neovim's config, data, state and cache directories, plus shada, swap, backup,
+undo and view files, live in a temporary directory removed when Neovim exits.
+`HOME` is preserved, so Git and external helpers keep your normal global
+configuration (identity, signing, includes) and repository-local settings still
+take precedence. Because Neovim's XDG config directory is redirected, a
+temporary include-only global Git config replays your original XDG `git/config`
+and `~/.gitconfig`; an explicit `GIT_CONFIG_GLOBAL` is never replaced. `PATH`
+and terminal variables are inherited; credential-helper and SSH integration is
+not asserted beyond that inherited environment.
+
+`make test-lua`, `make ui-test` and `make ui-file` are test harnesses, not
+interactive launchers.
+
+## Troubleshooting: protocol version mismatch
+
+If Neovim reports `capabilities.experimental.magit render is required and must
+be a string`, the Lua client and the server binary come from different protocol
+versions. Server discovery prefers `target/release/magit-lsp` over
+`target/debug/magit-lsp`, so an older release binary can shadow a freshly built
+debug one when `$MAGIT_LSP_BIN` is unset.
+
+Either refresh the preferred binary with `make release` (a local build; it does
+not install or publish), or select the debug binary for one run:
+
+```sh
+make build
+MAGIT_LSP_BIN="$(pwd)/target/debug/magit-lsp" nvim /path/to/repo
+```
+
+Keep the Lua client and the selected server from the same checkout.
+
+## VSCode source quickstart (no published install)
+
+In a source checkout, install locked client dependencies with Node.js 22+ and
+pnpm:
+
+```sh
+make vscode-deps
 extension="$(pwd)/clients/vscode"
 code --new-window --extensionDevelopmentPath="$extension" /absolute/path/to/git/repo
 ```
@@ -278,8 +349,7 @@ Package the extension locally with `make vscode-package`; the resulting
 would ship. `make vscode-vsix-install` installs that VSIX into an isolated
 profile and launches the real extension without `--extensionDevelopmentPath`,
 using the seeded managed-cache server. No Marketplace or Open VSX installation
-command is provided for this unpublished extension. See
-[native evidence capture](SCREENSHOTS.md) for inspection/cleanup.
+command is provided for this unpublished extension.
 
 ## Evidence scope and external clients
 

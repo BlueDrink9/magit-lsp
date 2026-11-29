@@ -50,9 +50,10 @@ The list is a starting point, not exhaustive.
   ([§9](./docs/OPEN_QUESTIONS.md#9-open-questions)) are in maintained docs.
   Read only relevant sections. Immutable historical sources are provenance, not
   proof of current behaviour. Do not duplicate design or progress history here.
-- [`README.md`](./README.md): user-facing overview, features, requirements, test
-  instructions. [`ui-test-plan.md`](./ui-test-plan.md): real-UI test rules and
-  scenario syntax (§A.5).
+- [`README.md`](./README.md): user-facing overview, features and requirements;
+  tests are documented in [`docs/TESTING.md`](./docs/TESTING.md#running-tests-locally).
+  [`ui-test-plan.md`](./ui-test-plan.md): real-UI test rules and scenario syntax
+  (§A.5).
 - For task-specific code, start from the code map and follow the relevant
   TASKS section.
 

@@ -3,8 +3,7 @@
 //!
 //! The JSON manifest and the generated VSCode keybindings are snapshotted in
 //! `tests/snapshots/` (R-2.5) with `expect_file!`; regenerate stale snapshots
-//! with `UPDATE_EXPECT=1 cargo test --test manifest --test parity --test menu
-//! --test menus`.
+//! with `make update-snapshots`.
 
 use expect_test::expect_file;
 use magit_lsp::config::{BindingSpec, Config, Profile};

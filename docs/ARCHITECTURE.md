@@ -581,7 +581,8 @@ listed in its menu with its default key and description, rendered in the
   Bisecting, Remotes, Submodules, Worktrees, Ignoring, Logging, Diffing,
   Applying Patches, Blaming).
 - `cargo xtask parity` prints a table of Magit command → our command ID →
-  status; `README.md`'s parity table is generated from it.
+  status; `make registry-docs-generate` writes the generated
+  [`docs/parity.md`](parity.md) from the same source.
 - A test asserts: every `Planned` command shows the message and changes no
   repo state; every parity-list key exists in some menu.
 - Order of work: menu infrastructure first (Phase 2), then populate all menus

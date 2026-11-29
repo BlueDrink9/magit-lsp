@@ -18,9 +18,10 @@ R-REL-1 and the release go/no-go remain open.
 
 Client setup/discovery and on-demand Neovim examples are in
 [CLIENT_INSTALL](CLIENT_INSTALL.md); human-only README image guidance is in
-[SCREENSHOTS](SCREENSHOTS.md). External adapters use
-[CLIENT_SPEC](CLIENT_SPEC.md). These docs and isolated local setup tests do not
-close R-REL-2/3, hosted/clean-machine or published-VSIX installation gates. The
+[`scripts/readme-shots/README.md`](../scripts/readme-shots/README.md).
+External adapters use [CLIENT_SPEC](CLIENT_SPEC.md). These docs and isolated
+local setup tests do not close R-REL-2/3, hosted/clean-machine or published-VSIX
+installation gates. The
 actual lazy.nvim-manager run (`make lazy-install-check`) is local Linux evidence
 only. `nix develop -c make mason-install-check` additionally exercises pinned
 mason.nvim `v2.3.1` (`2a6940af80375532e5e9e7c1f2fc6319a1b7a69d`) through

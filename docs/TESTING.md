@@ -1,5 +1,114 @@
 # Testing strategy
 
+# Running tests locally
+
+All tests (Rust, Neovim and VS Code) run from the project root:
+
+```sh
+make test
+```
+
+Local prerequisites: `git` (2.30.8 recommended), a stable Rust toolchain,
+Neovim 0.11+, and Node.js 22 or newer with pnpm for the VS Code client tests.
+
+Individual pieces:
+
+```sh
+make test-rust                             # cargo unit + integration tests
+make test-lua                              # native Neovim tests via mini.test
+make test-file FILE=tests/test_magit_lsp.lua
+make vscode-test                           # VS Code node tests + keybinding drift check
+```
+
+`make test-lua` clones `mini.nvim` into `build/deps/mini.nvim` on first run
+(via `scripts/minimal_init.lua`) and never touches your user environment. The
+Neovim integration tests start the real `target/debug/magit-lsp` binary against
+a throwaway Git repository under `build/test-repos/`.
+
+`make test` does not run the real-UI Python suites. `make ui-unit` tests the
+scenario/driver harness itself, while `make ui-test` (and `make ui-tour`) drive
+real Neovim screens; run them separately when changing the UI harness or
+user-visible rendering.
+
+## VS Code client tests
+
+`make vscode-deps` installs the extension's locked dependencies from
+`clients/vscode/pnpm-lock.yaml` into a shared pnpm store. `make vscode-test`
+runs the Node unit tests for the extension's context, rendering, menu,
+fold-shortcut and prompt helpers; they launch neither VS Code nor the server. It
+also runs `node clients/vscode/scripts/gen-keybindings.mjs --check`, which
+regenerates `contributes.keybindings` from the server's static manifest and
+fails when the committed copy is stale (for example after editing a profile in
+Rust without running the generator). `make test` includes `vscode-test`, and CI
+uses the same Make bootstrap.
+
+### Manual smoke in an Extension Development Host
+
+Build the server and install the extension dependencies, then create a
+disposable repository with a commit and a few changes, point the development
+workspace at the built server, and launch VS Code with the extension path:
+
+```sh
+cargo build
+make vscode-deps
+
+server="$(pwd)/target/debug/magit-lsp"
+extension="$(pwd)/clients/vscode"
+repo="$(mktemp -d)"
+git -C "$repo" init
+printf 'original\n' > "$repo/tracked.txt"
+git -C "$repo" add tracked.txt
+git -C "$repo" -c user.name='Magit Test' -c user.email='magit-test@example.invalid' commit -m initial
+printf 'edited\n' >> "$repo/tracked.txt"
+printf 'untracked\n' > "$repo/new.txt"
+mkdir -p "$repo/.vscode"
+cat > "$repo/.vscode/settings.json" <<EOF
+{
+  "magit-lsp.server.path": "$server",
+  "magit-lsp.profile": "standard"
+}
+EOF
+code --new-window --extensionDevelopmentPath="$extension" "$repo"
+```
+
+Run **Magit: Open Status** from the Command Palette. The extension starts the
+configured `magit-lsp` binary with no arguments. `magit-lsp.server.source`
+defaults to `auto` (explicit path, then a version-matching `magit-lsp` on
+`PATH`, then the pinned managed download); `system` avoids downloading.
+`magit-lsp.profile` is `standard` (default) or `vim`. There is no F5 launch
+setup; the `code` command above starts the host directly. Delete the temporary
+repository when finished.
+
+Checklist:
+
+- The status view shows the modified tracked file and the untracked file;
+  expand a file and a hunk and check that the diff renders.
+- Stage and unstage a change, refresh, and confirm Git status updates.
+- Open the commit menu (`c`), toggle an option, and close it with `Escape`.
+- Toggle text mode with `ctrl+t` and back.
+
+## Manual smoke in Neovim
+
+Build the server (`cargo build`), then from inside a Git repository with some
+changes run `:lua require('magit-lsp').setup()`, or `make neovim` for an
+isolated session (see [client installation](CLIENT_INSTALL.md)). Check the same
+items as the VS Code checklist.
+
+## Snapshots
+
+Committed snapshots under `tests/snapshots/` cover the JSON keymap manifest, the
+generated VS Code keybindings for both profiles (the R-2.5 CI snapshot), and the
+commit menu rendered at 60 and 140 columns. The other large menus (rebase, push,
+diff) are checked against structural invariants instead: every rendered line
+fits the viewport, action columns reflow to fewer columns at narrower widths,
+and every planned action's label carries a `muted` token with the `planned`
+modifier over exactly that label.
+
+Snapshot tests use `expect_file!` with one update mechanism, driven through
+`make update-snapshots` (see the `golden-and-snapshots` skill). Inspect the diff
+before committing; never refresh a snapshot merely to silence a failing
+behavior test.
+
 ## 8. Testing strategy
 
 **Target distribution:** ~80% Rust in-process, ~15% protocol-level (spawned
