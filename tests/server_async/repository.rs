@@ -8,7 +8,8 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
     let (second, _) = init_repo();
     std::fs::create_dir(first.path().join("subdir")).unwrap();
     for (root, key) in [(first.path(), "z"), (second.path(), "Z")] {
-        std::fs::write(root.join(".magit-lsp.toml"), format!("profile = \"standard\"\ntrust_repo_config = false\n[diff]\ncontext = 11\n[keys.status]\nstage = [\"{key}\"]\n")).unwrap();
+        let contents = format!("profile = \"standard\"\ntrust_repo_config = false\n[diff]\ncontext = 11\n[keys.status]\nstage = [\"{key}\"]\n");
+        write_watched_config_atomically(&root.join(".magit-lsp.toml"), &contents);
     }
     let user = first.path().join("user.toml");
     std::fs::write(&user, "trust_repo_config = true\n").unwrap();
@@ -39,11 +40,10 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
         if trusted {
             // A forced reload must update both aliases of the first root,
             // without leaking that root's bindings into the second session.
-            std::fs::write(
-                first.path().join(".magit-lsp.toml"),
+            write_watched_config_atomically(
+                &first.path().join(".magit-lsp.toml"),
                 "[keys.status]\nstage = [\"X\"]\n",
-            )
-            .unwrap();
+            );
             server.send(
                 json!({"jsonrpc":"2.0", "method":"workspace/didChangeConfiguration", "params":{}}),
             );
@@ -59,12 +59,14 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
                 seen.insert(view.to_string());
             }
             server.notifications.clear();
-            std::fs::write(first.path().join(".magit-lsp.toml"), "not valid toml").unwrap();
-            std::fs::write(
-                second.path().join(".magit-lsp.toml"),
+            write_watched_config_atomically(
+                &first.path().join(".magit-lsp.toml"),
+                "not valid toml",
+            );
+            write_watched_config_atomically(
+                &second.path().join(".magit-lsp.toml"),
                 "[keys.status]\nstage = [\"Y\"]\n",
-            )
-            .unwrap();
+            );
             server.send(
                 json!({"jsonrpc":"2.0", "method":"workspace/didChangeConfiguration", "params":{}}),
             );
@@ -95,6 +97,32 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
         }
         shutdown_and_exit(&mut server);
     }
+}
+
+/// Replace a watched `.magit-lsp.toml` without ever exposing a partial file:
+/// write the full contents to a sibling temporary file in the same directory,
+/// then rename it over the destination. The config watcher polls only the exact
+/// `.magit-lsp.toml` name, so it can observe only complete snapshots.
+fn write_watched_config_atomically(path: &std::path::Path, contents: &str) {
+    let temporary = path.with_extension("toml.tmp");
+    std::fs::write(&temporary, contents).expect("write temporary config");
+    std::fs::rename(&temporary, path).expect("rename temporary config into place");
+}
+
+#[test]
+fn watched_config_atomic_write_lands_exact_content() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = dir.path().join(".magit-lsp.toml");
+    let first = "[keys.status]\nstage = [\"X\"]\n";
+    write_watched_config_atomically(&path, first);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+    assert!(!path.with_extension("toml.tmp").exists());
+
+    // A rewrite over an existing config also lands whole, with no leftover.
+    let second = "not valid toml";
+    write_watched_config_atomically(&path, second);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
+    assert!(!path.with_extension("toml.tmp").exists());
 }
 
 fn assert_stage_binding(notice: &Value, expected: &str) {
