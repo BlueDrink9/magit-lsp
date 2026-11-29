@@ -347,6 +347,7 @@ def ensure_release(backend, repository, document, assets):
     fails after creation was attempted is a :class:`ReleaseMutationError`, since
     GitHub may already hold a release or some uploaded assets.
     """
+    backend.ensure_local_tag(document)
     tag = f'v{document["version"]}'
     expected = expected_release_assets(assets)
     existing = backend.release_assets(repository, tag)
@@ -392,6 +393,27 @@ class CommandBackend:
             fail(f'{label} exited {result.returncode}: ' +
                  ' | '.join(detail[-4:] or ['no output']))
         return result.stdout
+
+    def ensure_local_tag(self, document):
+        """Fetch the handoff's exact tag object and verify its peeled commit.
+
+        The workflow checks out the default branch, so the validated tag object
+        is absent from the local clone when ``gh release create --verify-tag``
+        runs. Fetch only the handoff-bound ref from origin, peel it to a commit,
+        and require that commit to be the handoff's validated source. Any
+        failure is an ordinary :class:`PublishError` raised before release
+        creation, so no GitHub side effect can have happened yet.
+        """
+        original_ref = document['original_ref']
+        source_sha = document['source_sha']
+        refspec = f'+{original_ref}:{original_ref}'
+        self._run(['git', 'fetch', 'origin', refspec], f'tag fetch {original_ref}')
+        peeled = self._run(['git', 'rev-parse', f'{original_ref}^{{commit}}'],
+                           f'tag peel {original_ref}').strip()
+        if peeled != source_sha:
+            fail(f'{original_ref} peels to {peeled!r}, not the handoff source '
+                 f'{source_sha!r}')
+        return peeled
 
     def release_assets(self, repository, tag):
         """Return the release's asset digests, or ``None`` when it is absent.

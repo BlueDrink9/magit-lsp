@@ -2910,18 +2910,33 @@ def publisher_environment(**overrides):
     return environment
 
 
-def publisher_backend(module, release=None, fail=None):
+def publisher_backend(module, release=None, fail=None, peel=None):
     """Return an offline publisher backend that records external calls.
 
-    ``fail`` selects one external failure: ``lookup`` before any mutation,
-    ``upload`` after the created release is recorded (as ``gh release create``
-    does before uploading assets), ``readback`` on the lookup that follows
-    creation, or ``marketplace``/``openvsx`` in a registry lane.
+    ``fail`` selects one external failure: ``tag-fetch`` while fetching the
+    handoff tag, ``lookup`` before any mutation, ``upload`` after the created
+    release is recorded (as ``gh release create`` does before uploading
+    assets), ``readback`` on the lookup that follows creation, or
+    ``marketplace``/``openvsx`` in a registry lane. ``peel`` overrides the
+    commit the tag peels to, to simulate a moved tag.
     """
     class Recording:
         def __init__(self):
             self.release = None if release is None else dict(release)
             self.calls = []
+
+        def ensure_local_tag(self, document):
+            original_ref = document['original_ref']
+            refspec = f'+{original_ref}:{original_ref}'
+            peeled = document['source_sha'] if peel is None else peel
+            self.calls.append(('ensure_local_tag', refspec, peeled))
+            if fail == 'tag-fetch':
+                raise module.PublishError('git tag fetch failed')
+            if peeled != document['source_sha']:
+                raise module.PublishError(
+                    f'{original_ref} peels to {peeled}, not the handoff source '
+                    f'{document["source_sha"]}')
+            return peeled
 
         def release_assets(self, repository, tag):
             self.calls.append(('release_assets', repository, tag))
@@ -4326,10 +4341,33 @@ def run_self_tests():
             if completed != ['github-release', 'marketplace', 'openvsx']:
                 fail(f'self-test: unexpected publication order {completed!r}')
             if [call[0] for call in backend.calls] != [
-                    'release_assets', 'create_release', 'release_assets',
-                    'marketplace', 'openvsx']:
+                    'ensure_local_tag', 'release_assets', 'create_release',
+                    'release_assets', 'marketplace', 'openvsx']:
                 fail(f'self-test: publication must proceed GitHub -> Marketplace '
                      f'-> Open VSX, saw {backend.calls!r}')
+            # The default-branch checkout has no tag object, so the publisher must
+            # fetch the exact handoff-bound ref and peel it to the validated
+            # source before any release or registry call.
+            tag_refspec = f'+{SELF_TEST_TAG_REF}:{SELF_TEST_TAG_REF}'
+            if backend.calls[0] != ('ensure_local_tag', tag_refspec, SELF_TEST_SHA):
+                fail('self-test: publisher must fetch and peel the exact handoff '
+                     f'tag ref first; saw {backend.calls!r}')
+            for label, settings, expected in (
+                    ('a moved tag', {'peel': SELF_TEST_OTHER_SHA},
+                     'not the handoff source'),
+                    ('a failed tag fetch', {'fail': 'tag-fetch'},
+                     'git tag fetch failed'),
+            ):
+                tag_backend = publisher_backend(publish_release, **settings)
+                expect_publish_error(
+                    publish_release, f'publisher with {label}',
+                    publish_release.publish, relocated_handoff, backend=tag_backend,
+                    environment=publisher_environment(), event=publisher_event(),
+                    expected='no GitHub mutation was attempted',
+                    required=(expected,), forbidden=('partial or unverified',))
+                if [call[0] for call in tag_backend.calls] != ['ensure_local_tag']:
+                    fail(f'self-test: {label} must stop before any release or '
+                         f'registry call; saw {tag_backend.calls!r}')
             lane_paths = {call[1] for call in backend.calls
                           if call[0] in ('marketplace', 'openvsx')}
             if len(lane_paths) != 1 or \
@@ -4474,7 +4512,8 @@ def run_self_tests():
                 required=('completed none', 'pending github-release, marketplace, '
                           'openvsx'),
                 forbidden=('partial or unverified',))
-            if [call[0] for call in backend.calls] != ['release_assets']:
+            if [call[0] for call in backend.calls] != [
+                    'ensure_local_tag', 'release_assets']:
                 fail('self-test: a GitHub lookup failure must happen before any '
                      'mutation or registry call')
             # The command exit status makes the uncertainty visible to the
@@ -4486,8 +4525,18 @@ def run_self_tests():
             mutation_lookup = ['gh', 'api',
                                f'repos/{SELF_TEST_REPOSITORY}/releases/tags/'
                                f'v{SELF_TEST_VERSION}']
+            # The real backend first fetches the exact handoff tag ref and peels
+            # it in the local clone; these two commands precede every gh call.
+            tag_fetch = (0, '', '')
+            tag_peel = (0, SELF_TEST_SHA + '\n', '')
+            tag_fetch_argv = ['git', 'fetch', 'origin',
+                              f'+refs/tags/v{SELF_TEST_VERSION}'
+                              f':refs/tags/v{SELF_TEST_VERSION}']
+            tag_peel_argv = ['git', 'rev-parse',
+                             f'refs/tags/v{SELF_TEST_VERSION}^{{commit}}']
             calls, run = publisher_command(
-                [(1, '', 'gh: Not Found (HTTP 404)'),
+                [tag_fetch, tag_peel,
+                 (1, '', 'gh: Not Found (HTTP 404)'),
                  (1, '', 'gh: release asset upload failed')])
             diagnostic = io.StringIO()
             with patch.object(subprocess, 'run', run), \
@@ -4500,11 +4549,12 @@ def run_self_tests():
                 fail('self-test: an uncertain GitHub release mutation must exit '
                      f'nonzero with an inspection diagnostic; saw {status!r} and '
                      f'{diagnostic.getvalue()!r}')
-            if calls[0] != mutation_lookup or \
-                    calls[1][:3] != ['gh', 'release', 'create'] \
+            if calls[:2] != [tag_fetch_argv, tag_peel_argv] or \
+                    calls[2] != mutation_lookup or \
+                    calls[3][:3] != ['gh', 'release', 'create'] \
                     or registry_commands_run(calls):
-                fail(f'self-test: a real upload failure must attempt creation '
-                     f'only; saw {calls!r}')
+                fail(f'self-test: a real upload failure must fetch and peel the '
+                     f'handoff tag, then attempt creation only; saw {calls!r}')
             # An existing release with different bytes is a conflict, never an
             # overwrite and never a registry publication.
             conflict = {name: 'sha256:' + '0' * 64
@@ -4518,7 +4568,8 @@ def run_self_tests():
                 publish_release.publish, relocated_handoff, backend=backend,
                 environment=publisher_environment(), event=publisher_event(),
                 expected='conflicting assets; refusing to overwrite')
-            if [call[0] for call in backend.calls] != ['release_assets']:
+            if [call[0] for call in backend.calls] != [
+                    'ensure_local_tag', 'release_assets']:
                 fail('self-test: a conflicting release must not be mutated or '
                      'published')
             # The real backend parser reads the GitHub response itself. A draft,
@@ -4539,7 +4590,7 @@ def run_self_tests():
                      'is not published'),
                     ('wrong-tag', publisher_release_body('v9.9.9', exact_assets),
                      'returned tag')):
-                calls, run = publisher_command([(0, body, '')])
+                calls, run = publisher_command([tag_fetch, tag_peel, (0, body, '')])
                 with patch.object(subprocess, 'run', run):
                     expect_publish_error(
                         publish_release,
@@ -4548,12 +4599,13 @@ def run_self_tests():
                         backend=publish_release.CommandBackend(root=str(relocated)),
                         environment=publisher_environment(),
                         event=publisher_event(), expected=expected)
-                if calls != [lookup]:
+                if calls != [tag_fetch_argv, tag_peel_argv, lookup]:
                     fail(f'self-test: an existing {label} release must fail '
                          f'before any registry; saw {calls!r}')
             conflict_body = publisher_release_body(
                 tag, {name: 'sha256:' + '0' * 64 for name in release_names})
-            calls, run = publisher_command([(0, conflict_body, '')])
+            calls, run = publisher_command([tag_fetch, tag_peel,
+                                            (0, conflict_body, '')])
             with patch.object(subprocess, 'run', run):
                 expect_publish_error(
                     publish_release,
@@ -4563,7 +4615,7 @@ def run_self_tests():
                     environment=publisher_environment(),
                     event=publisher_event(),
                     expected='conflicting assets; refusing to overwrite')
-            if calls != [lookup]:
+            if calls != [tag_fetch_argv, tag_peel_argv, lookup]:
                 fail(f'self-test: a real conflicting release must fail before '
                      f'any registry; saw {calls!r}')
             # Creation succeeds, but the readback must still prove published
@@ -4574,7 +4626,8 @@ def run_self_tests():
                     ('wrong-tag', publisher_release_body('v9.9.9', exact_assets),
                      'returned tag')):
                 calls, run = publisher_command(
-                    [(1, '', 'gh: Not Found (HTTP 404)'), (0, '', ''),
+                    [tag_fetch, tag_peel,
+                     (1, '', 'gh: Not Found (HTTP 404)'), (0, '', ''),
                      (0, body, '')])
                 with patch.object(subprocess, 'run', run):
                     expect_publish_error(
@@ -4586,13 +4639,14 @@ def run_self_tests():
                         event=publisher_event(), expected=expected,
                         required=('partial or unverified',
                                   'neither registry was attempted'))
-                if calls[0] != lookup or calls[1][:3] != ['gh', 'release', 'create'] \
+                if calls[2] != lookup or calls[3][:3] != ['gh', 'release', 'create'] \
                         or registry_commands_run(calls):
                     fail(f'self-test: a created {label} readback must fail before '
                          f'any registry; saw {calls!r}')
             # A readback that cannot be read at all is equally uncertain.
             calls, run = publisher_command(
-                [(1, '', 'gh: Not Found (HTTP 404)'), (0, '', ''),
+                [tag_fetch, tag_peel,
+                 (1, '', 'gh: Not Found (HTTP 404)'), (0, '', ''),
                  (1, '', 'gh: HTTP 500: server error')])
             with patch.object(subprocess, 'run', run):
                 expect_publish_error(
@@ -4604,13 +4658,13 @@ def run_self_tests():
                     expected='GitHub release lookup for',
                     required=('partial or unverified',
                               'neither registry was attempted'))
-            if calls[0] != lookup or calls[1][:3] != ['gh', 'release', 'create'] \
+            if calls[2] != lookup or calls[3][:3] != ['gh', 'release', 'create'] \
                     or registry_commands_run(calls):
                 fail(f'self-test: an errored readback must attempt creation only; '
                      f'saw {calls!r}')
             # A lookup that fails before creation is not a partial mutation.
             calls, run = publisher_command(
-                [(1, '', 'gh: HTTP 500: server error')])
+                [tag_fetch, tag_peel, (1, '', 'gh: HTTP 500: server error')])
             with patch.object(subprocess, 'run', run):
                 expect_publish_error(
                     publish_release, 'publisher whose release lookup errors',
@@ -4619,13 +4673,14 @@ def run_self_tests():
                     environment=publisher_environment(), event=publisher_event(),
                     expected='no GitHub mutation was attempted',
                     forbidden=('partial or unverified',))
-            if calls != [lookup]:
+            if calls != [tag_fetch_argv, tag_peel_argv, lookup]:
                 fail(f'self-test: a failed release lookup must not create or '
                      f'publish; saw {calls!r}')
             # An exact published release is still accepted and both registry
             # lanes run against the same VSIX.
             calls, run = publisher_command(
-                [(0, publisher_release_body(tag, exact_assets), ''),
+                [tag_fetch, tag_peel,
+                 (0, publisher_release_body(tag, exact_assets), ''),
                  (0, '', ''), (0, '', '')])
             with patch.object(subprocess, 'run', run):
                 completed = publish_release.publish(
@@ -4636,13 +4691,55 @@ def run_self_tests():
                 fail(f'self-test: an exact published release must publish in '
                      f'order, saw {completed!r}')
             registries = registry_commands_run(calls)
-            if calls[0] != lookup or len(registries) != 2 or \
+            if calls[2] != lookup or len(registries) != 2 or \
                     not registries[0][0].endswith('vsce') or \
                     not registries[1][0].endswith('ovsx') or \
                     registries[0][1:] != ['publish', '--oidc', '--packagePath',
                                           str((relocated / handoff['vsix']['vsix']).resolve())]:
                 fail(f'self-test: an exact published release must reach both '
                      f'registry lanes once; saw {calls!r}')
+            # The real backend fetches and peels the exact ref first, and gh
+            # release create keeps its locked --verify-tag/--notes-from-tag argv.
+            create_argv = ['gh', 'release', 'create', tag, '--verify-tag',
+                           '--title', tag, '--notes-from-tag',
+                           *[str((relocated / name).resolve())
+                             for name in release_names]]
+            calls, run = publisher_command(
+                [tag_fetch, tag_peel,
+                 (1, '', 'gh: Not Found (HTTP 404)'), (0, '', ''),
+                 (0, publisher_release_body(tag, exact_assets), ''),
+                 (0, '', ''), (0, '', '')])
+            with patch.object(subprocess, 'run', run):
+                completed = publish_release.publish(
+                    relocated_handoff,
+                    backend=publish_release.CommandBackend(root=str(relocated)),
+                    environment=publisher_environment(), event=publisher_event())
+            if completed != ['github-release', 'marketplace', 'openvsx'] or \
+                    calls[:2] != [tag_fetch_argv, tag_peel_argv] or \
+                    calls[3] != create_argv:
+                fail('self-test: a fetched and peeled tag must precede gh release '
+                     f'create with unchanged argv; saw {completed!r} and {calls!r}')
+            # A moved tag or a failed fetch fails closed as a pre-mutation error:
+            # no creation and neither registry lane is invoked.
+            for label, responses, count, expected in (
+                    ('a moved tag', [tag_fetch,
+                                     (0, SELF_TEST_OTHER_SHA + '\n', '')], 2,
+                     'not the handoff source'),
+                    ('a failed tag fetch', [(1, '', 'fatal: could not fetch tag')],
+                     1, 'tag fetch'),
+            ):
+                calls, run = publisher_command(responses)
+                with patch.object(subprocess, 'run', run):
+                    expect_publish_error(
+                        publish_release, f'publisher with {label}',
+                        publish_release.publish, relocated_handoff,
+                        backend=publish_release.CommandBackend(root=str(relocated)),
+                        environment=publisher_environment(), event=publisher_event(),
+                        expected='no GitHub mutation was attempted',
+                        required=(expected,), forbidden=('partial or unverified',))
+                if calls != [tag_fetch_argv, tag_peel_argv][:count]:
+                    fail(f'self-test: {label} must stop before any gh or registry '
+                         f'call; saw {calls!r}')
             # Partial registry completion is reported, never atomic success.
             backend = publisher_backend(publish_release, fail='marketplace')
             expect_publish_error(
