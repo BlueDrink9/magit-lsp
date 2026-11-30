@@ -10,6 +10,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 - [x] **T123 — client-spec-integrate (S).** User-provided (2026-11-29).
   - Done: 0c5b97f
+  - Verified: `make docs-check`, `make test-rust FILTER="--test schema"`, and `make test-rust FILTER="--test plain_support"` @ `0c5b97f` → exit 0; exhaustive citation/link audit found and fixed one nonexistent test name, and generated files stayed unchanged.
   - **Depends on:** none. The redrafted `docs/CLIENT_SPEC.md` and `docs/client-implementation-levels.md` must be placed in the tree first.
   - **Target Files:** `docs/CLIENT_SPEC.md`, `docs/client-implementation-levels.md`, `docs/OPEN_QUESTIONS.md`, `Makefile` (`DOC_FILES`), and any doc that links to the changed anchors.
   - **Reference Files:** the previous versions of both files (git history); `docs/client-exchanges.md`; `docs/client-helix-reference.md`; `docs/CLIENT_INSTALL.md`; `tests/ui/plain_init.lua`; `docs/schema/capability-levels.md`; `docs/schema/capability-presets.md`.
@@ -31,7 +32,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
     8. Read both files as a first-time implementer. Check the Plain steps against `tests/ui/plain_init.lua` and the Rich steps against `rich-lifecycle.jsonl`. Fix any step that does not match.
   - **Verify:** `make docs-check`; `make test-rust FILTER="--test schema"`; `make test-rust FILTER="--test plain_support"`. The generated files must be unchanged.
 
-- [ ] **T124 — client-spec-gap-research (M).** User-provided (2026-11-29).
+- [x] **T124 — client-spec-gap-research (M).** User-provided (2026-11-29).
+  - Done: 0629101
+  - Verified: `make docs-check` @ `0629101` → exit 0 (`ok: docs-check`); all A1–A4 questions answered with a verified spec section or an OPEN_QUESTIONS.md entry; no generated file hand-edited; evidence per statement in the implementation commit message.
   - **Depends on:** T123.
   - **Target Files:** `docs/CLIENT_SPEC.md`, `docs/client-implementation-levels.md`, `docs/OPEN_QUESTIONS.md`.
   - **Reference Files:** `src/protocol.rs`, `src/server.rs`, `src/session.rs`, `src/presentation/mod.rs`, `docs/TESTING.md` ("Protocol example replay and capture"), `docs/plain-support.md`, the Neovim and VS Code clients, `tests/ui/plain_init.lua`, `docs/client-helix-reference.md`.
