@@ -15,6 +15,6 @@
  Create       Edit HEAD      Edit          Edit and rebase      Spread across commits   Menu
   c  Commit    e  Extend      f  Fixup      F  Instant fixup     x  Modified files       ?  Show the dispatch menu
                a  Amend       s  Squash     S  Instant squash    X  Updated modules
-               w  Reword      A  Alter      R  Reword past
+               w  Reword      A  Alter      R  Reword past       b  Absorb
                d  Reshelve    n  Augment
                               W  Revise

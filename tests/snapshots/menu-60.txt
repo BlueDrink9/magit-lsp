@@ -22,6 +22,6 @@
  Edit and rebase      Spread across commits
   F  Instant fixup     x  Modified files
   S  Instant squash    X  Updated modules
-  R  Reword past
+  R  Reword past       b  Absorb
  Menu
   ?  Show the dispatch menu
