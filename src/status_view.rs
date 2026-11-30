@@ -8,7 +8,7 @@ use crate::patch::Hunk;
 use crate::tree::{
     last_nonblank, LineNode, Link, Node, NodeKind, Symbol, Token, Tree, Visibility, VisibilityState,
 };
-use crate::view::{Ctx, Scope, View, ViewKind, VisibilityCommand};
+use crate::view::{Ctx, Scope, StatusHint, View, ViewKind, VisibilityCommand};
 use crate::Result;
 use std::collections::HashMap;
 
@@ -106,6 +106,8 @@ pub struct StatusView {
     awaiting_batch: bool,
     /// Optional maximum rendered line count for a section.
     section_line_limit: Option<usize>,
+    /// Key-hint context for the next render: cursor, mode and enabled flag.
+    hint: StatusHint,
 }
 
 enum StatusState {
@@ -226,6 +228,7 @@ impl StatusView {
             opening: StatusOpening::Auto,
             awaiting_batch: false,
             section_line_limit: None,
+            hint: StatusHint::default(),
         }
     }
 
@@ -741,9 +744,17 @@ mod reuse_tests {
             viewport: Viewport::default(),
             pending: &[],
         });
-        assert_eq!(loading.lines, ["Head: main", "Loading repository status…"]);
-        assert_eq!(loading.line_nodes[0].node, "header");
-        assert_eq!(loading.line_nodes[1].node, "status:loading");
+        assert_eq!(
+            loading.lines[0],
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all"
+        );
+        assert_eq!(
+            loading.lines[1..],
+            ["Head: main", "Loading repository status…"]
+        );
+        assert_eq!(loading.line_nodes[0].node, "status:hint");
+        assert_eq!(loading.line_nodes[1].node, "header");
+        assert_eq!(loading.line_nodes[2].node, "status:loading");
         assert!(loading.links.is_empty());
         assert!(loading
             .nodes
@@ -768,10 +779,10 @@ mod reuse_tests {
             viewport: Viewport::default(),
             pending: &[],
         });
-        // The deferred install publishes the closed render: headers and counts
-        // only, with no file row and no hunk.
-        assert!(live.lines[0].starts_with("Head: "), "{:?}", live.lines);
-        let body: Vec<&str> = live.lines[1..].iter().map(String::as_str).collect();
+        // The deferred install publishes the closed render: hint line, headers
+        // and counts only, with no file row and no hunk.
+        assert!(live.lines[1].starts_with("Head: "), "{:?}", live.lines);
+        let body: Vec<&str> = live.lines[2..].iter().map(String::as_str).collect();
         assert_eq!(
             body,
             [
@@ -988,6 +999,117 @@ mod reuse_tests {
     }
 }
 
+/// The stable node id of the key-hint line.
+const HINT_NODE_ID: &str = "status:hint";
+
+impl StatusView {
+    /// Push key-hint context for the next render.
+    pub fn set_hint(&mut self, hint: StatusHint) {
+        self.hint = hint;
+    }
+
+    /// Whether the cursor (in client coordinates) sits on hunk content.
+    ///
+    /// The published tree shows the hint line first, so a client line is one
+    /// past the pre-hint tree when hints are enabled. Anything that is not a
+    /// hunk — files, headers, sections and the no-cursor fallback — renders
+    /// the file-scope hint; the scope is never guessed from a hunk.
+    fn hint_hunk_scope(&self, tree: &Tree) -> bool {
+        let line = self
+            .hint
+            .cursor
+            .map(|cursor| cursor.line.saturating_sub(usize::from(self.hint.enabled)));
+        line.is_some_and(|line| {
+            tree.navigation_node(line)
+                .is_some_and(|node| node.kind == NodeKind::Hunk)
+        })
+    }
+
+    /// The hint segments in display priority; stage segments come last so a
+    /// narrow viewport drops them first.
+    fn hint_segments(&self, tree: &Tree) -> Vec<&'static str> {
+        if self.hint.text_mode {
+            return vec!["ctrl+t exit text mode"];
+        }
+        let mut segments = vec!["? dispatch", "ctrl+t text", "n/p section"];
+        if self.hint_hunk_scope(tree) {
+            segments.extend(["s stage hunk", "u unstage hunk", "S/U all"]);
+        } else {
+            segments.extend(["s stage", "u unstage", "S/U all"]);
+        }
+        segments
+    }
+
+    /// Join hint segments with two spaces, dropping trailing segments until
+    /// the line fits `cols`. The line never exceeds the viewport width.
+    fn hint_line(&self, tree: &Tree, cols: u32) -> String {
+        let cols = cols as usize;
+        let mut segments = self.hint_segments(tree);
+        while segments.len() > 1 {
+            let joined = segments.join("  ");
+            if joined.chars().count() <= cols {
+                return joined;
+            }
+            segments.pop();
+        }
+        let only = segments.join("  ");
+        if only.chars().count() <= cols {
+            return only;
+        }
+        only.chars().take(cols).collect()
+    }
+
+    /// Prepend the key-hint line, shifting every line-anchored structure by one.
+    fn push_hint(&self, tree: &mut Tree, cols: u32) {
+        if !self.hint.enabled {
+            return;
+        }
+        let line = self.hint_line(tree, cols);
+        tree.lines.insert(0, line.clone());
+        tree.line_nodes.insert(
+            0,
+            LineNode {
+                node: HINT_NODE_ID.to_owned(),
+                kind: NodeKind::Header,
+                section: None,
+                path: None,
+                hunk_id: None,
+                status: None,
+                marker: None,
+                line_index: None,
+                new_line: None,
+                text: None,
+            },
+        );
+        tree.nodes
+            .insert(0, Node::new(HINT_NODE_ID, NodeKind::Header, "Keys", 0));
+        for node in &mut tree.nodes {
+            if node.id != HINT_NODE_ID {
+                node.start_line += 1;
+                node.end_line += 1;
+            }
+        }
+        for token in &mut tree.tokens {
+            token.line += 1;
+        }
+        for symbol in &mut tree.symbols {
+            shift_symbol(symbol);
+        }
+        for link in &mut tree.links {
+            link.line += 1;
+        }
+    }
+}
+
+/// Shift a symbol and its children down by one hint line.
+fn shift_symbol(symbol: &mut Symbol) {
+    symbol.start_line += 1;
+    symbol.end_line += 1;
+    for child in &mut symbol.children {
+        shift_symbol(child);
+    }
+}
+
 impl View for StatusView {
     fn kind(&self) -> ViewKind {
         ViewKind::Status
@@ -1013,8 +1135,14 @@ impl View for StatusView {
         Scope::new("status")
     }
 
-    fn render(&mut self, _ctx: &Ctx<'_>) -> Tree {
-        self.render_tree()
+    fn render(&mut self, ctx: &Ctx<'_>) -> Tree {
+        let mut tree = self.render_tree();
+        self.push_hint(&mut tree, ctx.viewport.cols);
+        tree
+    }
+
+    fn set_status_hint(&mut self, hint: StatusHint) {
+        self.hint = hint;
     }
 
     fn set_section_line_limit(&mut self, limit: Option<usize>) -> bool {

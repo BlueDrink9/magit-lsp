@@ -44,7 +44,8 @@ fn a_discard_continuation_keeps_its_hunk_across_refresh_ack_and_resize() {
             .viewport,
         STATUS_VIEWPORT
     );
-    assert!(test.session.resize(&view, WIDE_VIEWPORT).unwrap().is_none());
+    assert!(test.session.resize(&view, WIDE_VIEWPORT).unwrap().is_some());
+    test.ack();
     assert_eq!(
         test.session
             .views()

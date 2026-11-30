@@ -175,6 +175,20 @@ pub struct SectionSettings {
     pub default_visibility: Option<StatusOpen>,
 }
 
+/// Status view behaviour settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusSettings {
+    /// Whether the status buffer opens with its key-hint line.
+    pub key_hints: bool,
+}
+
+impl Default for StatusSettings {
+    /// Hints render unless explicitly disabled.
+    fn default() -> Self {
+        Self { key_hints: true }
+    }
+}
+
 /// UI behaviour settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
@@ -333,6 +347,7 @@ pub struct Config {
     pub quirks: BTreeMap<String, bool>,
     pub diff: DiffSettings,
     pub sections: SectionSettings,
+    pub status: StatusSettings,
     pub ui: UiSettings,
     pub log: LogSettings,
     pub actions: ActionsSettings,
@@ -368,6 +383,7 @@ impl Default for Config {
                 order: None,
                 default_visibility: None,
             },
+            status: StatusSettings::default(),
             ui: UiSettings {
                 confirm_discard: true,
             },
@@ -393,6 +409,11 @@ impl Config {
     /// The interactive status opening's seeded state.
     pub fn status_open(&self) -> StatusOpen {
         self.sections.default_visibility.unwrap_or_default()
+    }
+
+    /// Whether the status buffer renders its key-hint line.
+    pub fn status_key_hints(&self) -> bool {
+        self.status.key_hints
     }
 }
 
@@ -623,6 +644,7 @@ struct Layered {
     diff_whitespace: Option<String>,
     sections_order: Option<Vec<String>>,
     sections_default_visibility: Option<StatusOpen>,
+    status_key_hints: Option<bool>,
     ui_confirm_discard: Option<bool>,
     log_default_args: Option<Vec<String>>,
     log_margin: Option<u32>,
@@ -657,6 +679,9 @@ fn apply_layered(config: &mut Config, layered: Layered) {
     }
     if let Some(visibility) = layered.sections_default_visibility {
         config.sections.default_visibility = Some(visibility);
+    }
+    if let Some(key_hints) = layered.status_key_hints {
+        config.status.key_hints = key_hints;
     }
     if let Some(confirm) = layered.ui_confirm_discard {
         config.ui.confirm_discard = confirm;
@@ -857,6 +882,22 @@ fn apply_document(
                             layered.sections_default_visibility = Some(parsed);
                         }
                         other => return Err(unknown_key(file, line, "sections", other)),
+                    }
+                }
+            }
+            "status" => {
+                let table = settings_table(item, "status", file, line)?;
+                for (name, value) in table.iter() {
+                    let line = item_line(source, value);
+                    match name {
+                        "key_hints" => {
+                            let setting = value.as_bool().ok_or_else(|| {
+                                ConfigError::new("`status.key_hints` must be a boolean")
+                                    .at_file_line(file, line)
+                            })?;
+                            layered.status_key_hints = Some(setting);
+                        }
+                        other => return Err(unknown_key(file, line, "status", other)),
                     }
                 }
             }

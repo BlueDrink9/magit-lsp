@@ -6,6 +6,7 @@
 
 use crate::log_view::CommitSelection;
 use crate::menu::Menu;
+use crate::protocol::Cursor;
 use crate::tree::Tree;
 use crate::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -164,6 +165,33 @@ pub struct Ctx<'a> {
     pub pending: &'a [String],
 }
 
+/// Cursor context for the status key-hint line.
+///
+/// Cursor lines are client coordinates into the last published render, which
+/// shows the hint line when hints are enabled; the status view adjusts for
+/// that offset when resolving the scope. `None` is the explicit no-cursor
+/// fallback (e.g. Plain with no edit range): the hint never guesses a scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusHint {
+    /// The client's cursor, if the client has one.
+    pub cursor: Option<Cursor>,
+    /// Whether the view is in text mode; only the exit key is shown then.
+    pub text_mode: bool,
+    /// Whether the hint line renders at all.
+    pub enabled: bool,
+}
+
+impl Default for StatusHint {
+    /// Hints on, no cursor, interactive mode: the file-scope fallback.
+    fn default() -> Self {
+        Self {
+            cursor: None,
+            text_mode: false,
+            enabled: true,
+        }
+    }
+}
+
 /// A visibility change requested by one of the `common.*` fold commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityCommand {
@@ -210,6 +238,9 @@ pub trait View: Send {
     fn capture(&self) -> bool {
         false
     }
+
+    /// Push status key-hint context; only the status view acts on it.
+    fn set_status_hint(&mut self, _hint: StatusHint) {}
 
     /// Render the current state. Must not touch the repository; refresh first.
     fn render(&mut self, ctx: &Ctx<'_>) -> Tree;

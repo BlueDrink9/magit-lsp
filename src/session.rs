@@ -276,6 +276,10 @@ pub struct OpenView {
     key_cursor: Option<Cursor>,
     /// The current mode; text mode is plain editing with no server keys.
     mode: ViewMode,
+    /// The last client cursor seen by a render, in published-line coordinates.
+    hint_cursor: Option<Cursor>,
+    /// Whether status renders show the key-hint line.
+    status_hints: bool,
     /// A refresh arrived while in text mode; it is applied on exit.
     dirty: bool,
     /// A generation-validated completion is stored for publication on text-mode exit.
@@ -516,6 +520,9 @@ impl OpenView {
         forced: Option<Cursor>,
         delivery: RenderDelivery,
     ) -> Result<ViewRender> {
+        if cursor.is_some() {
+            self.hint_cursor = cursor;
+        }
         let tree = self.render_tree();
         self.render_tree_with_delivery(tree, cursor, forced, delivery)
     }
@@ -524,6 +531,11 @@ impl OpenView {
     fn render_tree(&mut self) -> Tree {
         let started = std::time::Instant::now();
         let pending = self.menu_pending.clone();
+        self.view.set_status_hint(crate::view::StatusHint {
+            cursor: self.hint_cursor,
+            text_mode: self.mode == ViewMode::Text,
+            enabled: self.status_hints,
+        });
         let mut tree = self.view.render(&Ctx {
             viewport: self.descriptor.viewport,
             pending: &pending,
@@ -600,9 +612,17 @@ fn initialize_open_view(
     viewport: Viewport,
     mut view: Box<dyn View>,
     draft_owner: Option<String>,
+    status_hints: bool,
 ) -> (ViewDescriptor, ViewRender, OpenView) {
     let repo_path_owned = repo_path.to_string();
     let render_started = std::time::Instant::now();
+    // Seed the hint context before the first render so a disabled option
+    // renders no hint line from the very first published version.
+    view.set_status_hint(crate::view::StatusHint {
+        cursor: None,
+        text_mode: view.mode() == ViewMode::Text,
+        enabled: status_hints,
+    });
     let mut tree = view.render(&Ctx {
         viewport,
         pending: &[],
@@ -653,6 +673,8 @@ fn initialize_open_view(
         menu_pending: Vec::new(),
         key_cursor: None,
         mode: descriptor.mode,
+        hint_cursor: None,
+        status_hints,
         dirty: false,
         pending_completion: false,
         visibility_level: 4,
@@ -706,6 +728,11 @@ impl ViewStack {
         self.views.iter()
     }
 
+    /// Mutably iterate over the open views in stack order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut OpenView> {
+        self.views.iter_mut()
+    }
+
     /// The view immediately below `id` in the stack.
     pub fn previous_of(&self, id: &str) -> Option<&OpenView> {
         let index = self
@@ -732,6 +759,8 @@ pub struct Session {
     rich_capabilities: Option<crate::presentation::RichCapabilities>,
     views: ViewStack,
     keymaps: Arc<BTreeMap<String, Keymap>>,
+    /// Whether newly opened status views render the key-hint line.
+    status_key_hints: bool,
     /// The next prompt id handed to a prompt request.
     next_prompt: u64,
     pending_prompt: Option<PendingPrompt>,
@@ -1007,6 +1036,7 @@ impl Session {
             rich_capabilities: None,
             views: ViewStack::new(),
             keymaps: Arc::new(BTreeMap::new()),
+            status_key_hints: true,
             next_prompt: 0,
             pending_prompt: None,
             pending_selections: BTreeMap::new(),
@@ -1067,6 +1097,14 @@ impl Session {
     /// Replace the resolved keymaps, e.g. after a config hot reload.
     pub fn set_keymaps(&mut self, keymaps: Arc<BTreeMap<String, Keymap>>) {
         self.keymaps = keymaps;
+    }
+
+    /// Enable or disable the status key-hint line for open and future views.
+    pub fn set_status_key_hints(&mut self, enabled: bool) {
+        self.status_key_hints = enabled;
+        for view in self.views.iter_mut() {
+            view.status_hints = enabled;
+        }
     }
 
     /// The complete keymap to push for `view_id`, if the scope resolves.
@@ -1266,6 +1304,7 @@ impl Session {
             viewport,
             view,
             self.draft_owner.clone(),
+            self.status_key_hints,
         );
         open_view.published = self.published.clone();
         self.views.push(open_view);
@@ -1351,8 +1390,9 @@ impl Session {
 
     /// Record a new viewport size from the client.
     ///
-    /// Menus re-lay out their columns immediately; other views keep their
-    /// current render until the next refresh.
+    /// Menus re-lay out their columns immediately; the status key-hint line is
+    /// also a pure function of the viewport width, so it re-renders too. Other
+    /// views keep their current render until the next refresh.
     pub fn resize(&mut self, view_id: &str, viewport: Viewport) -> Result<Option<ViewRender>> {
         let result = self.resize_view(view_id, viewport);
         self.publish();
@@ -1365,7 +1405,14 @@ impl Session {
             .get_mut(view_id)
             .ok_or_else(|| Error::new(format!("unknown view: {view_id}")))?;
         view.descriptor.viewport = viewport;
-        if view.is_menu() {
+        // Menus reflow their columns; the status hint line is also a pure
+        // function of the viewport width, so it re-renders too.
+        let reflow = view.is_menu()
+            || view
+                .view
+                .as_any()
+                .is_some_and(|state| state.is::<StatusView>());
+        if reflow {
             Ok(Some(view.render_with_delivery(
                 None,
                 None,
@@ -1547,6 +1594,14 @@ impl Session {
         // A key-bound refresh stays a key action; only a command invocation
         // (rich view/invoke or Plain executeCommand) renews the open promise.
         let rearm_refresh = request.command == "common.refresh" && target.key.is_none();
+        // The invoke cursor is the client's point; the hint line tracks it
+        // the same way a keypress does. A missing cursor (e.g. Plain with
+        // no edit range) keeps the previous fallback and never guesses.
+        if let Some(cursor) = target.cursor {
+            if let Some(view) = self.views.get_mut(&target.view_id) {
+                view.hint_cursor = Some(cursor);
+            }
+        }
         let mut result = self.run_versioned_command(
             &target.view_id,
             &request.command,
@@ -1776,6 +1831,9 @@ impl Session {
                 .ok_or_else(|| Error::new(format!("unknown view: {}", params.view_id)))?;
             let moved = view.key_cursor.is_some() && view.key_cursor != Some(params.cursor);
             view.key_cursor = Some(params.cursor);
+            // The hint line tracks the same client cursor the key arrived
+            // with, so scope follows point without a separate report.
+            view.hint_cursor = Some(params.cursor);
             (
                 view.descriptor().scope.as_str().to_string(),
                 view.descriptor().capture,
@@ -2632,6 +2690,7 @@ impl Session {
             viewport,
             view,
             self.draft_owner.clone(),
+            self.status_key_hints,
         );
         open_view.published = self.published.clone();
         self.views.push(open_view);

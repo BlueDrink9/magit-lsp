@@ -6,11 +6,13 @@ use magit_lsp_test_support as common;
 use common::*;
 use expect_test::expect;
 use lsp_types::{Position, SymbolKind};
+use magit_lsp::config::Profile;
 use magit_lsp::git::{diff_invocation_count, FileEntry, Status};
 use magit_lsp::patch::{DiffLine, Hunk};
+use magit_lsp::protocol::Cursor;
 use magit_lsp::status_view::{self, StatusOpening, StatusView};
 use magit_lsp::tree::{NodeKind, Token, Tree, Visibility, VisibilityState};
-use magit_lsp::view::{Ctx, View, Viewport, VisibilityCommand};
+use magit_lsp::view::{Ctx, View, ViewMode, Viewport, VisibilityCommand};
 
 fn hunk(id: &str, lines: Vec<(char, &str)>) -> Hunk {
     Hunk {
@@ -303,8 +305,12 @@ fn loading_render_shows_head_and_full_status_preserves_the_header() {
         pending: &[],
     };
     let early = view.render(&ctx);
-    assert_eq!(early.lines[0], "Head: main");
-    assert_eq!(early.line_nodes[0].node, "header");
+    assert_eq!(
+        early.lines[0],
+        "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all"
+    );
+    assert_eq!(early.lines[1], "Head: main");
+    assert_eq!(early.line_nodes[1].node, "header");
     let header = early.node("header").expect("early header node");
     assert_eq!(header.kind, NodeKind::Header);
     assert!(early
@@ -320,7 +326,7 @@ fn loading_render_shows_head_and_full_status_preserves_the_header() {
     assert_eq!(installed_header.id, header.id);
     assert_eq!(installed_header.kind, NodeKind::Header);
     assert_eq!(installed_header.start_line, header.start_line);
-    assert_eq!(full.lines[0], head_line(&tmp, "main", "init"));
+    assert_eq!(full.lines[1], head_line(&tmp, "main", "init"));
     assert!(full.node("section:unstaged").is_some());
     // The deferred install publishes the closed render: the section header with
     // its count, and no file or hunk line below it yet.
@@ -359,9 +365,9 @@ fn deferred_install_renders_only_head_and_closed_section_headers() {
         viewport: Viewport::default(),
         pending: &[],
     });
-    assert_eq!(tree.lines[0], head_line(&tmp, "main", "init"));
+    assert_eq!(tree.lines[1], head_line(&tmp, "main", "init"));
     assert_eq!(
-        tree.lines[1..],
+        tree.lines[2..],
         [
             "",
             "Staged changes (0)",
@@ -459,8 +465,12 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         "the collapsed opening must not arm a background fetch"
     );
     let tree = collapsed.render(&ctx);
-    assert_eq!(tree.lines[0], head);
-    assert_eq!(tree.lines[1..], closed_tail);
+    assert_eq!(
+        tree.lines[0],
+        "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all"
+    );
+    assert_eq!(tree.lines[1], head);
+    assert_eq!(tree.lines[2..], closed_tail);
     assert_eq!(
         tree.nodes
             .iter()
@@ -477,8 +487,8 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         .expect("auto keeps the closed render plus its background fetch");
     assert!(!fetch.unbounded(), "auto keeps the promise-bounded batch");
     let auto_lines = auto.render(&ctx).lines;
-    assert_eq!(auto_lines[0], head);
-    assert_eq!(auto_lines[1..], closed_tail);
+    assert_eq!(auto_lines[1], head);
+    assert_eq!(auto_lines[2..], closed_tail);
 }
 
 /// A refresh supersedes the in-flight batch, so its late install is discarded;
@@ -571,7 +581,12 @@ fn opening_a_section_fetches_hunks_on_demand_and_matches_the_full_fixture() {
     assert!(view.set_visibility(&opened, None, VisibilityCommand::SetDetail(4)));
     let full = view.render(&ctx);
     let expected = status_view::build(&status);
-    assert_eq!(full.lines, expected.lines);
+    // The render prepends the key-hint line above the hint-less tree builder.
+    assert_eq!(
+        full.lines[0],
+        "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all"
+    );
+    assert_eq!(full.lines[1..], expected.lines);
     assert_eq!(
         diff_invocation_count(&path),
         before + 1,
@@ -1102,5 +1117,77 @@ fn empty_stash_list_renders_a_folded_zero_count_stash_header() {
             "section:untracked",
             "section:stash",
         ]
+    );
+}
+
+/// UI-STATUS-KEY-HINTS A1: the status buffer opens with a context-sensitive
+/// key-hint line above the header: `?`, the text-mode toggle and section
+/// movement plus stage/unstage at file scope; hunk scope shows the hunk
+/// stage/unstage keys; text mode shows only the exit key; a narrow viewport
+/// drops stage/unstage first and never exceeds its width; the disabled
+/// option renders no hint line at all.
+#[test]
+fn status_render_opens_with_a_context_sensitive_key_hint_line() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+
+    // File scope (also the no-cursor Plain fallback): the first open render
+    // carries the full hint line above the header.
+    let (mut test, initial) = TestSession::open_status(&tmp, Profile::Vim);
+    let hint = initial.text.clone().expect("initial full text")[0].clone();
+    for key in ["?", "ctrl+t", "n/p", "s stage", "u unstage"] {
+        assert!(hint.contains(key), "file-scope hint shows {key}: {hint:?}");
+    }
+    assert_eq!(test.tree().lines[0], hint);
+
+    // Hunk scope: an invoke at hunk content shows the hunk keys.
+    let hunk = test
+        .tree()
+        .line_nodes
+        .iter()
+        .position(|line| line.kind == NodeKind::Hunk)
+        .expect("a hunk line");
+    test.invoke_at(
+        "common.refresh",
+        Cursor {
+            line: hunk,
+            column: 0,
+        },
+    );
+    let hint = test.tree().lines[0].clone();
+    assert!(
+        hint.contains("stage hunk") && hint.contains("unstage hunk"),
+        "hunk-scope hint shows hunk keys: {hint:?}"
+    );
+
+    // Text mode shows only the exit key: toggling sends metadata without
+    // content (see text_mode), so a resize re-render publishes the exit hint.
+    test.set_mode(ViewMode::Text);
+    test.resize(Viewport::default());
+    assert_eq!(test.tree().lines[0], "ctrl+t exit text mode");
+    test.set_mode(ViewMode::Interactive);
+
+    // A narrow viewport drops stage/unstage first and never exceeds width.
+    test.resize(Viewport { cols: 40, rows: 24 });
+    let hint = test.tree().lines[0].clone();
+    assert!(
+        hint.chars().count() <= 40,
+        "hint fits the viewport: {hint:?}"
+    );
+    assert!(
+        !hint.contains("stage"),
+        "narrow hint drops stage/unstage: {hint:?}"
+    );
+    assert!(hint.contains('?'), "narrow hint keeps dispatch: {hint:?}");
+
+    // The disabled option renders no hint line (no blank placeholder).
+    test.session.set_status_key_hints(false);
+    test.refresh();
+    assert!(
+        test.tree().lines[0].starts_with("Head: "),
+        "disabled hints render no line: {:?}",
+        test.tree().lines[0]
     );
 }

@@ -265,3 +265,130 @@ fn status_stash_section_conforms_to_the_queue_contract() {
         "the stash entry renders under the stash header"
     );
 }
+
+/// UI-STATUS-KEY-HINTS: the key-hint conformance contract — the status tree
+/// opens with a hint line above the header covering `?`, the text-mode
+/// toggle, section movement and file-scope stage/unstage; a cursor on hunk
+/// content shows the hunk keys; text mode shows only the exit key; a
+/// constrained width drops stage/unstage first without exceeding the
+/// viewport; the disabled option renders no line at all.
+#[test]
+fn status_key_hints_conform_to_the_queue_contract() {
+    use common::{RepoFixture, TEN_LINES};
+    use magit_lsp::protocol::Cursor;
+    use magit_lsp::view::StatusHint;
+
+    let (_tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+    // `open_repo` renders fully expanded, so hunk lines exist for the
+    // hunk-scope probe; the deferred `loading_with_branch` opening shows
+    // only closed headers and has no hunk to point at.
+    let mut view = StatusView::open_repo(repo).expect("status view");
+
+    // File scope (the no-cursor fallback): the full hint above the header.
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    assert!(
+        tree.lines.len() > 1 && tree.lines[1].starts_with("Head: "),
+        "the hint sits above the header: {:?}",
+        tree.lines
+    );
+    for key in ["?", "ctrl+t", "n/p", "s stage", "u unstage"] {
+        assert!(
+            tree.lines[0].contains(key),
+            "file-scope hint shows {key}: {:?}",
+            tree.lines[0]
+        );
+    }
+    assert_eq!(
+        tree.line_nodes[0].kind,
+        NodeKind::Header,
+        "the hint line is server-owned structure, not text"
+    );
+    let full_len = tree.lines.len();
+
+    // Hunk scope: a cursor on hunk content shows the hunk keys. Published
+    // lines already carry the hint, so the probe cursor sits one past the
+    // pre-hint hunk line.
+    let hunk = tree
+        .line_nodes
+        .iter()
+        .position(|line| line.kind == NodeKind::Hunk)
+        .expect("a hunk line");
+    view.set_hint(StatusHint {
+        cursor: Some(Cursor {
+            line: hunk,
+            column: 0,
+        }),
+        text_mode: false,
+        enabled: true,
+    });
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    assert!(
+        tree.lines[0].contains("stage hunk") && tree.lines[0].contains("unstage hunk"),
+        "hunk-scope hint shows hunk keys: {:?}",
+        tree.lines[0]
+    );
+
+    // Text mode shows only the exit key.
+    view.set_hint(StatusHint {
+        cursor: None,
+        text_mode: true,
+        enabled: true,
+    });
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    assert_eq!(tree.lines[0], "ctrl+t exit text mode");
+
+    // A constrained width drops stage/unstage first, never exceeding cols.
+    view.set_hint(StatusHint::default());
+    let tree = view.render(&Ctx {
+        viewport: Viewport { cols: 40, rows: 24 },
+        pending: &[],
+    });
+    assert!(
+        tree.lines[0].chars().count() <= 40,
+        "hint fits the viewport: {:?}",
+        tree.lines[0]
+    );
+    assert!(
+        !tree.lines[0].contains("stage"),
+        "constrained hint drops stage/unstage: {:?}",
+        tree.lines[0]
+    );
+    assert!(
+        tree.lines[0].contains('?'),
+        "constrained hint keeps dispatch: {:?}",
+        tree.lines[0]
+    );
+
+    // The disabled option renders no line (no blank placeholder).
+    view.set_hint(StatusHint {
+        cursor: None,
+        text_mode: false,
+        enabled: false,
+    });
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    assert!(
+        tree.lines[0].starts_with("Head: "),
+        "disabled hints render no line: {:?}",
+        tree.lines[0]
+    );
+    assert_eq!(
+        tree.lines.len(),
+        full_len - 1,
+        "disabled hints insert no placeholder"
+    );
+}
