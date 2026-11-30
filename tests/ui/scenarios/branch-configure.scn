@@ -29,3 +29,116 @@ keys: C-u unset Enter
 wait
 expect screen contains "rebase"
 sh: test -z "$(git config --local --get branch.feature.rebase 2>/dev/null || true)" && test "$(git symbolic-ref --short HEAD)" = main && test -z "$(git config --local --get branch.main.rebase 2>/dev/null || true)"
+# Part 2: the Configuration section previews each row's current value.
+sh: git remote add origin https://example.invalid/upload.git
+wait screen contains "+line3 CHANGED"
+keys: b
+wait
+expect screen contains "Configuration"
+expect screen contains "Set the branch description (main: unset)"
+expect screen contains "Set the upstream (main: unset)"
+expect screen contains "Set the rebase policy (main: unset)"
+expect screen contains "Set the push remote (main: unset)"
+keys: q
+wait
+expect windows.floating == 0
+# Description round-trip on the side branch through `d`.
+keys: b
+wait
+keys: d
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "current: unset"
+keys: C-u "side work" Enter
+wait
+sh: test "$(git config branch.feature.description)" = "side work"
+# Rebase round-trip on the side branch through `R`.
+keys: b
+wait
+keys: R
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "rebase for feature (current: unset)"
+keys: C-u true Enter
+wait
+sh: test "$(git config branch.feature.rebase)" = true
+# Push-remote round-trip on the side branch through `p`.
+keys: b
+wait
+keys: p
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "pushremote for feature (current: unset)"
+keys: C-u origin Enter
+wait
+sh: test "$(git config branch.feature.pushRemote)" = origin
+# Upstream round-trip on the side branch through `u`.
+keys: b
+wait
+keys: u
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "upstream for feature (current: unset)"
+keys: C-u main Enter
+wait
+sh: test "$(git config branch.feature.remote)" = . && test "$(git config branch.feature.merge)" = refs/heads/main
+# The menu itself previews the configured values alongside the remaining unset row.
+sh: git checkout -q feature
+wait screen contains "feature"
+keys: b
+wait
+expect screen contains "Configuration"
+expect screen contains "Set the branch description (feature: side work)"
+expect screen contains "Set the upstream (feature: main)"
+expect screen contains "Set the rebase policy (feature: true)"
+expect screen contains "Set the push remote (feature: origin)"
+keys: q
+wait
+expect windows.floating == 0
+sh: git checkout -q main
+wait screen contains "+line3 CHANGED"
+# Clear every value again through the same per-setting rows.
+keys: b
+wait
+keys: R
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "rebase for feature (current: true)"
+keys: C-u unset Enter
+wait
+sh: test -z "$(git config --local --get branch.feature.rebase 2>/dev/null || true)"
+keys: b
+wait
+keys: p
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "pushremote for feature (current: origin)"
+keys: C-u unset Enter
+wait
+sh: test -z "$(git config --local --get branch.feature.pushRemote 2>/dev/null || true)"
+keys: b
+wait
+keys: u
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "upstream for feature (current: main)"
+keys: C-u unset Enter
+wait
+sh: test -z "$(git config --local --get branch.feature.merge 2>/dev/null || true)" && test -z "$(git config --local --get branch.feature.remote 2>/dev/null || true)"
+keys: b
+wait
+keys: d
+wait prompt
+keys: C-u feature Enter
+wait prompt
+expect screen contains "current: side work"
+keys: C-u unset Enter
+wait
+sh: test -z "$(git config --local --get branch.feature.description 2>/dev/null || true)" && test "$(git symbolic-ref --short HEAD)" = main && test -z "$(git config --local --get-regexp 'branch\.main\.' 2>/dev/null || true)"
