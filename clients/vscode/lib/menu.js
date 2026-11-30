@@ -77,10 +77,13 @@ function quickPickItem(item) {
 }
 
 /**
- * Map the structured `Menu` model to QuickPick rows.
+ * Map the structured `Menu` model to main-menu QuickPick rows.
  *
- * Group titles become separators; every switch, option and action becomes a
- * selectable row whose `key` is the canonical menu key the server expects.
+ * Group titles become separators; options and actions become selectable rows
+ * whose `key` is the canonical menu key the server expects. Switches live
+ * behind a second menu (see `switchQuickPickItems`): when the model holds any
+ * switch, exactly one `switches` entry row opens that second menu. Typed `-`
+ * or `=` opens the second menu the same way.
  *
  * @param {import('../types/protocol').Menu.Root|undefined} menu
  * @returns {QuickPickRow[]}
@@ -88,9 +91,61 @@ function quickPickItem(item) {
 function quickPickItems(menu) {
   /** @type {QuickPickRow[]} */
   const rows = [];
+  let switches = 0;
   for (const group of (menu && menu.groups) || []) {
-    rows.push({ kind: "separator", label: group.title });
+    /** @type {QuickPickRow[]} */
+    const kept = [];
     for (const item of group.items || []) {
+      if (item.kind === "switch") {
+        switches += 1;
+        continue;
+      }
+      kept.push(quickPickItem(item));
+    }
+    if (kept.length > 0) {
+      rows.push({ kind: "separator", label: group.title });
+      rows.push(...kept);
+    }
+  }
+  if (switches > 0) {
+    rows.push({
+      kind: "item",
+      label: "-  Switches...",
+      description: `${switches} switch${switches === 1 ? "" : "es"}`,
+      key: "-",
+      itemKind: "switches",
+      status: "implemented",
+      roadmapId: undefined,
+      reason: undefined,
+      on: undefined,
+      value: undefined,
+      flag: undefined,
+      command: undefined,
+      activationSteps: [],
+    });
+  }
+  return rows;
+}
+
+/**
+ * Map the structured `Menu` model to switch-submenu QuickPick rows.
+ *
+ * Every switch keeps its canonical key and full `activationSteps`; the caller
+ * sends those steps verbatim so the server toggles as before.
+ *
+ * @param {import('../types/protocol').Menu.Root|undefined} menu
+ * @returns {QuickPickRow[]}
+ */
+function switchQuickPickItems(menu) {
+  /** @type {QuickPickRow[]} */
+  const rows = [];
+  for (const group of (menu && menu.groups) || []) {
+    const switches = (group.items || []).filter((item) => item.kind === "switch");
+    if (switches.length === 0) {
+      continue;
+    }
+    rows.push({ kind: "separator", label: group.title });
+    for (const item of switches) {
       rows.push(quickPickItem(item));
     }
   }
@@ -131,6 +186,7 @@ function routeTyped(value) {
 
 module.exports = {
   quickPickItems,
+  switchQuickPickItems,
   quickPickItem,
   routeTyped,
 };

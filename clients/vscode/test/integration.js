@@ -784,6 +784,77 @@ async function run() {
     assert.deepEqual(keyRequestsSince(typedStart, typedState.id), ["g", "Space", "l", "Plus", "G"]);
     assert.equal(typedState.quickPick.value, "", "typed input is still cleared");
 
+    // Switches live behind a second menu: the main picker shows a single
+    // entry, typed `-`/`=` opens the submenu without touching the server,
+    // and accepting a switch sends its full activation steps.
+    typedState.menu = {
+      ...typedState.menu,
+      groups: [
+        {
+          title: "Arguments",
+          items: [
+            {
+              kind: "switch",
+              key: "-a",
+              flag: "--all",
+              label: "Stage all modified and deleted files",
+              on: false,
+              activationSteps: ["-", "a"],
+              status: { status: "implemented" },
+            },
+          ],
+        },
+        {
+          title: "Create",
+          items: [
+            {
+              kind: "action",
+              key: "c",
+              command: "commit.create",
+              label: "Commit",
+              status: { status: "implemented" },
+            },
+          ],
+        },
+      ],
+    };
+    updateQuickPick(typedState);
+    const mainPick = typedState.quickPick;
+    assert(!mainPick.items.some((item) => item.key === "-a"), "no switch row in main menu");
+    const switchesEntry = mainPick.items.find((item) => item.itemKind === "switches");
+    assert(switchesEntry, "single switches entry in main menu");
+
+    // Typed `-` opens the submenu locally; no prefix reaches the server.
+    const prefixStart = client.requests.length;
+    mainPick.value = "-";
+    assert(typedState.switchPick, "typed prefix opens the switch submenu");
+    assert.equal(mainPick.value, "", "prefix input is cleared");
+    assert.deepEqual(keyRequestsSince(prefixStart, typedState.id), [], "no server prefix send");
+
+    // The submenu lists the switch rows with their canonical steps.
+    const switchRow = typedState.switchPick.items.find((item) => item.key === "-a");
+    assert(switchRow, "switch row in submenu");
+    assert.deepEqual(switchRow.activationSteps, ["-", "a"]);
+    const toggleStart = client.requests.length;
+    typedState.switchPick.select(switchRow);
+    await typedState.pressQueue;
+    assert.deepEqual(keyRequestsSince(toggleStart, typedState.id), ["-", "a"], "full switch steps");
+
+    // Accepting the switches entry opens the submenu the same way.
+    typedState.switchPick.hide();
+    assert.equal(typedState.switchPick.visible, false, "submenu dismissed");
+    assert.equal(mainPick.visible, true, "dismissing the submenu returns to main");
+    assert.deepEqual(
+      keyRequestsSince(toggleStart, typedState.id),
+      ["-", "a"],
+      "submenu dismiss sends no server pop",
+    );
+    mainPick.select(switchesEntry);
+    assert.equal(typedState.switchPick.visible, true, "entry opens the switch submenu");
+    typedState.switchPick.hide();
+    await typedState.pressQueue;
+    assert.equal(mainPick.visible, true, "submenu dismiss returns to main again");
+
     // Acceptance queues stop after an actual server close, including later
     // accept events queued before that close has arrived.
     typedState.menu = {

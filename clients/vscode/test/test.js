@@ -9,7 +9,7 @@ const vscode = require("./fake/vscode");
 
 const { deriveContext, inactiveContext } = require("../lib/context");
 const { applyRender } = require("../lib/render");
-const { quickPickItems, routeTyped } = require("../lib/menu");
+const { quickPickItems, switchQuickPickItems, routeTyped } = require("../lib/menu");
 const { parseJsonc, mapFoldKeys } = require("../lib/foldkeys");
 const { promptItems, answerFor: answerPrompt, customChoice } = require("../lib/prompt");
 const { pickItems, answerFor: answerPick } = require("../lib/pick");
@@ -282,6 +282,7 @@ const MENU_MODEL = {
           flag: "--all",
           label: "Stage all modified and deleted files",
           on: true,
+          activationSteps: ["-", "a"],
           status: { status: "implemented" },
         },
         {
@@ -325,25 +326,63 @@ test("QuickPick rows follow the menu groups", () => {
   assert.equal(rows[0].kind, "separator");
   assert.equal(rows[0].label, "Arguments");
 
-  assert.equal(rows[1].kind, "item");
-  assert.equal(rows[1].key, "-a");
-  assert.equal(rows[1].label, "-a  Stage all modified and deleted files");
-  assert.match(rows[1].description, /--all/);
-  assert.match(rows[1].description, /on/);
-  assert.equal(rows[1].on, true);
+  // Switches live behind the second menu; the main menu keeps options.
+  assert.equal(rows[1].key, "=A");
+  assert.equal(rows[1].value, "Alice");
+  assert.match(rows[1].description, /--author=/);
 
-  assert.equal(rows[2].key, "=A");
-  assert.equal(rows[2].value, "Alice");
-  assert.match(rows[2].description, /--author=/);
+  assert.equal(rows[2].label, "Create");
+  assert.equal(rows[3].key, "c");
+  assert.equal(rows[3].status, "implemented");
 
-  assert.equal(rows[3].label, "Create");
-  assert.equal(rows[4].key, "c");
-  assert.equal(rows[4].status, "implemented");
+  assert.equal(rows[4].key, "e");
+  assert.equal(rows[4].status, "planned");
+  assert.equal(rows[4].roadmapId, "R-4.1");
+  assert.match(rows[4].description, /planned R-4\.1/);
 
-  assert.equal(rows[5].key, "e");
-  assert.equal(rows[5].status, "planned");
-  assert.equal(rows[5].roadmapId, "R-4.1");
-  assert.match(rows[5].description, /planned R-4\.1/);
+  assert.equal(rows[5].kind, "item");
+  assert.equal(rows[5].itemKind, "switches");
+  assert.equal(rows[5].key, "-");
+  assert.deepEqual(rows[5].activationSteps, []);
+});
+
+test("switch submenu lists every switch with its canonical steps", () => {
+  const main = quickPickItems(MENU_MODEL);
+  assert(!main.some((row) => row.kind === "item" && row.key === "-a"), "no switch row in main");
+
+  const sub = switchQuickPickItems(MENU_MODEL);
+  assert.equal(sub.length, 2);
+  assert.equal(sub[0].kind, "separator");
+  assert.equal(sub[0].label, "Arguments");
+  assert.equal(sub[1].kind, "item");
+  assert.equal(sub[1].key, "-a");
+  assert.equal(sub[1].label, "-a  Stage all modified and deleted files");
+  assert.match(sub[1].description, /--all/);
+  assert.match(sub[1].description, /on/);
+  assert.equal(sub[1].on, true);
+  assert.deepEqual(sub[1].activationSteps, ["-", "a"]);
+});
+
+test("menus without switches have no switches entry or submenu rows", () => {
+  const menu = {
+    groups: [
+      {
+        title: "Create",
+        items: [
+          {
+            kind: "action",
+            key: "c",
+            command: "commit.create",
+            label: "Commit",
+            status: { status: "implemented" },
+          },
+        ],
+      },
+    ],
+  };
+  assert(!quickPickItems(menu).some((row) => row.itemKind === "switches"));
+  assert.deepEqual(switchQuickPickItems(menu), []);
+  assert.deepEqual(switchQuickPickItems(undefined), []);
 });
 
 test("typed characters become canonical key steps", () => {
