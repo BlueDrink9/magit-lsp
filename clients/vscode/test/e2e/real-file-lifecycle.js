@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const vscode = require("vscode");
+const { EXTENSION_ID } = require("./download-startup.js");
 
 /** Observe production before activation and drive one native lifecycle transition. */
 exports.run = async function run({ root, evidence, repo, action, port }) {
@@ -62,7 +63,7 @@ exports.run = async function run({ root, evidence, repo, action, port }) {
       open: vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.input?.uri?.toString()),
     }),
   );
-  const extension = vscode.extensions.getExtension("magit-lsp.magit-lsp");
+  const extension = vscode.extensions.getExtension(EXTENSION_ID);
   assert(extension, "production extension required");
   await extension.activate();
   // Keep the native editor readable even under a small tiled desktop window.

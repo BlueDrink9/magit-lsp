@@ -154,6 +154,62 @@ test("mismatched extension fixture isolates manifest version, runtime and cleanu
   }
 });
 
+test("E2E extension identity follows the canonical package manifest", () => {
+  const manifest = require("../package.json");
+  const canonicalId = `${manifest.publisher}.${manifest.name}`;
+  const e2e = (file) => fs.readFileSync(path.join(__dirname, "e2e", file), "utf8");
+  const suite = e2e("suite.js");
+  const cache = e2e("download-startup.js");
+  const lifecycle = e2e("real-file-lifecycle.js");
+
+  // One live constant, derived from the shipped manifest instead of hardcoded.
+  assert.equal(
+    require("./e2e/download-startup.js").EXTENSION_ID,
+    canonicalId,
+    "the cache-root constant equals the canonical publisher.name",
+  );
+  for (const [name, source] of [
+    ["suite.js", suite],
+    ["download-startup.js", cache],
+    ["real-file-lifecycle.js", lifecycle],
+  ]) {
+    assert(!source.includes("magit-lsp.magit-lsp"), `${name} still hardcodes the retired ID`);
+  }
+
+  // Every live lookup and cache-root assertion uses that same constant.
+  for (const [name, source] of [
+    ["suite.js", suite],
+    ["real-file-lifecycle.js", lifecycle],
+  ]) {
+    assert(source.includes("getExtension(EXTENSION_ID)"), `${name}: lookup uses the canonical ID`);
+  }
+  assert.match(
+    suite,
+    /basename\(cacheRoot\),\s*\n\s*EXTENSION_ID,/,
+    "cache basename assertion uses the canonical ID",
+  );
+  assert(
+    suite.includes("globalStorage/${EXTENSION_ID}"),
+    "cacheLocation evidence uses the canonical ID",
+  );
+  assert(
+    cache.includes('path.join(directory, "user", "User", "globalStorage", EXTENSION_ID)'),
+    "the seeded cache root is the profile globalStorage directory for the canonical ID",
+  );
+
+  // The installed-VSIX path still loads the installed copy and records its id.
+  assert(suite.includes("path.dirname(extension.extensionPath)"), "installed copy is located");
+  assert(
+    suite.includes("installedRoot,"),
+    "installed copy is asserted against the isolated profile",
+  );
+  assert(
+    suite.includes("extensionId: extension.id"),
+    "installed-VSIX evidence records extension.id",
+  );
+  assert(suite.includes("sourceTreeLoaded: false"), "source tree is not the installed copy");
+});
+
 // lib/context.js -----------------------------------------------------------
 
 test("a status descriptor derives the status scope", () => {

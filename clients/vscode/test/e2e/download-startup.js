@@ -20,7 +20,10 @@ const { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../../../..");
 const FIXTURE_PROGRAM = path.join(root, "scripts", "test_release_archive_fixture.py");
 const ASSET = "x86_64-unknown-linux-gnu";
-const EXTENSION_ID = "magit-lsp.magit-lsp";
+// The extension identity is `publisher.name`, read from the shipped manifest so
+// tests cannot drift from the metadata that VSCode uses to identify the VSIX.
+const { publisher, name } = require("../../package.json");
+const EXTENSION_ID = `${publisher}.${name}`;
 
 /**
  * Hex SHA-256 of bytes.
@@ -188,3 +191,4 @@ async function prepareDownloadCache({
 
 exports.prepareDownloadCache = prepareDownloadCache;
 exports.releasePayload = releasePayload;
+exports.EXTENSION_ID = EXTENSION_ID;

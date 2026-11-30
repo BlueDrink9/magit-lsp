@@ -6,6 +6,7 @@ const { execFileSync } = require("node:child_process");
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 const { selectSuiteMode } = require("./focused-mode");
+const { EXTENSION_ID } = require("./download-startup.js");
 
 /** Requests this test records as evidence; notifications are not captured. */
 const WATCHED = new Set([
@@ -69,9 +70,9 @@ async function run() {
   const suiteMode = selectSuiteMode(process.env);
   const evidence = process.env.MAGIT_VSCODE_EVIDENCE;
   assert(evidence, "MAGIT_VSCODE_EVIDENCE must name the isolated evidence directory");
-  const extension = vscode.extensions.getExtension("magit-lsp.magit-lsp");
+  const extension = vscode.extensions.getExtension(EXTENSION_ID);
   if (suiteMode === "vsix-install") {
-    assert(extension, "the installed VSIX provides the magit-lsp.magit-lsp extension");
+    assert(extension, `the installed VSIX provides the ${EXTENSION_ID} extension`);
   }
   const requests = [];
   const draftNotes = [];
@@ -552,7 +553,7 @@ async function run() {
       );
       assert.equal(
         path.basename(cacheRoot),
-        "magit-lsp.magit-lsp",
+        EXTENSION_ID,
         "the cache root is the extension global storage directory",
       );
       assert.equal(
@@ -595,7 +596,7 @@ async function run() {
             serverSettingValue: vscode.workspace.getConfiguration("magit-lsp").get("server.path"),
             expectedExecutable: expected,
             cacheRoot,
-            cacheLocation: "isolated profile User/globalStorage/magit-lsp.magit-lsp",
+            cacheLocation: `isolated profile User/globalStorage/${EXTENSION_ID}`,
             cacheManifest: {
               version: manifest.version,
               asset: manifest.asset,
