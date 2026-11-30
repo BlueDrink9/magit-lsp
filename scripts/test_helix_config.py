@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from helix_smoke import documented_toml, executing
-from ui_lib import fixtures
+from ui_lib import ansi, fixtures
 from ui_lib.process_identity import record_command, signal_owned
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,7 @@ def selected_menu_title(socket: str) -> str | None:
     """Return the reverse-video menu row's text, or None when no menu is open."""
     screen = tmux(socket, "capture-pane", "-ep", "-t", SESSION).stdout
     for line in screen.splitlines():
-        if "\x1b[7m" not in line:
+        if ansi.REVERSE_VIDEO not in line:
             continue
         text = ANSI.sub("", line)
         text = re.sub(r"^\s*\d+\s{2,}", "", text).strip()

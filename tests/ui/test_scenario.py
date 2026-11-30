@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from ui_lib import driver, scenario  # noqa: E402
+from ui_lib import ansi, driver, scenario  # noqa: E402
 
 
 HEADER = """\
@@ -634,35 +634,52 @@ class MessagePredicateTest(unittest.TestCase):
         self.assertIn("invalid regex", actual)
 
 
+class AnsiHelperTest(unittest.TestCase):
+    def test_named_values_emit_exact_sgr_bytes(self) -> None:
+        self.assertEqual(ansi.RESET, "\x1b[0m")
+        self.assertEqual(ansi.BOLD, "\x1b[1m")
+        self.assertEqual(ansi.DIM, "\x1b[2m")
+        self.assertEqual(ansi.REVERSE_VIDEO, "\x1b[7m")
+        self.assertEqual(ansi.FG_RED, "\x1b[31m")
+        self.assertEqual(ansi.FG_GREEN, "\x1b[32m")
+        self.assertEqual(ansi.FG_BLUE, "\x1b[34m")
+        self.assertEqual(ansi.FG_CYAN, "\x1b[36m")
+        self.assertEqual(ansi.TRUECOLOR_RED_SEMI, "\x1b[38;2;255;0;0m")
+        self.assertEqual(ansi.TRUECOLOR_RED_COLON, "\x1b[38:2:255:0:0m")
+        self.assertEqual(
+            ansi.styled("(--all)", ansi.DIM), "\x1b[2m(--all)\x1b[0m"
+        )
+
+
 class StylePredicateTest(unittest.TestCase):
     def test_dim(self) -> None:
-        ansi = "\x1b[2m(--all)\x1b[0m"
-        self.assertTrue(scenario.check_style(ansi, "(--all)", "dim")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "coloured")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "plain")[0])
+        text = ansi.styled("(--all)", ansi.DIM)
+        self.assertTrue(scenario.check_style(text, "(--all)", "dim")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "coloured")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "plain")[0])
 
     def test_bold(self) -> None:
-        ansi = "\x1b[1m(--all)\x1b[0m"
-        self.assertTrue(scenario.check_style(ansi, "(--all)", "bold")[0])
+        text = ansi.styled("(--all)", ansi.BOLD)
+        self.assertTrue(scenario.check_style(text, "(--all)", "bold")[0])
 
     def test_coloured(self) -> None:
-        ansi = "\x1b[36m(--all)\x1b[0m"
-        self.assertTrue(scenario.check_style(ansi, "(--all)", "coloured")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "plain")[0])
+        text = ansi.styled("(--all)", ansi.FG_CYAN)
+        self.assertTrue(scenario.check_style(text, "(--all)", "coloured")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "plain")[0])
 
     def test_plain(self) -> None:
         self.assertTrue(scenario.check_style("(--all)", "(--all)", "plain")[0])
 
     def test_text_spanning_runs(self) -> None:
-        ansi = "prefix (" + "\x1b[36m--all\x1b[0m" + ") suffix"
-        self.assertTrue(scenario.check_style(ansi, "(--all)", "coloured")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "dim")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "plain")[0])
+        text = "prefix (" + ansi.styled("--all", ansi.FG_CYAN) + ") suffix"
+        self.assertTrue(scenario.check_style(text, "(--all)", "coloured")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "dim")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "plain")[0])
 
     def test_dim_spanning_runs(self) -> None:
-        ansi = "(" + "\x1b[2m--all\x1b[0m" + ")"
-        self.assertTrue(scenario.check_style(ansi, "(--all)", "dim")[0])
-        self.assertFalse(scenario.check_style(ansi, "(--all)", "coloured")[0])
+        text = "(" + ansi.styled("--all", ansi.DIM) + ")"
+        self.assertTrue(scenario.check_style(text, "(--all)", "dim")[0])
+        self.assertFalse(scenario.check_style(text, "(--all)", "coloured")[0])
 
     def test_missing_text(self) -> None:
         ok, actual = scenario.check_style("nothing", "(--all)", "dim")
@@ -675,52 +692,60 @@ class StylePredicateTest(unittest.TestCase):
         self.assertIn("unknown style mode", actual)
 
     def test_different_foregrounds(self) -> None:
-        ansi = "\x1b[32madded\x1b[0m\n\x1b[31mremoved\x1b[0m"
+        text = ansi.styled("added", ansi.FG_GREEN) + "\n" + ansi.styled("removed", ansi.FG_RED)
         self.assertTrue(
-            scenario.check_style_different_foreground(ansi, "added", "removed")[0]
+            scenario.check_style_different_foreground(text, "added", "removed")[0]
         )
 
     def test_split_runs_with_uniform_foreground(self) -> None:
-        ansi = "\x1b[32madd\x1b[0m\x1b[32med\x1b[0m \x1b[31mremoved\x1b[0m"
+        text = (
+            ansi.styled("add", ansi.FG_GREEN)
+            + ansi.styled("ed", ansi.FG_GREEN)
+            + " "
+            + ansi.styled("removed", ansi.FG_RED)
+        )
         self.assertTrue(
-            scenario.check_style_different_foreground(ansi, "added", "removed")[0]
+            scenario.check_style_different_foreground(text, "added", "removed")[0]
         )
 
     def test_same_foreground_different_escape_spellings(self) -> None:
-        ansi = (
-            "\x1b[38;2;255;0;0madded\x1b[0m "
-            "\x1b[38:2:255:0:0mremoved\x1b[0m"
+        text = (
+            ansi.styled("added", ansi.TRUECOLOR_RED_SEMI)
+            + " "
+            + ansi.styled("removed", ansi.TRUECOLOR_RED_COLON)
         )
         ok, actual = scenario.check_style_different_foreground(
-            ansi, "added", "removed"
+            text, "added", "removed"
         )
         self.assertFalse(ok)
         self.assertIn("same", actual)
         self.assertIn("rgb:255,0,0", actual)
 
     def test_missing_foreground_text(self) -> None:
-        ansi = "\x1b[32madded\x1b[0m"
+        text = ansi.styled("added", ansi.FG_GREEN)
         ok, actual = scenario.check_style_different_foreground(
-            ansi, "added", "removed"
+            text, "added", "removed"
         )
         self.assertFalse(ok)
         self.assertIn("right 'removed' is not on screen", actual)
 
     def test_default_foreground(self) -> None:
-        ansi = "\x1b[32madded\x1b[0m removed"
+        text = ansi.styled("added", ansi.FG_GREEN) + " removed"
         ok, actual = scenario.check_style_different_foreground(
-            ansi, "added", "removed"
+            text, "added", "removed"
         )
         self.assertFalse(ok)
         self.assertIn("right 'removed' has the default foreground", actual)
 
     def test_mixed_foreground(self) -> None:
-        ansi = (
-            "\x1b[32madd\x1b[0m\x1b[31med\x1b[0m "
-            "\x1b[34mremoved\x1b[0m"
+        text = (
+            ansi.styled("add", ansi.FG_GREEN)
+            + ansi.styled("ed", ansi.FG_RED)
+            + " "
+            + ansi.styled("removed", ansi.FG_BLUE)
         )
         ok, actual = scenario.check_style_different_foreground(
-            ansi, "added", "removed"
+            text, "added", "removed"
         )
         self.assertFalse(ok)
         self.assertIn("left 'added' has mixed foregrounds", actual)
@@ -731,11 +756,31 @@ class StylePredicateTest(unittest.TestCase):
         expectation = scenario.parse_expectation(
             'expect style "added" different-foreground-from "removed"'
         )
-        ansi = "\x1b[32madded\x1b[0m \x1b[31mremoved\x1b[0m"
+        text = ansi.styled("added", ansi.FG_GREEN) + " " + ansi.styled("removed", ansi.FG_RED)
         ok, _ = scenario.evaluate(
-            expectation, screen="", ansi=ansi, snapshot={}, events=[]
+            expectation, screen="", ansi=text, snapshot={}, events=[]
         )
         self.assertTrue(ok)
+
+    def test_failure_names_intended_colour_not_raw_escape(self) -> None:
+        ok, actual = scenario.check_style_different_foreground(
+            ansi.styled("added", ansi.FG_GREEN)
+            + " "
+            + ansi.styled("removed", ansi.TRUECOLOR_RED_SEMI),
+            "added",
+            "removed",
+        )
+        self.assertTrue(ok, actual)
+        ok, actual = scenario.check_style_different_foreground(
+            ansi.styled("added", ansi.FG_GREEN)
+            + " "
+            + ansi.styled("removed", ansi.FG_GREEN),
+            "added",
+            "removed",
+        )
+        self.assertFalse(ok)
+        self.assertIn("green", actual)
+        self.assertNotIn("\x1b[", actual)
 
 
 class CursorPredicateTest(unittest.TestCase):
