@@ -55,6 +55,7 @@ class FixtureTest(unittest.TestCase):
                 "log-history",
                 "paused-linear-rebase-todo",
                 "linear-rebase-history",
+                "readme-shot",
             },
         )
 
