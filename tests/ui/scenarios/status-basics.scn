@@ -53,3 +53,26 @@ keys standard: s
 wait
 expect screen contains "Staged changes (1)"
 snapshot: staged-hunk
+# Stash block: seed a real stash, then prove the Stashes header follows the
+# untracked section, folds, and expands to the seeded entry. The seed stashes
+# only its own file so the staged hunk above is untouched. The explicit
+# refresh (not the watcher) publishes the stash, so the later assertions
+# never race the background refresh.
+wait
+sh: printf 'stash seed\n' > stash-seed.txt; git add stash-seed.txt; git stash push -qm "seeded stash" -- stash-seed.txt
+keys vim: g r
+keys standard: g
+wait
+keys vim: z M
+keys standard: M-1
+wait
+expect screen not-contains "seeded stash"
+goto "Stashes"
+expect cursor on "Stashes"
+expect screen contains "Stashes (1)"
+expect screen matches /Untracked files \(0\)\s*Stashes \(1\)/
+keys: Tab
+wait
+expect screen contains "seeded stash"
+expect screen contains "stash@{0}"
+snapshot: stashes

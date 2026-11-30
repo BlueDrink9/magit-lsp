@@ -5,6 +5,10 @@ use magit_lsp::commands::{registry, CommandStatus, Scope};
 use magit_lsp::menu::MenuStatus;
 use magit_lsp::menus::{self, ItemDef};
 use magit_lsp::parity;
+use magit_lsp::status_view::StatusView;
+use magit_lsp::tree::NodeKind;
+use magit_lsp::view::{Ctx, View, Viewport};
+use magit_lsp_test_support as common;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -187,4 +191,77 @@ fn the_cargo_xtask_alias_runs_the_parity_command() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), parity::markdown());
+}
+
+/// UI-STATUS-STASHES: the status conformance contract (TASKS.md queue item) —
+/// the stash section renders after untracked and before rebase, entries are
+/// keyed by commit (never `stash@{n}` position), and a fresh view folds them.
+#[test]
+fn status_stash_section_conforms_to_the_queue_contract() {
+    use common::{RepoFixture, TEN_LINES};
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    common::write(&tmp.path().join("stashed.txt"), "stashed\n");
+    tmp.git(&["add", "stashed.txt"]);
+    tmp.git(&["stash", "push", "-m", "first stash"]);
+    let commit = tmp.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    let sections: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Section)
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            "section:staged",
+            "section:unstaged",
+            "section:untracked",
+            "section:stash",
+        ]
+    );
+    assert!(
+        tree.lines.iter().any(|line| line == "Stashes (1)"),
+        "the stash header carries its count: {:?}",
+        tree.lines
+    );
+    assert!(
+        tree.nodes.iter().all(|node| !node.id.starts_with("stash/")),
+        "the fresh view folds the stash entries: {:?}",
+        tree.lines
+    );
+    assert!(
+        tree.node(&format!("stash/{commit}")).is_none(),
+        "a folded section exposes no entry node yet"
+    );
+
+    // Expanding the header reveals the entry under it, keyed by its commit.
+    let section = tree.node("section:stash").unwrap().start_line;
+    assert!(view.set_visibility(
+        &tree,
+        Some(section),
+        magit_lsp::view::VisibilityCommand::Show { recursive: false }
+    ));
+    let opened = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    let entry = opened
+        .node(&format!("stash/{commit}"))
+        .expect("stash entry keyed by its commit");
+    assert_eq!(entry.section.as_deref(), Some("stash"));
+    assert_eq!(
+        opened.parent(&entry.id).map(|node| node.id.as_str()),
+        Some("section:stash"),
+        "the stash entry renders under the stash header"
+    );
 }
