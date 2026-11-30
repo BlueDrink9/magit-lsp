@@ -153,6 +153,11 @@ fn a_rescan_request_is_one_full_refresh_burst_without_a_loop() {
     })
     .expect("start watcher");
 
+    // The fixture's commit ran before the watch armed; discard any coalesced
+    // delivery of its relevant `.git/index` change so the burst measured below
+    // belongs to `rescan()` alone.
+    drain_until_quiet(&rx);
+
     // Arming leaves lost-event windows (the recursive walk is not atomic, a
     // platform may report a pathless rescan); the owner repairs them with one
     // synthetic full refresh through the debounce path.
@@ -161,10 +166,16 @@ fn a_rescan_request_is_one_full_refresh_burst_without_a_loop() {
     let refresh = wait_for(&rx, "the rescan burst", |refresh| {
         matches!(refresh, Refresh::Changed(_))
     });
-    assert_eq!(
-        refresh,
-        Refresh::Changed(vec![repo.clone()]),
-        "the rescan burst names the repository root"
+    // FSEvents may coalesce the fixture commit's relevant `.git/index` event
+    // into this window, which legitimately joins the same batch; the owner
+    // ignores burst members anyway (src/server.rs:649), so only require that
+    // the repository root is named.
+    let Refresh::Changed(paths) = refresh else {
+        unreachable!("wait_for returned only Changed");
+    };
+    assert!(
+        paths.contains(&repo),
+        "the rescan burst names the repository root: {paths:?}"
     );
     assert!(
         nothing_within(&rx, Duration::from_millis(100)),
