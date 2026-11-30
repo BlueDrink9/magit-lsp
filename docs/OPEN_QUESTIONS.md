@@ -20,3 +20,12 @@
 8. **Fold keys in VSCode** for users with customised `editor.toggleFold`:
    the "mirror my shortcuts" command (proposed) vs. any better mechanism found
    during the spike.
+9. **Support expectations for external clients' optional effects** (moved from
+   the client specification): define them; decide whether any future
+   method-level capability discovery is needed (none currently).
+10. **Interoperability for indistinguishable close vs teardown** (moved from
+   the client specification): document expectations for clients that cannot
+   distinguish intentional close from teardown.
+11. **Multi-view placement lifecycle guidance** (moved from the client
+   specification): decide whether it needs stronger client lifecycle guidance.
+   These are not current negotiation mechanisms.

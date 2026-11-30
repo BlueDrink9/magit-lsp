@@ -96,7 +96,8 @@ initialize handshake and the first document edit.
   `sequential_changes_are_atomic_and_encoding_aware`,
   `invalid_unicode_crlf_and_reversed_ranges_require_authoritative_repair`
 - `tests/ui/plain_init.lua`: a minimal Plain client using stock Neovim
-  capabilities with `window.showDocument.support` disabled
+  capabilities (which include `window.showDocument` support, as relied on by
+  the plugin-free configuration it boots)
 
 ## Level 1 — Plain read-only
 
