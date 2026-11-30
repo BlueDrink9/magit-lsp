@@ -903,6 +903,140 @@ mod loading_action_tests {
     }
 }
 
+#[cfg(test)]
+mod install_suppression_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// An identical fresh-status install (including the hint line) must not
+    /// bump the version, or in-flight menu origins go stale for no change.
+    #[test]
+    fn identical_fresh_status_install_does_not_bump_version() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        git(dir.path(), &["config", "user.name", "Test"]);
+        std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "base"]);
+
+        let mut session = Session::new(dir.path().to_str().unwrap());
+        let view = crate::status_view::StatusView::open(dir.path().to_str().unwrap()).unwrap();
+        let (_, render) = session
+            .push_view(
+                "parent",
+                crate::view::ViewKind::Status,
+                crate::view::Placement::Main,
+                Box::new(view),
+            )
+            .unwrap();
+        let view_id = render.view_id.clone();
+        let version = session.views.get(&view_id).unwrap().version();
+
+        let fresh = session
+            .views
+            .get(&view_id)
+            .unwrap()
+            .view
+            .as_any()
+            .unwrap()
+            .downcast_ref::<crate::status_view::StatusView>()
+            .unwrap()
+            .acquire_fresh_state()
+            .unwrap();
+        let (render, _) = session.install_fresh_status(&view_id, fresh).unwrap();
+        assert!(
+            render.is_none(),
+            "an identical fresh install must not publish a render"
+        );
+        assert_eq!(
+            session.views.get(&view_id).unwrap().version(),
+            version,
+            "an identical fresh install must not bump the version"
+        );
+
+        // The same install path still publishes once the repository changes,
+        // so the suppression above cannot mask a real update.
+        std::fs::write(dir.path().join("f.txt"), "changed\n").unwrap();
+        let fresh = session
+            .views
+            .get(&view_id)
+            .unwrap()
+            .view
+            .as_any()
+            .unwrap()
+            .downcast_ref::<crate::status_view::StatusView>()
+            .unwrap()
+            .acquire_fresh_state()
+            .unwrap();
+        let (render, _) = session.install_fresh_status(&view_id, fresh).unwrap();
+        assert!(
+            render.is_some(),
+            "a changed fresh install must still publish a render"
+        );
+    }
+
+    /// An identical resize (same viewport, same tree) must not bump the
+    /// version, or in-flight menu origins go stale for no change; a resize
+    /// that reflows the hint text still publishes.
+    #[test]
+    fn identical_resize_does_not_bump_version_but_reflow_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        git(dir.path(), &["config", "user.name", "Test"]);
+        std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "base"]);
+
+        let mut session = Session::new(dir.path().to_str().unwrap());
+        let view = crate::status_view::StatusView::open(dir.path().to_str().unwrap()).unwrap();
+        let (_, render) = session
+            .push_view(
+                "parent",
+                crate::view::ViewKind::Status,
+                crate::view::Placement::Main,
+                Box::new(view),
+            )
+            .unwrap();
+        let view_id = render.view_id.clone();
+        let viewport = session.views.get(&view_id).unwrap().descriptor().viewport;
+        let version = session.views.get(&view_id).unwrap().version();
+
+        let render = session.resize(&view_id, viewport).unwrap();
+        assert!(
+            render.is_none(),
+            "an identical resize must not publish a render"
+        );
+        assert_eq!(
+            session.views.get(&view_id).unwrap().version(),
+            version,
+            "an identical resize must not bump the version"
+        );
+
+        // Narrowing the viewport reflows the hint line, so the same path
+        // still publishes once the rendered tree actually changes.
+        let narrow = crate::view::Viewport {
+            cols: 20,
+            rows: viewport.rows,
+        };
+        let render = session.resize(&view_id, narrow).unwrap();
+        assert!(
+            render.is_some(),
+            "a reflow resize must still publish a render"
+        );
+    }
+}
+
 impl Session {
     /// Install a status acquisition only into its still-live view generation.
     ///
@@ -936,7 +1070,14 @@ impl Session {
             view.pending_completion = true;
             return Ok((None, fetch));
         }
-        let tree = view.render_tree();
+        let mut tree = view.render_tree();
+        // An acquisition that changes nothing the client holds (including the
+        // hint line) must not bump the version: the bump would invalidate
+        // in-flight menu origins for an identical authoritative tree.
+        tree.version = view.version;
+        if tree == view.tree {
+            return Ok((None, fetch));
+        }
         let render =
             view.render_tree_with_delivery(tree, None, None, RenderDelivery::Acknowledged)?;
         self.publish();
@@ -1413,7 +1554,16 @@ impl Session {
                 .as_any()
                 .is_some_and(|state| state.is::<StatusView>());
         if reflow {
-            Ok(Some(view.render_with_delivery(
+            let mut tree = view.render_tree();
+            // A resize that changes nothing the client holds (including the
+            // hint line) must not bump the version: the bump would invalidate
+            // in-flight menu origins for an identical authoritative tree.
+            tree.version = view.version;
+            if tree == view.tree {
+                return Ok(None);
+            }
+            Ok(Some(view.render_tree_with_delivery(
+                tree,
                 None,
                 None,
                 RenderDelivery::Acknowledged,

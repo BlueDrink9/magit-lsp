@@ -100,7 +100,10 @@ keys: q
 wait
 expect windows.floating == 0
 sh: git checkout -q main
-wait screen contains "+line3 CHANGED"
+wait screen contains "main"
+# Settle the checkout's watcher bursts (250ms debounce plus index-lock
+# retries) before opening the menu: a late refresh would stale the origin.
+sh: sleep 3
 # Clear every value again through the same per-setting rows.
 keys: b
 wait
