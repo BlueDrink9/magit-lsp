@@ -1,4 +1,4 @@
-.PHONY: build build-timings test-parallel vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
+.PHONY: build build-timings test-parallel vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
 
 .SILENT:
 MAKEFLAGS += --no-print-directory
@@ -518,3 +518,15 @@ color-spike-retirement-check:
 
 readme-shots:
 	@printf '%s\n' 'Human-only README image guidance: scripts/readme-shots/README.md'
+
+# T121 Part 1/2: run the Neovim hero-shot scene green. The scene itself
+# asserts the end state as text; no image is captured (human-owned shots only).
+# A terminal below 120x34 only warns: the harness terminal size is fixed, so
+# cropping is the human's call. COLUMNS/LINES overrides exist for the check.
+readme-shots-nvim:
+	@cols=$${COLUMNS:-$$(tput cols 2>/dev/null || echo 120)}; \
+	rows=$${LINES:-$$(tput lines 2>/dev/null || echo 34)}; \
+	if [ "$$cols" -lt 120 ] || [ "$$rows" -lt 34 ]; then \
+		printf '%s\n' "readme-shots-nvim: terminal $${cols}x$${rows} is below 120x34; the shot may crop (continuing)"; \
+	fi
+	$(MAKE) ui-file FILE=tests/ui/scenarios/readme-nvim-shot.scn

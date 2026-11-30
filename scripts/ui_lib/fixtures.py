@@ -156,6 +156,7 @@ FIXTURES = (
     "linear-rebase-history",
     "in-progress-cherry-pick",
     "log-history",
+    "readme-shot",
 )
 
 
@@ -388,6 +389,37 @@ def _log_history(repo: Path, env: dict[str, str]) -> None:
     git(repo, env, "branch", "-D", "scratch")
 
 
+def _readme_shot(repo: Path, env: dict[str, str]) -> None:
+    """Story commits plus a three-hunk worktree for the README shots.
+
+    The middle commit tunes the retry backoff, so the worktree hunk that
+    revisits that line has an evident fixup target. Shared by the Neovim
+    hero shot (Part 1/2) and the VSCode log scene (Part 2/2): no duplicate.
+    """
+    base = "".join(
+        "retry_backoff_ms = 200\n" if number == 20 else f"line{number}\n"
+        for number in range(1, 41)
+    )
+    commit(repo, env, "Route requests through the new handler table", {"f.txt": base})
+    tuned = base.replace("retry_backoff_ms = 200", "retry_backoff_ms = 500")
+    commit(repo, env, "Tune retry backoff for slow upstreams", {"f.txt": tuned})
+    commit(
+        repo,
+        env,
+        "Add metrics endpoint for handler table",
+        {"metrics.txt": "handler_requests_total\n"},
+    )
+    worktree = "".join(
+        "retry_backoff_ms = 750\n"
+        if number == 20
+        else f"line{number} CHANGED\n"
+        if number in (5, 35)
+        else f"line{number}\n"
+        for number in range(1, 41)
+    )
+    write(repo / "f.txt", worktree)
+
+
 _BUILDERS = {
     "clean": _clean,
     "modified-two-files": _modified_two_files,
@@ -404,6 +436,7 @@ _BUILDERS = {
     "instant-rebase-history": _instant_rebase_history,
     "in-progress-cherry-pick": _in_progress_cherry_pick,
     "log-history": _log_history,
+    "readme-shot": _readme_shot,
 }
 
 

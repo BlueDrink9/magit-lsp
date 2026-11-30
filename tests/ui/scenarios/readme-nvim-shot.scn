@@ -1,0 +1,35 @@
+# README Neovim hero shot (T121 Part 1/2): on the shared readme-shot fixture,
+# stage one hunk with `s` and one visual line range with `V s`, keep the
+# three-hunk file in both Staged and Unstaged with an unstaged hunk expanded,
+# then open the dispatch help menu with `g ?`.
+fixture: readme-shot
+profile: vim
+profile-only: true
+---
+wait screen contains "retry_backoff_ms = 750"
+goto "@@ -2,7 +2,7 @@"
+keys: s
+wait
+expect screen contains "Staged changes (1)"
+expect screen contains "Unstaged changes (1)"
+goto "+retry_backoff_ms = 750"
+keys: V s Escape
+wait
+expect screen contains "Staged changes (1)"
+expect screen contains "Unstaged changes (1)"
+goto "+line35 CHANGED"
+wait
+expect screen contains "+line35 CHANGED"
+sh: git show :f.txt | grep -qx 'retry_backoff_ms = 750' && grep -qx 'line35 CHANGED' f.txt && test "$(git status --porcelain)" = "MM f.txt"
+goto "Staged changes (1)"
+wait
+snapshot: staged-and-unstaged
+keys: g ?
+wait
+expect screen contains "Dispatch"
+expect screen contains "Transient and dwim commands"
+expect screen contains "Applying changes"
+expect screen contains "c  Commit"
+expect screen contains "s  Stage"
+expect view_stack.menus == 1
+snapshot: dispatch-help
