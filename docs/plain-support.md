@@ -26,6 +26,9 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `branch.checkout-remote` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `branch.configure` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `branch.configure-description` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `branch.configure-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `branch.configure-rebase` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `branch.configure-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `branch.create` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `branch.create-and-checkout` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `branch.delete` | menu-action | Implemented | — | — | Available | Available | Available | — |

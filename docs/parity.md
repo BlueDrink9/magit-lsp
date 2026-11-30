@@ -31,6 +31,9 @@
 | `-` | `-m` | `-` | Implemented | branch |
 | `-` | `-r` | `-` | Implemented | branch |
 | `magit-branch.<branch>.description` | `b d` | `branch.configure-description` | Implemented | branch |
+| `-` | `b u` | `branch.configure-upstream` | Implemented | branch |
+| `-` | `b R` | `branch.configure-rebase` | Implemented | branch |
+| `-` | `b p` | `branch.configure-pushremote` | Implemented | branch |
 | `magit-update-default-branch` | `b B` | `branch.update-default` | Planned R-6.1 | branch |
 | `magit-checkout` | `b b` | `branch.checkout` | Implemented | branch |
 | `magit-branch-checkout` | `b l` | `branch.checkout-local` | Implemented | branch |
