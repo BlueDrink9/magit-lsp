@@ -1920,7 +1920,9 @@ def validate_run_binding(document, repository, run_id, run_attempt, workflow_id,
     only compared with the exact tag name declared by the trusted version.
     """
     if not isinstance(document, dict):
-        fail('run binding: expected a JSON object')
+        fail('run binding: expected a JSON object'
+             f'; run {run_id!r} attempt {run_attempt!r} tag {tag_ref!r}; next: '
+             're-fetch the run payload and rerun the release build')
     if document.get('path') != BUILD_WORKFLOW_PATH:
         fail(f'run binding workflow is {document.get("path")!r}, '
              f'expected {BUILD_WORKFLOW_PATH!r}')
@@ -1950,10 +1952,16 @@ def validate_run_binding(document, repository, run_id, run_attempt, workflow_id,
         fail(f'run binding attempt is {document.get("run_attempt")!r}, '
              f'expected {run_attempt!r}')
     if document.get('status') != 'completed':
-        fail(f'run binding status is {document.get("status")!r}, expected completed')
+        fail(f'run binding status is {document.get("status")!r}, expected completed'
+             f'; run {run_id!r} attempt {run_attempt!r} tag {tag_ref!r}; next: '
+             'inspect the failed release build run, fix the source commit, '
+             'rerun the build')
     if document.get('conclusion') != 'success':
         fail(f'run binding conclusion is {document.get("conclusion")!r}, '
-             'expected success')
+             'expected success'
+             f'; run {run_id!r} attempt {run_attempt!r} tag {tag_ref!r}; next: '
+             'inspect the failed release build run, fix the source commit, '
+             'rerun the build')
 
 
 def paginated_entries(pages, key, label):
@@ -2242,7 +2250,9 @@ def validate_publication_binding(run_document, job_pages, artifact_pages,
                if candidate_id is not None
                and str(artifact.get('id')) == str(candidate_id)]
     if len(matches) != 1:
-        fail('publication binding identity does not name one candidate artifact')
+        fail('publication binding identity does not name one candidate artifact'
+             f'; run {run_id!r} attempt {run_attempt!r}; next: re-fetch the run '
+             'artifacts and rerun the check')
     candidate = matches[0]
     validate_upload_identity(identity_document, run_id, run_attempt, candidate)
     # The manifest records the attempt that produced the candidate, which a
@@ -2266,7 +2276,8 @@ def validate_publication_binding_bundle(path):
     """
     document = parse_json(Path(path).read_bytes(), 'publication binding bundle')
     if not isinstance(document, dict):
-        fail('publication binding bundle: expected a JSON object')
+        fail(f'publication binding bundle: expected a JSON object; bundle: {path}; '
+             'next: re-fetch the publication binding bundle and rerun the check')
     fields = {'repository', 'run_id', 'run_attempt', 'workflow_id', 'run',
               'job_pages', 'artifact_pages', 'identity', 'manifest', 'trusted',
               'tag_status', 'tag_ref', 'tag_object'}
@@ -3678,6 +3689,16 @@ def run_self_tests():
                  SELF_TEST_REPOSITORY, SELF_TEST_RUN_ID, SELF_TEST_RUN_ATTEMPT,
                  SELF_TEST_WORKFLOW_ID, SELF_TEST_TAG_REF,
                  expected='expected a JSON object')
+    expect_check('unsuccessful run names run/tag/next action', validate_run_binding,
+                 run_binding_fixture(conclusion='failure'), SELF_TEST_REPOSITORY,
+                 SELF_TEST_RUN_ID, SELF_TEST_RUN_ATTEMPT,
+                 SELF_TEST_WORKFLOW_ID, SELF_TEST_TAG_REF,
+                 expected=f'run {SELF_TEST_RUN_ID!r} attempt {SELF_TEST_RUN_ATTEMPT!r}')
+    expect_check('unfinished run names next action', validate_run_binding,
+                 run_binding_fixture(status='in_progress', conclusion=None),
+                 SELF_TEST_REPOSITORY, SELF_TEST_RUN_ID, SELF_TEST_RUN_ATTEMPT,
+                 SELF_TEST_WORKFLOW_ID, SELF_TEST_TAG_REF,
+                 expected='next: inspect the failed release build run')
 
     coherent_jobs = [job_document(SOURCE_CHECK_JOB, 1),
                      job_document(FALLBACK_JOB, 2),
@@ -4029,6 +4050,15 @@ def run_self_tests():
             manifest_document=manifest_fixture(run_attempt='1'),
             run_attempt='2'),
         expected='does not name one candidate artifact')
+    expect_check(
+        'binding without a candidate names run/next action',
+        lambda: binding(
+            run=run_binding_fixture(run_attempt=2),
+            artifacts_pages=[page_document('artifacts', partial_pairs)],
+            identity_document=dict(identity, artifact_id='999', run_attempt='1'),
+            manifest_document=manifest_fixture(run_attempt='1'),
+            run_attempt='2'),
+        expected='next: re-fetch the run artifacts')
     expect_check(
         'binding whose identity claims a later attempt',
         lambda: binding(
@@ -4412,6 +4442,22 @@ def run_self_tests():
                 expected='archive bytes differ from the handoff')
             if backend.calls:
                 fail('self-test: a tampered input reached a destination')
+            non_object = Path(temporary) / 'non-object-handoff.json'
+            non_object.write_text('[]', encoding='utf-8')
+            expect_publish_error(
+                publish_release, 'publisher with a non-object handoff',
+                publish_release.load_handoff, non_object,
+                expected='next: re-download the publication handoff',
+                required=('publication handoff: expected a JSON object',))
+            bad_native = relocated_case('bad-native')
+            bad_document = json.loads(bad_native.read_text(encoding='utf-8'))
+            bad_document['native'] = {'artifact_id': '100'}
+            bad_native.write_text(json.dumps(bad_document), encoding='utf-8')
+            expect_publish_error(
+                publish_release, 'publisher with wrong native fields',
+                publish_release.validate_handoff_binding, bad_document,
+                expected='next: re-download the publication handoff',
+                required=('publication handoff native binding has the wrong fields',))
             for escaped, expected in (('../escape.tar.gz',
                                        'escapes the handoff directory'),
                                       ('/etc/passwd', 'escapes the handoff directory'),

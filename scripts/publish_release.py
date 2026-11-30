@@ -110,7 +110,8 @@ def load_handoff(path):
         fail(f'publication handoff {path} is missing')
     document = parse_json(path.read_bytes(), 'publication handoff')
     if not isinstance(document, dict):
-        fail('publication handoff: expected a JSON object')
+        fail(f'publication handoff: expected a JSON object; file: {path}; next: '
+             're-download the publication handoff and rerun publication')
     if set(document) != HANDOFF_FIELDS:
         missing = sorted(HANDOFF_FIELDS - set(document))
         unexpected = sorted(set(document) - HANDOFF_FIELDS)
@@ -140,7 +141,9 @@ def validate_handoff_binding(document):
             fail(f'publication handoff {field} {document[field]!r} is not a run number')
     native = document['native']
     if not isinstance(native, dict) or set(native) != NATIVE_FIELDS:
-        fail('publication handoff native binding has the wrong fields')
+        fail('publication handoff native binding has the wrong fields'
+             f'; file: publication-handoff.json version {document.get("version")!r}; '
+             'next: re-download the publication handoff and rerun publication')
     if not producing_attempt(native['run_attempt'], document['run_attempt']):
         fail('publication handoff native run_attempt is not the artifact '
              'producing attempt')
