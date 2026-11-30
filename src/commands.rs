@@ -939,11 +939,29 @@ pub fn resume_prompt(
                 ctx.info("A branch name is required");
                 return Ok(CommandOutcome::default());
             }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            if !repo.is_local_branch(&name) {
+                ctx.info(format!("Local branch does not exist: {name}"));
+                return Ok(CommandOutcome::default());
+            }
+            let current = match repo.branch_description(&name) {
+                Ok(value) => value.unwrap_or_default(),
+                Err(err) => {
+                    report_config_error(ctx, &err);
+                    return Ok(CommandOutcome::default());
+                }
+            };
+            let display = if current.is_empty() {
+                "unset".to_string()
+            } else {
+                current.clone()
+            };
+            let mut prompt = branch_description_prompt(&name);
+            prompt.title =
+                format!("Description for branch {name} (current: {display}) — type unset to clear");
+            prompt.detail = (!current.is_empty()).then_some(current);
             Ok(CommandOutcome {
-                prompt: Some((
-                    branch_description_prompt(&name),
-                    PromptAction::BranchDescriptionText { name },
-                )),
+                prompt: Some((prompt, PromptAction::BranchDescriptionText { name })),
                 ..Default::default()
             })
         }
@@ -952,6 +970,13 @@ pub fn resume_prompt(
                 return Err(crate::Error::new("Expected a branch description"));
             };
             let description = description.trim().to_owned();
+            if description.eq_ignore_ascii_case("unset") {
+                return branch_action(
+                    ctx,
+                    |repo| repo.clear_branch_description(&name),
+                    format!("Cleared description for {name}"),
+                );
+            }
             branch_action(
                 ctx,
                 |repo| repo.set_branch_description(&name, &description),
@@ -1862,6 +1887,9 @@ fn build() -> Registry {
         command! { id: "branch.delete", scope: Scope::MenuAction, doc: "Delete a branch", status: CommandStatus::Implemented, run: branch_delete, destructive: true, effects: &[] },
         command! { id: "branch.reset", scope: Scope::MenuAction, doc: "Reset a branch to a revision", status: CommandStatus::Implemented, run: branch_reset, effects: &[] },
         command! { id: "branch.configure-description", scope: Scope::MenuAction, doc: "Set the branch description", status: CommandStatus::Implemented, run: branch_configure_description, effects: &[] },
+        command! { id: "branch.configure-upstream", scope: Scope::MenuAction, doc: "Set the branch upstream", status: CommandStatus::Implemented, run: branch_configure_upstream, effects: &[] },
+        command! { id: "branch.configure-rebase", scope: Scope::MenuAction, doc: "Set the branch rebase policy", status: CommandStatus::Implemented, run: branch_configure_rebase, effects: &[] },
+        command! { id: "branch.configure-pushremote", scope: Scope::MenuAction, doc: "Set the branch push remote", status: CommandStatus::Implemented, run: branch_configure_push_remote, effects: &[] },
         command! { id: "branch.configure", scope: Scope::MenuAction, doc: "Configure branch and repository settings", status: CommandStatus::Implemented, run: branch_configure, effects: &[] },
         command! { id: "tag.create", scope: Scope::MenuAction, doc: "Create a lightweight tag at a revision", status: CommandStatus::Implemented, run: tag_create, effects: &[] },
         command! { id: "tag.delete", scope: Scope::MenuAction, doc: "Delete a tag", status: CommandStatus::Implemented, run: tag_delete, destructive: true, effects: &[] },
@@ -3374,6 +3402,9 @@ fn branch_delete(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 }
 
 /// Prompt for the branch whose description to set, then for its text.
+/// The text prompt previews the stored description (or `unset`); answering
+/// `unset` clears it. A read failure ends the flow with an error instead of
+/// displaying the value as `unset`.
 fn branch_configure_description(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     let current = GitRepo::open(ctx.repo_path)?
         .current_branch()
@@ -3385,6 +3416,44 @@ fn branch_configure_description(ctx: &mut CommandCtx<'_>) -> Result<CommandOutco
         )),
         ..Default::default()
     })
+}
+
+/// Start the value prompt for one branch setting, preshowing the current
+/// branch as the default. The branch is still asked explicitly so detached
+/// and unborn states write nothing on their own.
+fn branch_configure_setting(ctx: &mut CommandCtx<'_>, setting: &str) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let current = repo
+        .current_branch()
+        .filter(|branch| repo.is_local_branch(branch));
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt(
+                "Configure branch",
+                current.as_deref().unwrap_or(""),
+                "Local branch",
+            ),
+            PromptAction::BranchConfigureBranch {
+                setting: setting.to_string(),
+            },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Prompt for the branch whose upstream to set, then for its value.
+fn branch_configure_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    branch_configure_setting(ctx, "upstream")
+}
+
+/// Prompt for the branch whose rebase policy to set, then for its value.
+fn branch_configure_rebase(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    branch_configure_setting(ctx, "rebase")
+}
+
+/// Prompt for the branch whose push remote to set, then for its value.
+fn branch_configure_push_remote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    branch_configure_setting(ctx, "pushremote")
 }
 
 /// Prompt for a supported configuration key and show current values.
@@ -3978,7 +4047,23 @@ macro_rules! detail_level {
     };
 }
 
-menu_opener!(open_branch, "branch");
+/// Open the branch menu with its Configuration rows annotated.
+///
+/// The static definition carries the base labels; here the current local
+/// branch's explicit values (or `unset`, or guidance with no local branch)
+/// are rendered into the row labels themselves. Annotation never fails the
+/// open: when the repository cannot be read the base labels stand.
+fn open_branch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let mut menu = crate::menus::by_name("branch", ctx.keymaps)
+        .ok_or_else(|| crate::Error::new("The `branch` menu is not implemented yet."))?;
+    if let Ok(repo) = GitRepo::open(ctx.repo_path) {
+        crate::menus::branch::annotate(&mut menu, &repo);
+    }
+    Ok(CommandOutcome {
+        open_menu: Some(menu),
+        ..Default::default()
+    })
+}
 menu_opener!(open_log, "log");
 menu_opener!(open_diff, "diff");
 menu_opener!(open_fetch, "fetch");

@@ -362,6 +362,21 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
         magit_command: "magit-commit-absorb".to_string(),
         local_command: "commit.absorb".to_string(),
     });
+    // Branch per-setting rows are project-local shortcuts into
+    // `magit-branch-configure`; they have no Magit key-audit rows, so
+    // `magit-keys.txt` stays pristine.
+    for (key, command) in [
+        ("u", "branch.configure-upstream"),
+        ("R", "branch.configure-rebase"),
+        ("p", "branch.configure-pushremote"),
+    ] {
+        reference.push(AuditAction {
+            menu: "branch".to_string(),
+            key: key.to_string(),
+            magit_command: "-".to_string(),
+            local_command: command.to_string(),
+        });
+    }
     let expected = definition_actions();
     validate_audit(&expected, &reference).unwrap_or_else(|error| panic!("{error}"));
     let aliases = [
@@ -752,4 +767,108 @@ fn columns(tree: &magit_lsp::tree::Tree) -> usize {
         }
     }
     per_line.into_values().max().unwrap_or(0)
+}
+
+#[test]
+fn branch_menu_shows_a_separate_configuration_section_with_current_values() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+    tmp.git(&["branch", "--set-upstream-to=main", "--", "feature"]);
+    tmp.git(&["config", "branch.feature.rebase", "true"]);
+    tmp.git(&["config", "branch.feature.pushRemote", "origin"]);
+    tmp.git(&["config", "branch.feature.description", "feature work"]);
+    tmp.git(&["checkout", "feature"]);
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let titles: Vec<&str> = menu
+        .groups
+        .iter()
+        .map(|group| group.title.as_str())
+        .collect();
+    assert!(titles.contains(&"Configuration"), "{titles:?}");
+    for other in ["Arguments", "Checkout", "Create", "Do"] {
+        assert!(titles.contains(&other), "{titles:?}");
+    }
+    let config = menu
+        .groups
+        .iter()
+        .find(|group| group.title == "Configuration")
+        .expect("Configuration section");
+    let rows: Vec<(String, String)> = config
+        .items
+        .iter()
+        .map(|item| (item.key().to_string(), item.label().to_string()))
+        .collect();
+    assert_eq!(
+        rows.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+        vec!["d", "u", "R", "p", "B"],
+        "{rows:?}"
+    );
+    for (key, label) in &rows {
+        if key == "B" {
+            continue;
+        }
+        assert!(
+            label.contains("feature:"),
+            "{key} names the current branch: {label}"
+        );
+    }
+    let by_key = |key: &str| {
+        rows.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, label)| label.as_str())
+            .expect("configuration row")
+    };
+    assert!(by_key("d").contains("feature work"), "{}", by_key("d"));
+    assert!(by_key("u").contains("main"), "{}", by_key("u"));
+    assert!(by_key("R").contains("true"), "{}", by_key("R"));
+    assert!(by_key("p").contains("origin"), "{}", by_key("p"));
+    // The values render in the menu text itself, not only in picker labels.
+    let tree = menu.render(WIDE_VIEWPORT);
+    for needle in [
+        "d  Set the branch description (feature: feature work)",
+        "u  Set the upstream (feature: main)",
+        "R  Set the rebase policy (feature: true)",
+        "p  Set the push remote (feature: origin)",
+    ] {
+        assert!(
+            tree.lines.iter().any(|line| line.contains(needle)),
+            "{needle} missing from:\n{}",
+            tree.lines.join("\n")
+        );
+    }
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+
+    // A branch without configuration previews `unset` for every row.
+    tmp.git(&["checkout", "main"]);
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let config = menu
+        .groups
+        .iter()
+        .find(|group| group.title == "Configuration")
+        .expect("Configuration section");
+    for item in config.items.iter().filter(|item| item.key() != "B") {
+        assert!(
+            item.label().contains("(main: unset)"),
+            "{} shows unset: {}",
+            item.key(),
+            item.label()
+        );
+    }
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
 }

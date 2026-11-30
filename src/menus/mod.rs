@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 mod bisect;
 mod blame;
-mod branch;
+pub mod branch;
 mod cherry_pick;
 mod commit;
 mod diff;

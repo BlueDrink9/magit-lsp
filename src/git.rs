@@ -1307,6 +1307,16 @@ impl GitRepo {
         self.run(&["remote", "prune", "--", name]).map(|_| ())
     }
 
+    /// Read the stored description of an existing local branch, or `None`
+    /// when unset. Reads stay `--local`-scoped like every other branch
+    /// configuration read here: a global or system `branch.<name>.description`
+    /// never leaks into the menu preview. A read failure (as opposed to a
+    /// missing key) surfaces as an error so callers never render it as
+    /// `unset`.
+    pub fn branch_description(&self, branch: &str) -> Result<Option<String>> {
+        self.branch_string_config(branch, "description")
+    }
+
     /// Store `description` in Git's configuration for the named branch.
     /// The `--` terminator keeps dash-leading prose a stored value instead of
     /// letting it select a `git config` operation.
@@ -1315,6 +1325,19 @@ impl GitRepo {
         let key = format!("branch.{name}.description");
         self.run(&["config", "--", key.as_str(), description])
             .map(|_| ())
+    }
+
+    /// Clear the stored description of an existing local branch. Clearing a
+    /// missing key is a no-op success, mirroring [`Self::set_branch_value`].
+    pub fn clear_branch_description(&self, name: &str) -> Result<()> {
+        let name = self.existing_local_branch(name)?;
+        let key = format!("branch.{name}.description");
+        if let Err(error) = self.run(&["config", "--local", "--unset-all", "--", &key]) {
+            if !is_missing_config_clear(&error) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn existing_local_branch(&self, name: &str) -> Result<String> {
@@ -1372,6 +1395,11 @@ impl GitRepo {
     }
 
     /// Read branch-specific rebase policy, distinguishing unset from false.
+    ///
+    /// Display rule: an unset `branch.<name>.rebase` inherits the
+    /// repository-local `pull.rebase` at rebase time, so menus show the
+    /// explicit value or `unset` here and never merge the inherited value
+    /// into this row.
     pub fn branch_rebase(&self, branch: &str) -> Result<Option<bool>> {
         self.branch_bool_config(branch, "rebase")
     }
@@ -1384,6 +1412,12 @@ impl GitRepo {
         )
     }
     /// Read branch-specific push remote, or `None` when unset.
+    ///
+    /// Display rule: menus show this explicit value (or `unset`) in the
+    /// pushRemote row. The effective push destination additionally falls
+    /// back through `remote.pushDefault` and then `branch.<name>.remote`
+    /// (see [`Self::effective_push_remote`]); that fallback is rendered
+    /// separately, never merged into this row.
     pub fn branch_push_remote(&self, branch: &str) -> Result<Option<String>> {
         self.branch_string_config(branch, "pushRemote")
     }
@@ -1392,6 +1426,16 @@ impl GitRepo {
     /// `branch.<name>.pushRemote` nor `remote.pushDefault` overrides it.
     fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
         self.branch_string_config(branch, "remote")
+    }
+    /// The remote Git would push `branch` to: explicit
+    /// `branch.<name>.pushRemote` first, then the repository fallback
+    /// `remote.pushDefault`, then `branch.<name>.remote`. All reads stay
+    /// `--local`-scoped; global or system values never contribute.
+    pub fn effective_push_remote(&self, branch: &str) -> Result<Option<String>> {
+        Ok(self
+            .branch_push_remote(branch)?
+            .or(self.remote_push_default()?)
+            .or(self.branch_remote(branch)?))
     }
     /// Set or clear branch-specific push remote after validating it exists.
     pub fn set_branch_push_remote(&self, branch: &str, remote: Option<&str>) -> Result<()> {
@@ -1414,6 +1458,11 @@ impl GitRepo {
             ))),
         }
     }
+    /// Read one `branch.<name>.<key>` value from the repository-local
+    /// configuration. `--local` keeps global and system files out of every
+    /// branch preview: only what `git config --local` would persist is shown.
+    /// A missing key yields `None`; any other failure is an error so callers
+    /// never misrender it as `unset`.
     fn branch_string_config(&self, branch: &str, key: &str) -> Result<Option<String>> {
         let branch = self.existing_local_branch(branch)?;
         match self.run(&[

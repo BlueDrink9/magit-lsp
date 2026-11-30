@@ -1,6 +1,79 @@
 //! The branch menu (Magit `magit-branch`).
 
 use super::*;
+use crate::git::GitRepo;
+use crate::menu::{Item, Menu};
+/// Base labels of the per-setting Configuration rows, keyed by menu key.
+/// [`annotate`] rebuilds each label from these so annotating twice never stacks.
+fn base_label(key: &str) -> Option<&'static str> {
+    match key {
+        "d" => Some("Set the branch description"),
+        "u" => Some("Set the upstream"),
+        "R" => Some("Set the rebase policy"),
+        "p" => Some("Set the push remote"),
+        _ => None,
+    }
+}
+
+/// Show one current value, `unset` when absent, or `unreadable` when Git
+/// failed to answer (a read failure is never rendered as `unset`).
+fn show(explicit: Result<Option<String>, crate::Error>) -> String {
+    match explicit {
+        Ok(Some(value)) => value,
+        Ok(None) => "unset".to_string(),
+        Err(_) => "unreadable".to_string(),
+    }
+}
+
+/// Render the Configuration rows with the current branch's values.
+///
+/// Each row shows its explicit `--local` value (or `unset`) for the current
+/// local branch, so the menu itself previews configuration instead of only
+/// the follow-up picker labels doing so. Display follows the recorded
+/// precedence rules: the rebase row shows only the explicit
+/// `branch.<name>.rebase` (inheritance from `pull.rebase` is not merged in)
+/// and the push-remote row shows only the explicit
+/// `branch.<name>.pushRemote` (the `remote.pushDefault` /
+/// `branch.<name>.remote` fallback is not merged in). With no current local
+/// branch (detached HEAD or unborn branch) the rows name no branch and carry
+/// readable guidance; the underlying commands then ask for a branch name
+/// explicitly and write nothing on their own.
+pub fn annotate(menu: &mut Menu, repo: &GitRepo) {
+    let current = repo
+        .current_branch()
+        .filter(|branch| repo.is_local_branch(branch));
+    for group in &mut menu.groups {
+        if group.title != "Configuration" {
+            continue;
+        }
+        for item in &mut group.items {
+            let Item::Action { key, label, .. } = item else {
+                continue;
+            };
+            let Some(base) = base_label(key) else {
+                continue;
+            };
+            let Some(branch) = current.as_deref() else {
+                *label = format!("{base} (no local branch)");
+                continue;
+            };
+            let value = match key.as_str() {
+                "d" => show(repo.branch_description(branch)),
+                "u" => show(repo.branch_upstream(branch)),
+                "R" => show(repo.branch_rebase(branch).map(|v| v.map(|v| v.to_string()))),
+                "p" => show(repo.branch_push_remote(branch)),
+                _ => continue,
+            };
+            let value = if key == "d" && value.len() > 32 {
+                format!("{}…", value.chars().take(31).collect::<String>())
+            } else {
+                value
+            };
+            *label = format!("{base} ({branch}: {value})");
+        }
+    }
+}
+
 /// The branch transient with Magit's complete action and argument list.
 pub fn definition() -> MenuDef {
     MenuDef {
@@ -24,13 +97,34 @@ pub fn definition() -> MenuDef {
                 ],
             ),
             group(
-                "Configure",
+                "Configuration",
                 vec![
                     action(
                         "d",
                         "branch.configure-description",
                         "Set the branch description",
                         "magit-branch.<branch>.description",
+                        "",
+                    ),
+                    action(
+                        "u",
+                        "branch.configure-upstream",
+                        "Set the upstream",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "R",
+                        "branch.configure-rebase",
+                        "Set the rebase policy",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "p",
+                        "branch.configure-pushremote",
+                        "Set the push remote",
+                        "-",
                         "",
                     ),
                     action(

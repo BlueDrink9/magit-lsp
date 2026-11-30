@@ -2395,6 +2395,245 @@ fn branch_configuration_clear_lock_failure_is_reported_without_changes() {
 }
 
 #[test]
+fn branch_configuration_menu_rows_set_clear_and_rerender_values() {
+    use magit_lsp::protocol::{PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let invoke = |test: &mut TestSession, command: &str| {
+        test.session
+            .start_invoke(&ViewInvokeParams {
+                view_id: test.view_id().to_string(),
+                command: command.into(),
+                version: Some(test.version()),
+                cursor: None,
+                selection: None,
+                args: None,
+            })
+            .unwrap()
+    };
+    let setting_row = |test: &mut TestSession, key: &str| -> String {
+        test.focus("v1");
+        let (descriptor, _render) = test.open_via_command("open.branch");
+        test.ack_view(&descriptor.id);
+        let menu = test.menu(&descriptor.id).expect("branch menu");
+        let label = menu
+            .item(key)
+            .expect("configuration row")
+            .label()
+            .to_string();
+        test.session_mut()
+            .close(&descriptor.id)
+            .expect("close menu");
+        test.focus("v1");
+        label
+    };
+    let set_branch_setting =
+        |test: &mut TestSession, command: &str, branch: &str, value: &str, current: &str| {
+            test.focus("v1");
+            let Execution::Prompt(branch_prompt) = invoke(test, command) else {
+                panic!("{command} must ask for a branch");
+            };
+            let Execution::Prompt(value_prompt) = test
+                .session
+                .resume_prompt(
+                    &branch_prompt.prompt_id,
+                    Some(PromptValue::Text(branch.into())),
+                )
+                .unwrap()
+            else {
+                panic!("{command} must ask for a value");
+            };
+            assert!(
+                value_prompt.title.contains(&format!("current: {current}")),
+                "{}",
+                value_prompt.title
+            );
+            let Execution::Done(result) = test
+                .session
+                .resume_prompt(
+                    &value_prompt.prompt_id,
+                    Some(PromptValue::Text(value.into())),
+                )
+                .unwrap()
+            else {
+                panic!("{command} must finish");
+            };
+            result
+        };
+
+    assert!(setting_row(&mut test, "u").contains("(main: unset)"));
+    let _ = set_branch_setting(
+        &mut test,
+        "branch.configure-upstream",
+        "feature",
+        "main",
+        "unset",
+    );
+    assert_eq!(tmp.git(&["config", "branch.feature.remote"]).trim(), ".");
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.merge"]).trim(),
+        "refs/heads/main"
+    );
+    assert!(setting_row(&mut test, "u").contains("(main: unset)"));
+    tmp.git(&["checkout", "feature"]);
+    assert!(setting_row(&mut test, "u").contains("(feature: main)"));
+
+    let _ = set_branch_setting(
+        &mut test,
+        "branch.configure-rebase",
+        "feature",
+        "true",
+        "unset",
+    );
+    assert_eq!(tmp.git(&["config", "branch.feature.rebase"]).trim(), "true");
+    assert!(setting_row(&mut test, "R").contains("(feature: true)"));
+
+    let _ = set_branch_setting(
+        &mut test,
+        "branch.configure-pushremote",
+        "feature",
+        "origin",
+        "unset",
+    );
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.pushRemote"]).trim(),
+        "origin"
+    );
+    assert!(setting_row(&mut test, "p").contains("(feature: origin)"));
+
+    assert!(setting_row(&mut test, "d").contains("(feature: unset)"));
+    let Execution::Prompt(branch_prompt) = invoke(&mut test, "branch.configure-description") else {
+        panic!("description must ask for a branch");
+    };
+    let Execution::Prompt(value_prompt) = test
+        .session
+        .resume_prompt(
+            &branch_prompt.prompt_id,
+            Some(PromptValue::Text("feature".into())),
+        )
+        .unwrap()
+    else {
+        panic!("description must ask for text");
+    };
+    assert!(
+        value_prompt.title.contains("current: unset"),
+        "{}",
+        value_prompt.title
+    );
+    let Execution::Done(set) = test
+        .session
+        .resume_prompt(
+            &value_prompt.prompt_id,
+            Some(PromptValue::Text("feature work".into())),
+        )
+        .unwrap()
+    else {
+        panic!("description must finish");
+    };
+    assert!(
+        message_texts(&set.effects).contains(&"Set description for feature"),
+        "{:?}",
+        set.effects
+    );
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.description"]).trim(),
+        "feature work"
+    );
+    assert!(setting_row(&mut test, "d").contains("(feature: feature work)"));
+
+    let Execution::Prompt(branch_prompt) = invoke(&mut test, "branch.configure-description") else {
+        panic!("description must ask for a branch");
+    };
+    let Execution::Prompt(value_prompt) = test
+        .session
+        .resume_prompt(
+            &branch_prompt.prompt_id,
+            Some(PromptValue::Text("feature".into())),
+        )
+        .unwrap()
+    else {
+        panic!("description must ask for text");
+    };
+    assert!(
+        value_prompt.title.contains("current: feature work"),
+        "{}",
+        value_prompt.title
+    );
+    let Execution::Done(cleared) = test
+        .session
+        .resume_prompt(
+            &value_prompt.prompt_id,
+            Some(PromptValue::Text("unset".into())),
+        )
+        .unwrap()
+    else {
+        panic!("clearing the description must finish");
+    };
+    assert!(
+        message_texts(&cleared.effects).contains(&"Cleared description for feature"),
+        "{:?}",
+        cleared.effects
+    );
+    assert!(
+        !tmp.git(&["config", "--local", "--list"])
+            .lines()
+            .any(|line| line.starts_with("branch.feature.description=")),
+        "description must be cleared"
+    );
+    assert!(setting_row(&mut test, "d").contains("(feature: unset)"));
+
+    // Clearing through the per-setting rows persists as well.
+    let _ = set_branch_setting(
+        &mut test,
+        "branch.configure-rebase",
+        "feature",
+        "unset",
+        "true",
+    );
+    assert!(
+        !tmp.git(&["config", "--local", "--list"])
+            .lines()
+            .any(|line| line.starts_with("branch.feature.rebase=")),
+        "rebase must be cleared"
+    );
+    assert!(setting_row(&mut test, "R").contains("(feature: unset)"));
+
+    // An unreadable stored value never renders as `unset`.
+    tmp.git(&["config", "branch.feature.rebase", "maybe"]);
+    assert!(setting_row(&mut test, "R").contains("unreadable"));
+    assert!(!setting_row(&mut test, "R").contains("unset"));
+    let Execution::Prompt(branch_prompt) = invoke(&mut test, "branch.configure-rebase") else {
+        panic!("rebase must ask for a branch");
+    };
+    let Execution::Done(guarded) = test
+        .session
+        .resume_prompt(
+            &branch_prompt.prompt_id,
+            Some(PromptValue::Text("feature".into())),
+        )
+        .unwrap()
+    else {
+        panic!("an unreadable value must end the flow");
+    };
+    assert!(
+        !message_texts(&guarded.effects).is_empty(),
+        "{:?}",
+        guarded.effects
+    );
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.rebase"]).trim(),
+        "maybe"
+    );
+    assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
 fn branch_configuration_read_failure_is_not_shown_as_unset() {
     use magit_lsp::protocol::ViewInvokeParams;
     let (tmp, _) = RepoFixture::new()
@@ -2600,6 +2839,103 @@ fn branch_configuration_handles_detached_and_unborn_contexts() {
         .session
         .resume_prompt(&final_prompt.prompt_id, None)
         .unwrap();
+    assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
+fn branch_configuration_menu_names_no_branch_when_detached_or_unborn() {
+    use magit_lsp::protocol::ViewInvokeParams;
+    use magit_lsp::session::Execution;
+    let (detached_tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .detached()
+        .build();
+    let refs_before = detached_tmp.git(&["for-each-ref"]);
+    let config_before = detached_tmp.git(&["config", "--local", "--list"]);
+    let (mut test, _) = TestSession::open_status(&detached_tmp, Profile::Vim);
+    test.ack();
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let config = menu
+        .groups
+        .iter()
+        .find(|group| group.title == "Configuration")
+        .expect("Configuration section");
+    for item in config.items.iter().filter(|item| item.key() != "B") {
+        assert!(
+            item.label().contains("(no local branch)"),
+            "{} guides detached HEAD: {}",
+            item.key(),
+            item.label()
+        );
+    }
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+    // Opening the menu wrote nothing.
+    assert_eq!(detached_tmp.git(&["for-each-ref"]), refs_before);
+    assert_eq!(
+        detached_tmp.git(&["config", "--local", "--list"]),
+        config_before
+    );
+    // A per-setting entry still asks for a branch explicitly and a
+    // cancellation writes nothing.
+    test.focus("v1");
+    let Execution::Prompt(branch_prompt) = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: "branch.configure-upstream".into(),
+            version: Some(test.version()),
+            cursor: None,
+            selection: None,
+            args: None,
+        })
+        .unwrap()
+    else {
+        panic!("upstream must ask for a branch on detached HEAD");
+    };
+    let Execution::Done(cancelled) = test
+        .session
+        .resume_prompt(&branch_prompt.prompt_id, None)
+        .unwrap()
+    else {
+        panic!("cancellation must end the prompt");
+    };
+    assert!(message_texts(&cancelled.effects).is_empty());
+    assert_eq!(detached_tmp.git(&["for-each-ref"]), refs_before);
+    assert_eq!(
+        detached_tmp.git(&["config", "--local", "--list"]),
+        config_before
+    );
+
+    let (unborn_tmp, _) = RepoFixture::new().unborn().build();
+    let unborn_refs = unborn_tmp.git(&["for-each-ref"]);
+    let (mut test, _) = TestSession::open_status(&unborn_tmp, Profile::Vim);
+    test.ack();
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let config = menu
+        .groups
+        .iter()
+        .find(|group| group.title == "Configuration")
+        .expect("Configuration section");
+    for item in config.items.iter().filter(|item| item.key() != "B") {
+        assert!(
+            item.label().contains("(no local branch)"),
+            "{} guides unborn HEAD: {}",
+            item.key(),
+            item.label()
+        );
+    }
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+    assert_eq!(unborn_tmp.git(&["for-each-ref"]), unborn_refs);
     assert!(!test.session.has_pending_prompt());
 }
 

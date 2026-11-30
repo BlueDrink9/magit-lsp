@@ -513,6 +513,82 @@ fn branch_and_repository_configuration_round_trips_locally() {
 }
 
 #[test]
+fn branch_description_and_effective_push_remote_round_trip() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    git(tmp.path(), &["branch", "feature"]);
+    git(
+        tmp.path(),
+        &["remote", "add", "origin", "https://example.invalid/repo"],
+    );
+    assert_eq!(
+        repo.branch_description("feature")
+            .expect("read empty description"),
+        None
+    );
+    repo.set_branch_description("feature", "feature work")
+        .expect("set description");
+    assert_eq!(
+        repo.branch_description("feature")
+            .expect("read description"),
+        Some("feature work".to_string())
+    );
+    repo.clear_branch_description("feature")
+        .expect("clear description");
+    assert_eq!(
+        repo.branch_description("feature")
+            .expect("read cleared description"),
+        None
+    );
+    repo.clear_branch_description("feature")
+        .expect("clearing a missing description is a no-op");
+
+    // Effective push remote precedence: branch.<name>.pushRemote, then
+    // remote.pushDefault, then branch.<name>.remote.
+    repo.set_branch_upstream("feature", Some("main"))
+        .expect("set upstream");
+    assert_eq!(
+        repo.effective_push_remote("feature")
+            .expect("read effective remote")
+            .as_deref(),
+        Some(".")
+    );
+    git(tmp.path(), &["config", "remote.pushDefault", "origin"]);
+    assert_eq!(
+        repo.effective_push_remote("feature")
+            .expect("pushDefault wins over branch remote")
+            .as_deref(),
+        Some("origin")
+    );
+    repo.set_branch_push_remote("feature", Some("origin"))
+        .expect("set push remote");
+    git(tmp.path(), &["config", "remote.pushDefault", "upstream"]);
+    git(
+        tmp.path(),
+        &["remote", "add", "upstream", "https://example.invalid/up"],
+    );
+    assert_eq!(
+        repo.effective_push_remote("feature")
+            .expect("explicit pushRemote wins")
+            .as_deref(),
+        Some("origin")
+    );
+    repo.set_branch_push_remote("feature", None)
+        .expect("clear push remote");
+    git(
+        tmp.path(),
+        &["config", "--local", "--unset-all", "remote.pushDefault"],
+    );
+    assert_eq!(
+        repo.effective_push_remote("feature")
+            .expect("fallback to branch remote")
+            .as_deref(),
+        Some(".")
+    );
+}
+
+#[test]
 fn branch_configuration_rejects_invalid_targets_and_handles_head_states() {
     let (tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
