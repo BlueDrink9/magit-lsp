@@ -241,7 +241,7 @@ and credential-dependent work fails readably.
 [commit-edit-abort.jsonl](client-exchanges.md#commit-edit-abortjsonl).
 
 **Per-command availability.** [plain-support.md](plain-support.md) is generated
-and checked by `tests/plain_support.rs::plain_support_document_matches_the_registry`.
+and checked by `tests/plain_support.rs::plain_support_registry_behavior`.
 Regenerate it with
 `UPDATE_PLAIN_SUPPORT=1 make test-rust FILTER="--test plain_support"`; the
 staleness test fails when the checked-in file drifts. Do not hand-edit it.

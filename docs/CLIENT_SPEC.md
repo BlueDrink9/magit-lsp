@@ -150,7 +150,7 @@ every operation it can reach.
 | Prompt and effect handling | Required when enabling operations that produce them | Reduced clients can allowlist directly invoked supported commands and avoid unrestricted key or menu forwarding. Hiding UI entries alone is not exclusion | |
 | Dynamic `view/keymap` | Optional alternative | `static` can replace it, with the limits described under Input | Neovim is dynamic; VS Code is static |
 | Resize and `view/setMode` | Useful | Width-sensitive layout and text mode; not a prerequisite for core status | |
-| Commit editing | Optional workflow; required for commit-message editing | Real Git file, full sync, exact synchronized confirmation or saved-file close, explicit abort and recovery. Exclude producing commands if unsupported | Neovim `edit.lua`; VS Code `drafts.js`, `edit.js`. Message-history recall is not provided (tracked as R-EDIT-HISTORY in [TASKS](../TASKS.md)) |
+| Commit editing | Optional workflow; required for commit-message editing | Real Git file at the exact announced real `COMMIT_EDITMSG` URI, full sync, exact synchronized confirmation or saved-file close, explicit abort and recovery. Exclude producing commands if unsupported | Neovim `edit.lua`; VS Code `drafts.js`, `edit.js`. Message-history recall is not provided (tracked as R-EDIT-HISTORY in [TASKS](../TASKS.md)) |
 | Log selection and commit picker | Optional workflow | Rendered log, selection mode, structured exact-acknowledged commit node. No generic choice picker substitutes | Server resolves the selection; the client forwards input and displays the view |
 | Process log | Optional workflow | Separate process-log commands and views; do not link process-log views to message payloads | |
 | File visiting | Optional | Handle the `visitFile` effect and open the resolved URI and location. Not a client-side Git lookup | |
@@ -480,7 +480,7 @@ it.
   UTF-8, exact consecutive dedup, oldest eviction) retains eligible saved
   submissions and best-effort saved text on abort, never `didSave` alone.
 - No `draft/*` wire methods, draft-error notification or managed provider exist.
-- Recovery is best effort, not crash durability. The bridge is Unix-only. See
+- Recovery is best effort, not crash durability. The bridge is Unix-only; platform acceptance is not implied. See
   [the editor bridge design](ARCHITECTURE.md#310-editor-bridge-open-gits-editor-inside-the-users-editor).
 
 ### Unsupported effects
@@ -505,7 +505,8 @@ Where to look in the source: `src/protocol.rs` (wire types and serialization),
 `requests.lua`, `keymap.lua`, `keys.lua`, `prompt.lua`, `effects.lua`,
 `edit.lua`. VS Code: `clients/vscode/lib/` `session.js`, `requests.js`,
 `render.js`, `views.js`, `commands.js`, `prompt.js`, `effects.js`, `drafts.js`,
-`edit.js`. Re-check these as contracts evolve.
+`edit.js`. Re-check these as contracts evolve. Where this guide and the
+implementation disagree, the Rust implementation is authoritative.
 
 Behaviors recorded per known client: [known client behaviors](known-client-behaviors.md).
 Unresolved design questions are in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
