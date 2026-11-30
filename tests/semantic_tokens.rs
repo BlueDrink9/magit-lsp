@@ -51,6 +51,71 @@ fn log_view_semantic_response_emits_identifiers_and_refs() {
         "log response roles: {roles:?}"
     );
     assert!(roles.contains("ref"), "log response roles: {roles:?}");
+
+    // The hash and decoration spans must sit at their exact rendered offsets:
+    // an 8-char OID prefix carrying `identifier`, immediately followed by the
+    // ` (...)` decoration range carrying `ref`. Either span missing or shifted
+    // leaves the log hashes/branch hints uncoloured, so this fails loudly.
+    let tree = test.tree_of("log");
+    let oid = tree
+        .nodes
+        .iter()
+        .find_map(|node| node.copy.clone())
+        .expect("log tree has a commit node with the full OID");
+    let short = &oid[..oid.len().min(8)];
+    assert_eq!(short.len(), 8, "log fixture OID has an 8-char display form");
+    let line = tree
+        .lines
+        .iter()
+        .position(|line| line.contains(short))
+        .expect("rendered log line shows the short hash");
+    let text = &tree.lines[line];
+    let hash_start = text.find(short).unwrap();
+    let hash_token = tree
+        .tokens
+        .iter()
+        .find(|token| token.line == line && token.token_type == "identifier")
+        .expect("log hash identifier span");
+    assert_eq!(
+        (hash_token.start, hash_token.length),
+        (hash_start, 8),
+        "identifier span must cover exactly the 8-char hash"
+    );
+    assert_eq!(&text[hash_start..hash_start + 8], short);
+    let decoration_start = hash_start + 8;
+    assert!(
+        text[decoration_start..].starts_with(" ("),
+        "decorations immediately follow the hash: {text:?}"
+    );
+    let decoration_end = text.find(')').expect("decorations close") + 1;
+    let ref_token = tree
+        .tokens
+        .iter()
+        .find(|token| token.line == line && token.token_type == "ref")
+        .expect("log decoration ref span");
+    assert_eq!(
+        (ref_token.start, ref_token.length),
+        (decoration_start, decoration_end - decoration_start),
+        "ref span must cover exactly the decoration range"
+    );
+    assert!(text[ref_token.start..ref_token.start + ref_token.length].starts_with(" ("));
+
+    // The same spans must survive semantic encoding: `encode_lines` drops
+    // unknown or overlapping tokens, so decode the real response and require
+    // both spans back at the identical positions.
+    let decoded = response_tokens(tree);
+    for token in [hash_token, ref_token] {
+        let start = utf16_len(&text[..token.start]);
+        let length = utf16_len(&text[token.start..token.start + token.length]);
+        assert!(
+            decoded.iter().any(|candidate| candidate.line == line as u32
+                && candidate.start == start
+                && candidate.length == length
+                && candidate.token_type == token.token_type),
+            "encoded response drops the {} span at {start}:{length}: {decoded:?}",
+            token.token_type,
+        );
+    }
 }
 
 #[test]

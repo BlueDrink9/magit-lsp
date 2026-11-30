@@ -10,6 +10,9 @@ expect screen contains "latest decorated subject"
 expect screen contains "middle graph subject"
 expect screen contains "main"
 expect screen contains "v1"
+expect style "main" coloured
+# Fixture dates are fixed, so the short OID is stable across runs.
+expect style "38356a54" coloured
 keys: / "old searchable subject" Enter
 wait
 expect screen not-contains "Pattern not found"
