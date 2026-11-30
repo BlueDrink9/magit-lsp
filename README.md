@@ -43,7 +43,10 @@ plugin support.
 
 ## Try it
 
-You need Git (2.30.8 is the tested recommendation), and Neovim 0.11+ or VS Code 1.85+. Build the server from source with Rust; no binary release is published yet, and the [installer path](docs/CLIENT_INSTALL.md#binary-release-installation-not-yet-published) is prepared but unpublished.
+You need Git (2.30.8 is the tested recommended minimum), and Neovim 0.11+ or VS Code 1.85+.
+
+Download the server binary for your platform from the
+[latest release](https://github.com/BlueDrink9/magit-lsp/releases/latest), then set up a client:
 
 ### Neovim:
 
@@ -135,22 +138,20 @@ options are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Other editors
 
-The server is responsible for almost every piece of complexity: including state, structure, rendering and keys. A client displays the
-text it is sent, forwards input keys, and acknowledges versions, so a new client is
-small and easy to write. In fact, *any* editor with an LSP client can drive the server in "plain mode", through standard code actions, with no custom protocol.
-However, adding more client side configuration or plugins allows for richer integration; the [external client specification](docs/CLIENT_SPEC.md) describes the levels.
+A new client is small and easy to write, because the server is responsible for almost every piece of complexity, including state, structure, rendering and keys. A client only displays the
+text it is sent, forwards input keys, and acknowledges document versions (for staying in sync). In fact, *any* editor with an LSP client can drive the server in "plain mode", through standard code actions, with no custom protocol.
+However, adding more client side configuration or plugins allows for richer integration and better key support; the [external client specification](docs/CLIENT_SPEC.md) describes the levels.
 
 A plugin-free Neovim configuration is in the docs. The Helix configuration there
 is a reference, not a fully tested client. Typing keys directly in plain mode (no client-side plugin) is
 experimental because it's a bit hacky (it reads text entered into the buffer as key commands), so it's off by default ([plain keys](docs/PLAIN_KEYS.md)).
 
-Helix, Zed and JetBrains clients are welcome, ideally in their own repository;
-no first-party implementations are promised.
+Steel helix, Zed and JetBrains clients are welcome contributions.
 
 ### Why not Neogit or Edamagit?
 
 If you only ever use Git from Neovim, use [Neogit](https://github.com/NeogitOrg/neogit).
-It covers far more of Magit today.
+It covers far more of Magit today. Use that.
 
 Against [Edamagit](https://github.com/kahole/edamagit), the VS Code port, the
 differences I care about are:
@@ -164,7 +165,7 @@ differences I care about are:
 - **Server-owned commit selection.** Actions and options that need a commit
   open a log to pick one; the choice fills the action or option.
 
-It's less complete than either editor client today: [the parity reference](docs/parity.md)
+Magit-lsp is currently less complete than either editor client: [the parity reference](docs/parity.md)
 lists what is still planned. The design bet is that a feature written in the
 server is available to every client, so it only has to be built once.
 
@@ -173,21 +174,27 @@ server is available to every client, so it only has to be built once.
 The real reason magit-lsp exists is that Git is the first backend, not the last:
 the server keeps VCS work behind a boundary so another backend can be added
 without a plugin per editor ([architecture](docs/ARCHITECTURE.md#319-backend-boundary-and-jj)).
-jj support is not built; the boundary keeps future jj support possible without
+The real goal is to create magit for jj; and I don't want to do that for every possible editor.
+jj support is not yet built; the boundary keeps future jj support possible without
 a jj backend or a speculative wire protocol, and no other VCS implementation is
 promised.
+Once JJ support lands, SVN or mercurial support would be a welcome pull request.
+Depending on the requirements, these might end up as semi-hard forks, but it would be nice to integrate multiple backends into the same codebase, even if there is some limited reuse in terms of defined views and key setups etc.
 
 Inspired by the blog post [Majjit LSP (Alex Kladov)](https://matklad.github.io/2024/12/13/majjit-lsp.html).
 
 ## How this was made
 
-I direct this project: I set the requirements, made the design decisions,
-reviewed the changes and ran the release checks. The code is written with
-substantial AI-agent assistance from a task queue under that direction, and
-nothing lands without review ([how tests are run](docs/TESTING.md#running-tests-locally)).
-Tests catch regressions, but they are not a substitute for human review: a green
-suite does not make the project correct. Expect rough edges, and keep work you
-care about committed or stashed: discard doesn't keep a copy.
+Code is 100% written by AI agents, minimal human review. It's probably slop.
+That being said, it is slop that works well enough that I use it every day, mostly in VS Code and sometimes in Neovim.
+My role was overall design goals and end-product review.
+Sonnet 5.5 was the primary driver of the architecture,
+agents write the code from a task queue, then whatever gets written is adversarially reviewed by a better agent.
+
+### Models
+Planning was mostly Sonnet 5.5, orchestration was a mix of Sol 6 and GLM 5.3, and most of the code came from Luna 6, DeepSeek Flash 4.1, and muse spark 1.3.
+Most reviews were Sol 6, Astra 6 or GLM 5.3, with Opus 5.5 consulted briefly on the tricky problems.
+Occasional other models were used in various roles along the way.
 
 Bug reports with steps to reproduce are welcome.
 
@@ -200,13 +207,17 @@ protocol definition and listed specifications are Apache-2.0. See
 
 Inspired by Magit for Emacs. This is an independent implementation and is not
 affiliated with the Magit project.
+Inspiration, architecture, and patterns have been drawn from Magit and Neogit.
 
 ### Donations and contributions (financial or token)
 
-If you find magit-lsp useful, a star or a share is appreciated. Pointing your
-own agents at the task list and opening pull requests is equally welcome.
+If you find magit-lsp useful, a star or a share demonstrates your appreciation
+and keeps me motivated, so please send them my way. If you want to contribute some spare token usage, pointing your
+own agents at the task list and opening pull requests is especially welcome!
 
-If you would rather donate financially:
+If you would rather donate, any funds will be directed towards tokens to keep
+throwing at the project. You are also welcome to donate openrouter or equivalent credits
+equivalent directly if you prefer. Donate via github, or crypto:
 
     bitcoincash:qp9c4ppt24c2ewzypv0pk0euapcyr92n85y7rhes7v
     monero: 8BjvmhVcCZ5ggHCHp8incULg9Cu8oRLwaUdGJbqTjmW7N16ukPSsoh7KbTJp1cizSK8sNXKoBVPbBePcrumF8w7WES6TL5o
