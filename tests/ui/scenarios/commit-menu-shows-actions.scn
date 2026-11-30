@@ -9,4 +9,6 @@ expect screen contains "Amend"
 expect screen contains "Reword"
 expect screen contains "Fixup"
 expect screen contains "Squash"
+goto "Absorb"
+expect screen contains "Absorb"
 snapshot: commit-menu
