@@ -1255,6 +1255,66 @@ T["theme links survive a colorscheme switch"] = function()
   MiniTest.expect.equality(links.removed, "Removed", "removed links after the switch")
 end
 
+T["menu availability never uses backgrounds"] = function()
+  setup_child()
+  MiniTest.expect.equality(child.lua_get("HELPERS.wait_tokens()"), true, "semantic tokens arrive")
+
+  local resolved = child.lua_get([[(function()
+    local out = {}
+    for _, name in ipairs({ 'planned', 'disabled' }) do
+      out[name] = vim.api.nvim_get_hl(0, {
+        name = '@lsp.mod.' .. name .. '.magit-lsp',
+        link = false,
+      })
+    end
+    for _, name in ipairs({ 'key', 'heading', 'muted' }) do
+      out['type:' .. name] = vim.api.nvim_get_hl(0, {
+        name = '@lsp.type.' .. name .. '.magit-lsp',
+        link = false,
+      })
+    end
+    return out
+  end)()]])
+  for _, name in ipairs({ "planned", "disabled" }) do
+    MiniTest.expect.equality(resolved[name].bg, nil, name .. " carries no background")
+    -- Recorded fallback (highlights.lua): the link architecture is kept, so no
+    -- strikethrough attribute is set on the modifier groups themselves.
+    MiniTest.expect.equality(
+      resolved[name].strikethrough,
+      nil,
+      name .. " sets no strikethrough of its own"
+    )
+  end
+  local links = child.lua_get([[(function()
+    local out = {}
+    for _, name in ipairs({ 'planned', 'disabled' }) do
+      out[name] = vim.api.nvim_get_hl(0, {
+        name = '@lsp.mod.' .. name .. '.magit-lsp',
+        link = true,
+      }).link
+    end
+    return out
+  end)()]])
+  for _, name in ipairs({ "planned", "disabled" }) do
+    MiniTest.expect.equality(links[name], "Comment", name .. " keeps the Comment link")
+  end
+
+  -- Available items stay legible (a foreground) and distinct from the
+  -- unavailable treatment.
+  for _, name in ipairs({ "key", "heading" }) do
+    MiniTest.expect.equality(
+      type(resolved["type:" .. name].fg),
+      "number",
+      name .. " has a foreground"
+    )
+    MiniTest.expect.equality(
+      resolved["type:" .. name].fg ~= resolved["type:muted"].fg,
+      true,
+      name .. " differs from the unavailable foreground"
+    )
+  end
+end
+
 T["added and removed roles link to distinct default foregrounds"] = function()
   setup_child()
   MiniTest.expect.equality(child.lua_get("HELPERS.wait_tokens()"), true, "semantic tokens arrive")

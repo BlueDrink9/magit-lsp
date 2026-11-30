@@ -13,8 +13,13 @@ local M = {}
 --- only for local preferences or a temporarily bad server suggestion.
 M.OVERRIDES = {}
 
---- Modifier groups are applied above the type, so they should only add
---- attributes (or a background) and never replace a type's foreground.
+--- Modifier groups are applied above the type, so they must never set a
+--- background: availability is carried by the linked foreground alone, and a
+--- theme-derived background would reintroduce availability backgrounds.
+--- Unavailable modifiers (`planned`, `disabled`) keep their `Comment` link as
+--- the recorded fallback: `nvim_set_hl` ignores every other attribute once
+--- `link` is set, so strikethrough would require dropping the link and
+--- hard-coding theme attributes instead of native theme integration.
 M.MODIFIER_LINKS = {
   -- keep-for: TASKS §3.15 recorded modifier styling; selected is used by log
   -- selection, remaining links support planned/ref presentation (R-5.3).
