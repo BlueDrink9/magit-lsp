@@ -1,4 +1,4 @@
-.PHONY: build build-timings test-parallel vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
+.PHONY: build build-timings test-parallel vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim readme-shots-vscode readme-shots-menu hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
 
 .SILENT:
 MAKEFLAGS += --no-print-directory
@@ -530,3 +530,17 @@ readme-shots-nvim:
 		printf '%s\n' "readme-shots-nvim: terminal $${cols}x$${rows} is below 120x34; the shot may crop (continuing)"; \
 	fi
 	$(MAKE) ui-file FILE=tests/ui/scenarios/readme-nvim-shot.scn
+
+# T121 Part 2/2: run the VSCode hero-shot scene green (log with graph and
+# decorations, fixup-target selection with the honest first-commit cursor).
+# The scene asserts text state only; no image is captured (human-owned shots
+# only). Composed in Make only: the focus env narrows `make vscode-test` to
+# this scene, never invoking test scripts or the editor directly.
+readme-shots-vscode:
+	MAGIT_VSCODE_README_FOCUS=vscode $(MAKE) vscode-test
+
+# T121 Part 2/2: run the optional commit-menu scene green (one switch on with
+# the argument preview visible). Third image for the features section, not a
+# hero; same text-only, Make-composed shape as readme-shots-vscode.
+readme-shots-menu:
+	MAGIT_VSCODE_README_FOCUS=menu $(MAKE) vscode-test

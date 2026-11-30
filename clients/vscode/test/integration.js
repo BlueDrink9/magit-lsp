@@ -145,6 +145,220 @@ workspace.openTextDocument = async (...args) => {
 const here = __dirname;
 
 /**
+ * Build the shared Part 1/2 `readme-shot` UI fixture
+ * (scripts/ui_lib/fixtures.py) into `dest`: the same story commits and
+ * three-hunk worktree the Neovim hero shot uses, never duplicated here. The
+ * builder shells out through `python3`, the same seam the release-archive
+ * fixture below already uses.
+ *
+ * @param {string} dest empty fixture directory
+ */
+function readmeShotFixture(dest) {
+  execFileSync(
+    "python3",
+    [
+      "-c",
+      "import sys; from ui_lib.fixtures import build; build('readme-shot', sys.argv[1])",
+      dest,
+    ],
+    { cwd: path.resolve(here, "../../../scripts"), stdio: "ignore" },
+  );
+}
+
+/**
+ * Standalone T121 Part 2/2 scenes with their own repo and activation, so
+ * `make readme-shots-vscode` and `make readme-shots-menu` run the same flows
+ * green without the full suite. No image is captured: every assertion reads
+ * the scripted editor's text state only.
+ *
+ * @param {"vscode"|"menu"} focus which scene to run
+ * @param {string} binary absolute server path
+ */
+async function runReadmeFocus(focus, binary) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "magit-lsp-readme-"));
+  const repo = path.join(base, "repo");
+  readmeShotFixture(repo);
+  __test.reset();
+  workspace.registerFileSystemProvider("file", {
+    readFile: (uri) => fs.readFileSync(uri.fsPath),
+    writeFile: (uri, bytes) => fs.writeFileSync(uri.fsPath, bytes),
+  });
+  __test.setWorkspaceFolder(repo);
+  __test.setConfiguration({
+    "magit-lsp.server.path": binary,
+    "magit-lsp.profile": "standard",
+  });
+
+  const extension = loadExtension();
+  extension.activate({ subscriptions: [] });
+  try {
+    const { commands } = __test;
+    const { store } = require("../lib/store");
+    await store.clientReady;
+    const subjects = [
+      "Route requests through the new handler table",
+      "Tune retry backoff for slow upstreams",
+      "Add metrics endpoint for handler table",
+    ];
+
+    // Open the status view, then the log through `magit.key`, exactly as the
+    // hero shot does: `l` opens the log menu and its `l` row opens the view.
+    await commands.get("magit.open")();
+    await waitFor(
+      () => __test.activeEditor && /Unstaged changes/.test(__test.activeEditor.document.getText()),
+      "readme status view text",
+    );
+    // The shared fixture carries a dirty worktree, so the status view installs
+    // its hunks on a deferred render: wait for the hunk text before driving
+    // `magit.key`, otherwise the key lands on a stale loading version.
+    await waitFor(
+      () =>
+        __test.activeEditor &&
+        /retry_backoff_ms = 750/.test(__test.activeEditor.document.getText()),
+      "readme status hunks settled",
+    );
+    await commands.get("magit.key")({ key: "l" });
+    await waitFor(
+      () => __test.lastQuickPick && __test.lastQuickPick.items.some((item) => item.key === "l"),
+      "readme log menu QuickPick",
+    );
+    const logMenu = __test.lastQuickPick;
+    assert.match(logMenu.title, /Log/, "the `l` key offered the log menu");
+    logMenu.select(logMenu.items.find((item) => item.key === "l"));
+    await waitFor(
+      () =>
+        [...store.views.values()].some(
+          (state) => state.descriptor.kind === "log" && state.lines[0] === "Log",
+        ),
+      "readme plain log view",
+    );
+    const logState = [...store.views.values()].find(
+      (state) => state.descriptor.kind === "log" && state.lines[0] === "Log",
+    );
+    const logText = logState.lines.join("\n");
+    for (const subject of subjects) {
+      assert(logText.includes(subject), `log shows "${subject}"`);
+    }
+    assert(
+      logText.split("\n").some((line) => line.startsWith("*")),
+      "log graph renders connector rows",
+    );
+    assert(logText.includes("HEAD ->"), "log decorations name the checked-out ref");
+    phase("readme-vscode-log");
+
+    if (focus === "vscode") {
+      // Move the cursor to the middle commit, then open the fixup-target
+      // selection. The picker opens at the first commit (src/session.rs
+      // push_selection): the honest status is first-commit cursor, never the
+      // log cursor the scene moved.
+      const targetLine = logState.lines.findIndex((line) =>
+        line.includes("Tune retry backoff for slow upstreams"),
+      );
+      assert(targetLine > 0, "target commit has a log row");
+      const firstLine = logState.lines.findIndex((line) =>
+        line.includes("Add metrics endpoint for handler table"),
+      );
+      assert(firstLine >= 0 && firstLine !== targetLine, "first and target rows differ");
+      __test.activeEditor.selection = new Selection(
+        new Position(targetLine, 0),
+        new Position(targetLine, 0),
+      );
+      await commands.get("magit.invoke")({ command: "commit.fixup" });
+      await waitFor(
+        () =>
+          [...store.views.values()].some(
+            (state) => state.descriptor.kind === "log" && state.lines[0].includes("fixup commit"),
+          ),
+        "readme fixup-target selection",
+      );
+      const selection = [...store.views.values()].find(
+        (state) => state.descriptor.kind === "log" && state.lines[0].includes("fixup commit"),
+      );
+      const selectionText = selection.lines.join("\n");
+      assert(selectionText.includes("Select commit to fix up"), "selection names the fixup prompt");
+      for (const subject of subjects) {
+        assert(selectionText.includes(subject), `selection offers "${subject}"`);
+      }
+      // Line numbers differ between the two views (the selection carries a
+      // prompt row), so resolve the honest status inside the selection's own
+      // text: cursor on the first commit, never the moved log cursor.
+      const selectionFirst = selection.lines.findIndex((line) =>
+        line.includes("Add metrics endpoint for handler table"),
+      );
+      const selectionTarget = selection.lines.findIndex((line) =>
+        line.includes("Tune retry backoff for slow upstreams"),
+      );
+      assert(selectionTarget >= 0 && selectionFirst !== selectionTarget, "selection rows differ");
+      assert.equal(
+        selection.cursor && selection.cursor.line,
+        selectionFirst,
+        "fixup selection cursor follows the first-commit fallback, not the log cursor",
+      );
+      await waitFor(
+        () =>
+          __test.activeEditor &&
+          __test.activeEditor.document.uri.toString() === selection.uri.toString() &&
+          __test.activeEditor.selection.active.line === selectionFirst,
+        "readme fixup cursor visible in the editor",
+      );
+      console.log("PASS readme-shots-vscode log and fixup-target selection");
+      phase("readme-vscode");
+      return;
+    }
+
+    // Optional commit-menu scene: one switch on with the argument preview
+    // visible in the menu document text.
+    await commands.get("magit.invoke")({ command: "open.commit" });
+    await waitFor(() => {
+      const state = store.views.get(store.quickPickViewId);
+      return (
+        state?.quickPick &&
+        (state.menu?.groups || []).some((group) =>
+          (group.items || []).some((item) => item.kind === "switch"),
+        )
+      );
+    }, "readme commit menu model");
+    // The server replaces the menu model on every render, so re-read the
+    // live state after each round-trip instead of holding one snapshot.
+    const menuState = () => store.views.get(store.quickPickViewId);
+    assert.match(menuState().quickPick.title, /Commit/, "the menu offered is the commit menu");
+    // Switches live behind the `-` submenu (typed prefix opens it with no
+    // server send); accepting the `-a` row sends its full activation steps.
+    menuState().quickPick.value = "-";
+    await waitFor(
+      () => (menuState().switchPick?.items || []).some((item) => item.key === "-a"),
+      "readme switch submenu",
+    );
+    const switchRow = menuState().switchPick.items.find((item) => item.key === "-a");
+    assert(switchRow, "switch submenu lists the --all row");
+    menuState().switchPick.select(switchRow);
+    await menuState().pressQueue;
+    await waitFor(
+      () =>
+        (menuState().menu.groups.find((group) => group.title === "Arguments")?.items || []).find(
+          (item) => item.key === "-a",
+        )?.on === true,
+      "readme --all switch on",
+    );
+    await waitFor(
+      () => menuState().lines.join("\n").includes("git commit --all"),
+      "readme argument preview",
+    );
+    console.log("PASS readme-shots-menu commit switch and argument preview");
+    phase("readme-menu");
+  } finally {
+    await extension.deactivate();
+  }
+
+  const exited = await Promise.race([
+    instances.at(-1).exited.then(() => true),
+    delay(5000).then(() => false),
+  ]);
+  assert(exited, "the language server exited after readme deactivate");
+  fs.rmSync(base, { recursive: true, force: true });
+}
+
+/**
  * Resolve after `milliseconds`; used only between observation polls.
  *
  * @param {number} milliseconds
@@ -444,6 +658,12 @@ async function run() {
     requestedBinary || defaultBinary,
     "the selected absolute server path is retained",
   );
+
+  const focus = process.env.MAGIT_VSCODE_README_FOCUS;
+  if (focus === "vscode" || focus === "menu") {
+    await runReadmeFocus(focus, binary);
+    return;
+  }
 
   await automaticStartup(binary);
   phase("startup");
