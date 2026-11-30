@@ -3,7 +3,7 @@
 //! The text format is the one the Neovim client has always shown, so clients
 //! only replace buffer lines and never compose the view themselves.
 
-use crate::git::{FileEntry, GitRepo, RebaseState, RenameOrigins, Status};
+use crate::git::{FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status};
 use crate::patch::Hunk;
 use crate::tree::{
     last_nonblank, LineNode, Link, Node, NodeKind, Symbol, Token, Tree, Visibility, VisibilityState,
@@ -188,7 +188,7 @@ impl RenameMaps {
 /// render it expanded.
 fn default_visibility() -> Visibility {
     let mut visibility = Visibility::new();
-    for section in ["staged", "unstaged", "untracked"] {
+    for section in ["staged", "unstaged", "untracked", "stash"] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
     // The rebase section has no files to load, so it opens with the view.
@@ -621,7 +621,7 @@ impl StatusView {
         } else {
             VisibilityState::Collapsed
         };
-        for section in ["staged", "unstaged", "untracked"] {
+        for section in ["staged", "unstaged", "untracked", "stash"] {
             self.visibility
                 .set(format!("section:{section}"), section_state);
         }
@@ -1230,6 +1230,7 @@ where
         if status.staged.is_empty() && status.unstaged.is_empty() && status.untracked.is_empty() {
             self.message();
         }
+        self.stash_section(&status.stashes);
     }
 
     fn header(&mut self, status: &Status) {
@@ -1291,6 +1292,78 @@ where
                 .collect::<Vec<_>>();
             self.tree.nodes[index].children = children;
         }
+    }
+
+    fn stash_section(&mut self, stashes: &[StashEntry]) {
+        let section_id = "section:stash";
+
+        self.tree.lines.push(String::new());
+        self.tree
+            .line_nodes
+            .push(LineNode::new(section_id, NodeKind::Blank));
+
+        let line = self.tree.lines.len();
+        let text = format!("Stashes ({})", stashes.len());
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(section_id, NodeKind::Section);
+        entry.section = Some("stash".to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut section = Node::new(section_id, NodeKind::Section, "Stashes", line);
+        section.section = Some("stash".to_string());
+        self.tree.nodes.push(section);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: "Stashes".len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: "Stashes".len() + 1,
+            length: text.len() - "Stashes".len() - 1,
+            token_type: "muted".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        if self.visibility.is_expanded(section_id) {
+            let children = stashes
+                .iter()
+                .map(|stash| self.stash_entry(stash))
+                .collect::<Vec<_>>();
+            self.tree.nodes[index].children = children;
+        }
+    }
+
+    fn stash_entry(&mut self, stash: &StashEntry) -> String {
+        // The identity is the stash commit, never the `stash@{n}` position, so
+        // entries survive a refresh that reorders or drops their neighbors.
+        let entry_id = format!("stash/{}", stash.commit);
+        let line = self.tree.lines.len();
+        let text = format!("  {}: {}", stash.name, stash.message);
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&entry_id, NodeKind::File);
+        entry.section = Some("stash".to_string());
+        entry.status = Some("stash".to_string());
+        self.tree.line_nodes.push(entry);
+
+        let mut file_node = Node::new(
+            &entry_id,
+            NodeKind::File,
+            format!("{}: {}", stash.name, stash.message),
+            line,
+        );
+        file_node.section = Some("stash".to_string());
+        file_node.status = Some("stash".to_string());
+        // No mutation identity or link: stash rows are display-only until the
+        // apply/pop/drop mutations arrive, so file actions refuse them.
+        self.tree.nodes.push(file_node);
+        entry_id
     }
 
     fn file(&mut self, section: &str, file: &FileEntry) -> String {

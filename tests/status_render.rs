@@ -49,6 +49,8 @@ Unstaged changes (1)
 
 Untracked files (1)
   ? new.txt
+
+Stashes (0)
 ";
 
 fn old_parser_status() -> Status {
@@ -77,6 +79,7 @@ fn old_parser_status() -> Status {
             hunks: Vec::new(),
             mutation_identity: None,
         }],
+        stashes: Vec::new(),
     }
 }
 
@@ -176,7 +179,9 @@ fn snapshot_shows_staged_unstaged_untracked_and_a_rename() {
              line10
 
         Untracked files (1)
-          ? new.txt"#]]
+          ? new.txt
+
+        Stashes (0)"#]]
     .assert_eq(&text);
 }
 
@@ -261,6 +266,8 @@ fn deferred_install_renders_only_head_and_closed_section_headers() {
             "Unstaged changes (1)",
             "",
             "Untracked files (1)",
+            "",
+            "Stashes (0)",
         ]
     );
     assert_eq!(
@@ -303,6 +310,8 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         "Unstaged changes (1)",
         "",
         "Untracked files (1)",
+        "",
+        "Stashes (0)",
     ];
 
     let mut expanded =
@@ -543,6 +552,8 @@ fn a_clean_tree_renders_a_non_blank_working_tree_clean_message() {
             "Untracked files (0)",
             "",
             "Working tree clean",
+            "",
+            "Stashes (0)",
         ]
     );
 }
@@ -702,7 +713,12 @@ fn document_symbols_nest_sections_files_and_hunks() {
     let names: Vec<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["Staged changes", "Unstaged changes", "Untracked files"]
+        vec![
+            "Staged changes",
+            "Unstaged changes",
+            "Untracked files",
+            "Stashes"
+        ]
     );
     assert!(symbols
         .iter()
@@ -870,4 +886,115 @@ fn folding_matches_the_old_parser() {
         .map(|range| (range.start_line, range.end_line))
         .collect();
     assert_eq!(ranges, vec![(4, 10), (12, 13), (5, 10)]);
+}
+
+/// A1: a status with stashes orders staged, unstaged, untracked, stash and
+/// then rebase, with the stash entries rendered under the stash header.
+#[test]
+fn status_render_orders_stash_between_untracked_and_rebase() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    write(&tmp.path().join("stashed.txt"), "stashed\n");
+    tmp.git(&["add", "stashed.txt"]);
+    tmp.git(&["stash", "push", "-m", "first stash"]);
+    let commit = tmp.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+
+    // A conflicted rebase renders after the stash section.
+    tmp.git(&["checkout", "-b", "topic"]);
+    write(&tmp.path().join("f.txt"), "topic\n");
+    tmp.git(&["commit", "-am", "topic"]);
+    tmp.git(&["checkout", "main"]);
+    write(&tmp.path().join("f.txt"), "main\n");
+    tmp.git(&["commit", "-am", "main"]);
+    tmp.git(&["checkout", "topic"]);
+    let rebase = std::process::Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("git rebase");
+    assert!(!rebase.status.success(), "the rebase must conflict");
+
+    // Worktree content in every file section around the conflict.
+    write(&tmp.path().join("staged.txt"), "staged\n");
+    tmp.git(&["add", "staged.txt"]);
+    write(&tmp.path().join("new.txt"), "new\n");
+
+    let mut view = StatusView::open(tmp.path().to_str().unwrap()).unwrap();
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    let sections: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Section)
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            "section:staged",
+            "section:unstaged",
+            "section:untracked",
+            "section:stash",
+            "section:rebase",
+        ]
+    );
+
+    let entry = tree
+        .node(&format!("stash/{commit}"))
+        .expect("stash entry keyed by its commit");
+    assert_eq!(entry.section.as_deref(), Some("stash"));
+    assert_eq!(
+        tree.parent(&entry.id).map(|node| node.id.as_str()),
+        Some("section:stash"),
+        "the stash entry renders under the stash header"
+    );
+    assert!(
+        tree.lines[entry.start_line].contains("stash@{0}")
+            && tree.lines[entry.start_line].contains("first stash"),
+        "the entry line shows its position and message: {:?}",
+        tree.lines[entry.start_line]
+    );
+}
+
+/// A3: an empty stash list renders the stash header folded with count 0.
+#[test]
+fn empty_stash_list_renders_a_folded_zero_count_stash_header() {
+    let (_tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    assert!(
+        tree.lines.iter().any(|line| line == "Stashes (0)"),
+        "empty stash list keeps its header: {:?}",
+        tree.lines
+    );
+    assert!(
+        tree.nodes.iter().all(|node| !node.id.starts_with("stash/")),
+        "the folded stash section shows no entries"
+    );
+    let sections: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Section)
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            "section:staged",
+            "section:unstaged",
+            "section:untracked",
+            "section:stash",
+        ]
+    );
 }

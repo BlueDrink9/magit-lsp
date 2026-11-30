@@ -260,6 +260,20 @@ impl RenameOrigins {
     }
 }
 
+/// A single stash entry: its stable commit identity plus display coordinates.
+///
+/// The identity is the stash commit, never the `stash@{n}` position, so a
+/// refresh that adds or drops entries keeps every surviving row stable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashEntry {
+    /// The commit the stash entry points at; the stable node identity.
+    pub commit: String,
+    /// The positional name Git reports, e.g. `stash@{0}`, for display only.
+    pub name: String,
+    /// The stash message, e.g. `WIP on main: abc123 subject`.
+    pub message: String,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -278,6 +292,9 @@ pub struct Status {
     pub unstaged: Vec<FileEntry>,
     /// Files Git does not track yet; they have no hunks.
     pub untracked: Vec<FileEntry>,
+    /// Stash entries, oldest last as `git stash list` reports them.
+    #[serde(default)]
+    pub stashes: Vec<StashEntry>,
 }
 
 impl Status {
@@ -533,6 +550,7 @@ impl Status {
             staged: Vec::new(),
             unstaged: Vec::new(),
             untracked: Vec::new(),
+            stashes: Vec::new(),
         }
     }
 }
@@ -2334,6 +2352,7 @@ impl GitRepo {
             "--branch",
         ])?;
         let mut status = self.parse_status(&raw, repo_path, presentation_files)?;
+        status.stashes = self.list_stashes()?;
         // HEAD presence answers the same for every entry of this read, and the
         // porcelain branch header already carries it, so no per-file
         // `rev-parse --verify HEAD` spawn is needed.
@@ -2352,6 +2371,36 @@ impl GitRepo {
             )?);
         }
         Ok(status)
+    }
+
+    /// List stash entries oldest-last as `git stash list` reports them.
+    ///
+    /// Records carry the stash commit (the stable identity), the positional
+    /// `stash@{n}` name and the message, separated by unit/record separators
+    /// so messages with spaces or newlines cannot shift the fields.
+    pub fn list_stashes(&self) -> Result<Vec<StashEntry>> {
+        let raw = self.run(&[
+            "--no-optional-locks",
+            "stash",
+            "list",
+            "--format=%H%x1f%gd%x1f%s%x1e",
+        ])?;
+        Ok(raw
+            .split('\x1e')
+            .filter_map(|record| {
+                let record = record.strip_prefix('\n').unwrap_or(record);
+                let (commit, rest) = record.split_once('\x1f')?;
+                let (name, message) = rest.split_once('\x1f')?;
+                if commit.is_empty() || name.is_empty() {
+                    return None;
+                }
+                Some(StashEntry {
+                    commit: commit.to_string(),
+                    name: name.to_string(),
+                    message: message.to_string(),
+                })
+            })
+            .collect())
     }
 
     /// Capture blobs/modes for both endpoints, optionally including non-following

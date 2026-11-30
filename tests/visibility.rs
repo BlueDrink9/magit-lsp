@@ -719,3 +719,71 @@ fn next_and_prev_section_move_the_cursor_between_headers() {
     test.set_cursor(cursor);
     assert_eq!(test.focused_node().section.as_deref(), Some("staged"));
 }
+
+/// A2: a fresh status view starts with `section:stash` folded; expanding and
+/// collapsing round-trips, and the choice survives a refresh of another
+/// section.
+#[test]
+fn stash_section_starts_collapsed_and_survives_refresh() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    write(&tmp.path().join("stashed.txt"), "stashed\n");
+    tmp.git(&["add", "stashed.txt"]);
+    tmp.git(&["stash", "push", "-m", "first stash"]);
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let tree = view.render(&ctx);
+    assert!(tree.node("section:stash").is_some());
+    assert!(
+        tree.nodes.iter().all(|node| !node.id.starts_with("stash/")),
+        "the fresh view folds the stash entries: {:?}",
+        tree.lines
+    );
+
+    let section = tree.node("section:stash").unwrap().start_line;
+    assert!(view.set_visibility(
+        &tree,
+        Some(section),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    let opened = view.render(&ctx);
+    let entry = opened
+        .nodes
+        .iter()
+        .find(|node| node.id.starts_with("stash/"))
+        .expect("expanded stash entry")
+        .id
+        .clone();
+
+    // A refresh driven by another section keeps the stash expansion.
+    write(&tmp.path().join("f.txt"), "changed\n");
+    view.on_refresh().unwrap();
+    let refreshed = view.render(&ctx);
+    assert!(
+        refreshed.node(&entry).is_some(),
+        "the stash expansion survives the refresh: {:?}",
+        refreshed.lines
+    );
+
+    let section = refreshed.node("section:stash").unwrap().start_line;
+    assert!(view.set_visibility(
+        &refreshed,
+        Some(section),
+        VisibilityCommand::Hide { recursive: false }
+    ));
+    let hidden = view.render(&ctx);
+    assert!(
+        hidden
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("stash/")),
+        "collapsing the stash section folds its entries again"
+    );
+}
