@@ -72,6 +72,7 @@ def capture(socket: str) -> str:
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+HEADER = re.compile(r"Head: [0-9a-f]{7,40} main \S")
 
 
 def selected_menu_title(socket: str) -> str | None:
@@ -505,7 +506,7 @@ def main() -> None:
 
         def rendered(screen: str) -> bool:
             return (
-                "Head: main" in screen
+                HEADER.search(screen) is not None
                 and "Unstaged changes (2)" in screen
                 and "f.txt" in screen
                 and "g.txt" in screen
