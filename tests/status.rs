@@ -190,6 +190,66 @@ fn detached_head_is_reported_as_head() {
     assert_eq!(status.head.as_deref(), Some(oid.as_str()));
 }
 
+/// UI-STATUS-HEADER A1: distinct merge vs push destinations resolve to their
+/// own ref summaries with correct short-hash/ref/subject each.
+#[test]
+fn header_resolves_distinct_merge_and_push_destinations() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "other", "HEAD~1"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let status = repo.status().expect("status");
+    let merge = status.merge.as_ref().expect("merge summary");
+    assert_eq!(merge.name, "other");
+    assert_eq!(merge.oid, tmp.git(&["rev-parse", "other"]).trim());
+    assert_eq!(
+        merge.short,
+        tmp.git(&["rev-parse", "--short", "other"]).trim()
+    );
+    assert_eq!(merge.subject, "init");
+    let push = status.push.as_ref().expect("push summary");
+    assert_eq!(push.name, "fork/main");
+    assert_eq!(push.oid, tmp.git(&["rev-parse", "fork/main"]).trim());
+    assert_eq!(
+        push.short,
+        tmp.git(&["rev-parse", "--short", "fork/main"]).trim()
+    );
+    assert_eq!(push.subject, "second");
+    assert_ne!(merge.oid, push.oid);
+}
+
+/// UI-STATUS-HEADER A2: absent tracking/push config resolves to no Merge/Push
+/// summaries, and a detached HEAD resolves to neither.
+#[test]
+fn header_omits_merge_and_push_without_tracking_config() {
+    let (_tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let status = repo.status().expect("status");
+    assert!(
+        status.merge.is_none(),
+        "no invented merge: {:?}",
+        status.merge
+    );
+    assert!(status.push.is_none(), "no invented push: {:?}", status.push);
+    assert!(status.head_summary.is_some());
+
+    let (_detached_tmp, detached_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .detached()
+        .build();
+    let detached = detached_repo.status().expect("status");
+    assert_eq!(detached.branch, "HEAD");
+    assert!(detached.merge.is_none());
+    assert!(detached.push.is_none());
+}
+
 #[test]
 fn unborn_head_reports_the_configured_branch() {
     let (_tmp, repo) = init_unborn_repo();

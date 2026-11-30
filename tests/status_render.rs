@@ -61,6 +61,9 @@ fn old_parser_status() -> Status {
         upstream: None,
         ahead: None,
         behind: None,
+        head_summary: None,
+        merge: None,
+        push: None,
         staged: Vec::new(),
         unstaged: vec![FileEntry {
             path: "f.txt".to_string(),
@@ -145,6 +148,17 @@ fn token_with_type<'a>(tree: &'a Tree, line: usize, token_type: &str) -> Option<
         .find(|token| token.line == line && token.token_type == token_type)
 }
 
+/// Expected enriched `Head:` line for a fixture whose HEAD is `subject` on
+/// `branch`: the abbreviated commit is resolved at runtime so the assertion
+/// survives hash changes.
+fn head_line(fixture: &RepoFixture, branch: &str, subject: &str) -> String {
+    let short = fixture
+        .git(&["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    format!("Head: {short} {branch} {subject}")
+}
+
 #[test]
 fn snapshot_shows_staged_unstaged_untracked_and_a_rename() {
     let (tmp, repo) = RepoFixture::new()
@@ -157,7 +171,7 @@ fn snapshot_shows_staged_unstaged_untracked_and_a_rename() {
     let tree = status_view::build(&repo.status().expect("status"));
     let text = tree.lines.join("\n");
     expect![[r#"
-        Head: main
+        Head: 694c754 main init
 
         Staged changes (1)
           R renamed file.txt
@@ -185,12 +199,101 @@ fn snapshot_shows_staged_unstaged_untracked_and_a_rename() {
     .assert_eq(&text);
 }
 
+/// UI-STATUS-HEADER A1: distinct merge vs push destinations render distinct
+/// Merge and Push lines carrying their own short-hash/ref/subject.
+#[test]
+fn header_shows_distinct_merge_and_push_destinations() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "other", "HEAD~1"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+    let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
+    let head_short = short("HEAD");
+    let merge_short = short("other");
+    let push_short = short("fork/main");
+    assert_ne!(merge_short, push_short);
+
+    let tree = status_view::build(&repo.status().expect("status"));
+    assert_eq!(
+        tree.lines[0],
+        format!("Head: {head_short} main second"),
+        "head line: {:?}",
+        tree.lines
+    );
+    let merge = tree
+        .lines
+        .iter()
+        .find(|line| line.starts_with("Merge: "))
+        .expect("merge line");
+    assert_eq!(merge, &format!("Merge: {merge_short} other init"));
+    let push = tree
+        .lines
+        .iter()
+        .find(|line| line.starts_with("Push: "))
+        .expect("push line");
+    assert_eq!(push, &format!("Push: {push_short} fork/main second"));
+}
+
+/// UI-STATUS-HEADER A2: absent tracking/push config renders no Merge/Push
+/// values, and a detached HEAD renders no branch ref and no Merge/Push.
+#[test]
+fn header_omits_merge_and_push_without_tracking_config() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let short = tmp
+        .git(&["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    let tree = status_view::build(&repo.status().expect("status"));
+    assert_eq!(tree.lines[0], format!("Head: {short} main init"));
+    assert!(
+        tree.lines.iter().all(|line| !line.starts_with("Merge: ")),
+        "no invented merge: {:?}",
+        tree.lines
+    );
+    assert!(
+        tree.lines.iter().all(|line| !line.starts_with("Push: ")),
+        "no invented push: {:?}",
+        tree.lines
+    );
+
+    let (detached_tmp, detached_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .detached()
+        .build();
+    let detached_short = detached_tmp
+        .git(&["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    let detached = status_view::build(&detached_repo.status().expect("status"));
+    assert_eq!(
+        detached.lines[0],
+        format!("Head: {detached_short} init"),
+        "detached head carries no branch ref: {:?}",
+        detached.lines
+    );
+    assert!(
+        detached
+            .lines
+            .iter()
+            .all(|line| !line.starts_with("Merge: ") && !line.starts_with("Push: ")),
+        "detached head misleads with no tracking: {:?}",
+        detached.lines
+    );
+}
+
 /// The early loading render carries the discovered branch, and the deferred
 /// install keeps the same `header` node while publishing closed section
 /// headers; opening a section then reveals its files.
 #[test]
 fn loading_render_shows_head_and_full_status_preserves_the_header() {
-    let (_tmp, repo) = RepoFixture::new()
+    let (tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
         .build();
@@ -217,7 +320,7 @@ fn loading_render_shows_head_and_full_status_preserves_the_header() {
     assert_eq!(installed_header.id, header.id);
     assert_eq!(installed_header.kind, NodeKind::Header);
     assert_eq!(installed_header.start_line, header.start_line);
-    assert_eq!(full.lines[0], "Head: main");
+    assert_eq!(full.lines[0], head_line(&tmp, "main", "init"));
     assert!(full.node("section:unstaged").is_some());
     // The deferred install publishes the closed render: the section header with
     // its count, and no file or hunk line below it yet.
@@ -256,10 +359,10 @@ fn deferred_install_renders_only_head_and_closed_section_headers() {
         viewport: Viewport::default(),
         pending: &[],
     });
+    assert_eq!(tree.lines[0], head_line(&tmp, "main", "init"));
     assert_eq!(
-        tree.lines,
+        tree.lines[1..],
         [
-            "Head: main",
             "",
             "Staged changes (0)",
             "",
@@ -302,8 +405,8 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         pending: &[],
     };
     let oracle = StatusView::open_repo(repo.clone()).unwrap().render(&ctx);
-    let closed = [
-        "Head: main",
+    let head = head_line(&tmp, "main", "init");
+    let closed_tail = [
         "",
         "Staged changes (0)",
         "",
@@ -356,7 +459,8 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         "the collapsed opening must not arm a background fetch"
     );
     let tree = collapsed.render(&ctx);
-    assert_eq!(tree.lines, closed);
+    assert_eq!(tree.lines[0], head);
+    assert_eq!(tree.lines[1..], closed_tail);
     assert_eq!(
         tree.nodes
             .iter()
@@ -372,7 +476,9 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         .timed_fetch()
         .expect("auto keeps the closed render plus its background fetch");
     assert!(!fetch.unbounded(), "auto keeps the promise-bounded batch");
-    assert_eq!(auto.render(&ctx).lines, closed);
+    let auto_lines = auto.render(&ctx).lines;
+    assert_eq!(auto_lines[0], head);
+    assert_eq!(auto_lines[1..], closed_tail);
 }
 
 /// A refresh supersedes the in-flight batch, so its late install is discarded;
@@ -538,12 +644,12 @@ fn refresh_keeps_the_opened_and_closed_section_state() {
 /// renders a non-blank buffer ending in the clean message.
 #[test]
 fn a_clean_tree_renders_a_non_blank_working_tree_clean_message() {
-    let (_tmp, repo) = init_repo();
+    let (tmp, repo) = init_repo();
     let tree = status_view::build(&repo.status().expect("status"));
+    assert_eq!(tree.lines[0], head_line(&tmp, "main", "init"));
     assert_eq!(
-        tree.lines,
+        tree.lines[1..],
         vec![
-            "Head: main",
             "",
             "Staged changes (0)",
             "",

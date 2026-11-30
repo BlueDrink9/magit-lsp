@@ -274,6 +274,21 @@ pub struct StashEntry {
     pub message: String,
 }
 
+/// Abbreviated-commit summary of one status header ref (`Head:`, `Merge:`,
+/// `Push:`): the ref name as displayed, the full commit it resolves to, and
+/// the abbreviated hash plus subject Git reports for that commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefSummary {
+    /// Ref name as displayed, e.g. `main` or `origin/main`.
+    pub name: String,
+    /// Full commit object ID the ref resolves to.
+    pub oid: String,
+    /// Abbreviated commit hash as displayed.
+    pub short: String,
+    /// Subject line of the commit.
+    pub subject: String,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -288,6 +303,18 @@ pub struct Status {
     pub ahead: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<u32>,
+    /// Abbreviated HEAD summary backing the `Head:` line; absent when `head`
+    /// is absent or its commit no longer resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_summary: Option<RefSummary>,
+    /// Abbreviated upstream summary backing the `Merge:` line; absent when
+    /// no upstream is configured or it no longer resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<RefSummary>,
+    /// Abbreviated push-destination summary backing the `Push:` line; absent
+    /// when no push destination resolves to a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<RefSummary>,
     pub staged: Vec<FileEntry>,
     pub unstaged: Vec<FileEntry>,
     /// Files Git does not track yet; they have no hunks.
@@ -547,6 +574,9 @@ impl Status {
             upstream: None,
             ahead: None,
             behind: None,
+            head_summary: None,
+            merge: None,
+            push: None,
             staged: Vec::new(),
             unstaged: Vec::new(),
             untracked: Vec::new(),
@@ -1006,6 +1036,91 @@ impl GitRepo {
             .filter(|value| !value.is_empty())
     }
 
+    /// Abbreviate `oid` the way Git displays it in header lines.
+    fn abbrev_oid(&self, oid: &str) -> Result<String> {
+        self.run(&["rev-parse", "--short", oid])
+            .map(|short| short.trim().to_owned())
+    }
+
+    /// Summarize `rev` for display as `name`, or `None` when it resolves to
+    /// no commit. Callers omit the header line instead of showing a stale ref.
+    fn ref_summary(&self, name: &str, rev: &str) -> Option<RefSummary> {
+        let oid = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{rev}^{{commit}}"),
+            ])
+            .ok()?
+            .trim()
+            .to_owned();
+        if oid.is_empty() {
+            return None;
+        }
+        let short = self.abbrev_oid(&oid).ok()?;
+        let subject = self.commit_subject(&oid).ok()?;
+        Some(RefSummary {
+            name: name.to_owned(),
+            oid,
+            short,
+            subject,
+        })
+    }
+
+    /// Push-destination ref display name for `branch`, or `None` when Git
+    /// defines no implicit push destination.
+    ///
+    /// Precedence (from `git help config`): `branch.<name>.pushRemote`, else
+    /// `remote.pushDefault`, else `branch.<name>.remote` (the merge remote Git
+    /// pushes to when nothing overrides it). `push.default = upstream` pushes
+    /// the configured upstream instead of the same-named branch, and
+    /// `push.default = nothing` disables the implicit destination entirely.
+    fn resolve_push_ref(&self, branch: &str, upstream: Option<&str>) -> Result<Option<String>> {
+        match self.push_default()? {
+            Some(PushDefault::Nothing) => return Ok(None),
+            Some(PushDefault::Upstream) => {
+                if let Some(upstream) = upstream {
+                    return Ok(Some(upstream.to_owned()));
+                }
+            }
+            Some(PushDefault::Current)
+            | Some(PushDefault::Simple)
+            | Some(PushDefault::Matching)
+            | None => {}
+        }
+        let remote = self
+            .branch_push_remote(branch)?
+            .or(self.remote_push_default()?)
+            .or(self.branch_remote(branch)?);
+        Ok(remote.map(|remote| format!("{remote}/{branch}")))
+    }
+
+    /// Fill the `Head:`/`Merge:`/`Push:` summaries of a freshly parsed
+    /// status. Resolution is best-effort: anything unconfigured or
+    /// unresolvable stays `None` so the header omits the line instead of
+    /// showing a stale or invented ref. A detached HEAD has no branch config
+    /// to resolve from, so both remote lines are skipped outright.
+    fn resolve_header_refs(&self, status: &mut Status) {
+        if status.branch == "HEAD" {
+            if let Some(head) = status.head.clone() {
+                status.head_summary = self.ref_summary("HEAD", &head);
+            }
+            return;
+        }
+        if let Some(head) = status.head.clone() {
+            status.head_summary = self.ref_summary(&status.branch, &head);
+        }
+        if let Some(upstream) = status.upstream.clone() {
+            status.merge = self.ref_summary(&upstream, &upstream);
+        }
+        let push = self
+            .resolve_push_ref(&status.branch, status.upstream.as_deref())
+            .ok()
+            .flatten();
+        status.push = push.and_then(|name| self.ref_summary(&name, &name));
+    }
+
     /// Most recent commit shared by `left` and `right`, or `None` when Git
     /// finds no merge base.
     pub fn merge_base(&self, left: &str, right: &str) -> Option<String> {
@@ -1272,6 +1387,12 @@ impl GitRepo {
     pub fn branch_push_remote(&self, branch: &str) -> Result<Option<String>> {
         self.branch_string_config(branch, "pushRemote")
     }
+    /// Read the branch's configured fetch remote (`branch.<name>.remote`), or
+    /// `None` when unset. Git pushes to this remote when neither
+    /// `branch.<name>.pushRemote` nor `remote.pushDefault` overrides it.
+    fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
+        self.branch_string_config(branch, "remote")
+    }
     /// Set or clear branch-specific push remote after validating it exists.
     pub fn set_branch_push_remote(&self, branch: &str, remote: Option<&str>) -> Result<()> {
         if let Some(remote) = remote {
@@ -1340,6 +1461,12 @@ impl GitRepo {
         self.repo_string_config("push.default")?
             .map(|v| PushDefault::parse(&v))
             .transpose()
+    }
+    /// Read the repository-wide fallback push remote (`remote.pushDefault`),
+    /// or `None` when unset. It overrides `branch.<name>.remote` for pushes
+    /// but yields to `branch.<name>.pushRemote`.
+    fn remote_push_default(&self) -> Result<Option<String>> {
+        self.repo_string_config("remote.pushDefault")
     }
     /// Set or clear repository-local push.default.
     pub fn set_push_default(&self, value: Option<PushDefault>) -> Result<()> {
@@ -2352,6 +2479,7 @@ impl GitRepo {
             "--branch",
         ])?;
         let mut status = self.parse_status(&raw, repo_path, presentation_files)?;
+        self.resolve_header_refs(&mut status);
         status.stashes = self.list_stashes()?;
         // HEAD presence answers the same for every entry of this read, and the
         // porcelain branch header already carries it, so no per-file

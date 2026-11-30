@@ -495,7 +495,7 @@ impl StatusView {
                 links: Vec::new(),
             };
             if let Some(branch) = branch {
-                push_head_header(&mut tree, &branch);
+                push_loading_head_header(&mut tree, &branch);
             }
             tree.lines.push("Loading repository status…".to_string());
             tree.line_nodes
@@ -1171,18 +1171,54 @@ where
     builder.finish()
 }
 
-/// Append the `Head:` line and its stable `header` node to a status tree.
+/// Append the `Head:`/`Merge:`/`Push:` lines and their stable header nodes to
+/// a status tree.
 ///
-/// The early loading render and the full status render share this so the node
-/// identity and text are byte-identical across the version they replace.
-fn push_head_header(tree: &mut Tree, branch: &str) {
+/// A missing summary renders as the branch-only `Head:` line, and missing
+/// Merge/Push configuration omits those lines outright: the header never
+/// shows a stale or invented ref. A detached HEAD carries no branch ref and
+/// no tracking, so only its abbreviated commit and subject render.
+fn push_head_header(tree: &mut Tree, status: &Status) {
+    let head = match (&status.head_summary, status.branch.as_str()) {
+        (Some(summary), branch) if branch != "HEAD" && !branch.is_empty() => {
+            format!("Head: {} {} {}", summary.short, branch, summary.subject)
+        }
+        (Some(summary), _) => format!("Head: {} {}", summary.short, summary.subject),
+        (None, branch) => format!("Head: {}", if branch.is_empty() { "HEAD" } else { branch }),
+    };
+    push_header_line(tree, "header", "Head", &head);
+    if let Some(merge) = &status.merge {
+        push_header_line(
+            tree,
+            "merge",
+            "Merge",
+            &format!("Merge: {} {} {}", merge.short, merge.name, merge.subject),
+        );
+    }
+    if let Some(push) = &status.push {
+        push_header_line(
+            tree,
+            "push",
+            "Push",
+            &format!("Push: {} {} {}", push.short, push.name, push.subject),
+        );
+    }
+}
+
+/// Append one header line with its stable node to a status tree.
+fn push_header_line(tree: &mut Tree, id: &str, label: &str, text: &str) {
     let line = tree.lines.len();
-    let branch = if branch.is_empty() { "HEAD" } else { branch };
-    tree.lines.push(format!("Head: {branch}"));
-    tree.line_nodes
-        .push(LineNode::new("header", NodeKind::Header));
+    tree.lines.push(text.to_string());
+    tree.line_nodes.push(LineNode::new(id, NodeKind::Header));
     tree.nodes
-        .push(Node::new("header", NodeKind::Header, "Head", line));
+        .push(Node::new(id, NodeKind::Header, label, line));
+}
+
+/// Branch-only `Head:` line for the early loading render, which knows the
+/// discovered branch but has no status to summarize yet.
+fn push_loading_head_header(tree: &mut Tree, branch: &str) {
+    let branch = if branch.is_empty() { "HEAD" } else { branch };
+    push_header_line(tree, "header", "Head", &format!("Head: {branch}"));
 }
 
 struct Builder<'a, F> {
@@ -1234,7 +1270,7 @@ where
     }
 
     fn header(&mut self, status: &Status) {
-        push_head_header(&mut self.tree, &status.branch);
+        push_head_header(&mut self.tree, status);
     }
 
     fn section(&mut self, key: &str, title: &str, files: &[FileEntry]) {
