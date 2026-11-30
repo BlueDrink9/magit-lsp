@@ -772,8 +772,10 @@ async function run() {
     });
     phase("selection-shapes");
 
-    // Static mode is a metadata-only transition: it must not invalidate the
-    // virtual document or disturb the user's selection.
+    // Entering text mode publishes the exit hint as a full replace: the
+    // document version advances, the first line is the exit hint, and the
+    // virtual document fires exactly once. The server cursor follows the
+    // entry, so the editor selection tracks it to the hint line.
     const statusState = require("../lib/store").store.views.get("v1");
     const selection = new Selection(new Position(0, 0), new Position(0, 3));
     statusEditor.selection = selection;
@@ -791,23 +793,24 @@ async function run() {
     await commands.get("magit.invoke")({ command: "common.toggle-text-mode" });
     await waitFor(() => __test.contextValues.get("magit.textMode") === true, "text-mode context");
     assert.equal(__test.contextValues.get("magit.textMode"), true);
-    assert.equal(statusEditor.selection, selection);
-    assert.equal(statusState.lines, linesBeforeStatic);
-    assert.equal(statusState.version, versionBeforeStatic);
-    assert.equal(documentsChangedCount, 0);
+    assert.deepEqual(statusEditor.selection, new Selection(new Position(0, 0), new Position(0, 0)));
+    assert.equal(statusState.version, versionBeforeStatic + 1);
+    assert.equal(statusState.lines[0], "ctrl+t exit text mode");
+    assert.equal(documentsChangedCount, 1);
     assert.equal(
       client.notes.filter((note) => note.method === "view/rendered").length,
       changedBeforeStatic + 1,
     );
     assert.equal(client.notes.at(-1).method, "view/rendered");
-    assert.equal(client.notes.at(-1).params.version, versionBeforeStatic);
+    assert.equal(client.notes.at(-1).params.version, versionBeforeStatic + 1);
 
-    // Refreshes queued while static are applied as a full server render on
+    // Refreshes queued while in text mode are applied as a full server render on
     // return to interactive mode.
     fs.writeFileSync(path.join(repo, "queued.txt"), "queued\n");
     await commands.get("magit.key")({ key: "g" });
-    assert.equal(statusState.lines, linesBeforeStatic);
-    assert.equal(statusEditor.selection, selection);
+    const linesInTextMode = statusState.lines;
+    assert.equal(statusState.lines, linesInTextMode);
+    assert.deepEqual(statusEditor.selection, new Selection(new Position(0, 0), new Position(0, 0)));
     await commands.get("magit.invoke")({ command: "common.toggle-text-mode" });
     await waitFor(
       () => __test.contextValues.get("magit.textMode") === false,
@@ -815,10 +818,11 @@ async function run() {
     );
     await waitFor(
       () => /Untracked files \(2\)/.test(statusEditor.document.getText()),
-      "queued refresh after static mode",
+      "queued refresh after text mode",
     );
     assert.equal(__test.contextValues.get("magit.textMode"), false);
-    assert.notEqual(statusState.lines, linesBeforeStatic);
+    assert.notEqual(statusState.lines, linesInTextMode);
+    assert.notEqual(statusState.lines[0], "ctrl+t exit text mode");
     documentsChangedSubscription.dispose();
 
     // 3. A server menu becomes a QuickPick; selecting a row sends its key.
