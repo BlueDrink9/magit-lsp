@@ -516,6 +516,7 @@ function admissionHarness(options) {
   const settings = options.settings || { "magit-lsp.server.path": process.execPath };
   const providers = new Map();
   const opened = [];
+  const quickPicks = [];
   const instances = [];
   let constructions = 0;
   let semanticRegistrations = 0;
@@ -560,6 +561,19 @@ function admissionHarness(options) {
       onDidChangeTextDocument: () => ({ dispose() {} }),
     },
     window: {
+      createQuickPick: () => {
+        const quickPick = {
+          items: [],
+          show() {},
+          hide() {},
+          dispose() {},
+          onDidChangeValue() {},
+          onDidAccept() {},
+          onDidHide() {},
+        };
+        quickPicks.push(quickPick);
+        return quickPick;
+      },
       createOutputChannel: () => ({
         appendLine(text) {
           output.push(text);
@@ -687,10 +701,109 @@ function admissionHarness(options) {
     lifecycle,
     events,
     opened,
+    quickPicks,
     constructions: () => constructions,
     serverOptions: () => instances.at(-1),
     semanticRegistrations: () => semanticRegistrations,
   };
+}
+
+/**
+ * Menu display mode: the default still opens a QuickPick, and
+ * `magit-lsp.menuInDocument` opens the server's text as a document whose keys
+ * are ordinary `view/key` presses rather than QuickPick-routed steps.
+ *
+ * @returns {Promise<void>}
+ */
+async function testMenuDocumentMode() {
+  const descriptor = {
+    id: "menu-document",
+    kind: "menu.commit",
+    title: "Commit",
+    mode: "menu",
+    scope: "commit",
+    capture: false,
+  };
+  const text = ["Commit", "", "c  Commit", "e  Extend HEAD"];
+
+  // Default (unset) keeps the native QuickPick menu.
+  let harness = admissionHarness({
+    settings: { "magit-lsp.server.path": process.execPath },
+    protocolVersion: 1,
+  });
+  let extension = loadExtension(harness.vscode, harness.LanguageClient);
+  extension.activate({ subscriptions: [] });
+  await require("../lib/store").store.clientReady;
+  let store = require("../lib/store").store;
+  harness.serverOptions().handlers.get("view/render")({
+    viewId: descriptor.id,
+    version: 1,
+    text,
+    mode: "menu",
+    menu: { title: "Commit", groups: [] },
+  });
+  await require("../lib/views").showView(descriptor);
+  assert.equal(harness.quickPicks.length, 1, "the default menu opens a QuickPick");
+  assert.equal(
+    store.views.get(descriptor.id).quickPick,
+    harness.quickPicks[0],
+    "the default menu view owns the QuickPick",
+  );
+  await extension.deactivate();
+
+  // Document mode opens the server text and forwards typed keys as presses.
+  harness = admissionHarness({
+    settings: {
+      "magit-lsp.server.path": process.execPath,
+      "magit-lsp.menuInDocument": true,
+    },
+    protocolVersion: 1,
+  });
+  extension = loadExtension(harness.vscode, harness.LanguageClient);
+  extension.activate({ subscriptions: [] });
+  await require("../lib/store").store.clientReady;
+  store = require("../lib/store").store;
+  harness.serverOptions().handlers.get("view/render")({
+    viewId: descriptor.id,
+    version: 1,
+    text,
+    mode: "menu",
+    menu: { title: "Commit", groups: [] },
+  });
+  await require("../lib/views").showView(descriptor);
+  assert.deepEqual(harness.quickPicks, [], "document mode creates no QuickPick");
+  assert.equal(store.activeViewId, descriptor.id, "the menu document is the active view");
+  const document = harness.opened.at(-1);
+  assert.equal(
+    document.getText(),
+    text.join("\n"),
+    "the document shows the server's render text verbatim",
+  );
+
+  // An active magit editor supplies the cursor, which only the ordinary
+  // press path reports; QuickPick-routed steps always send line 0.
+  harness.vscode.window.activeTextEditor = {
+    document: { uri: { scheme: "magit" } },
+    selection: { isEmpty: true, active: { line: 2, character: 1 } },
+  };
+  await require("../lib/commands").pressCommand({ key: "c" });
+  const presses = harness.requests.filter((request) => request.method === "view/key");
+  assert.deepEqual(
+    presses.map((request) => request.params.key),
+    ["c"],
+    "the typed menu key reaches view/key",
+  );
+  assert.deepEqual(
+    presses[0].params.cursor,
+    { line: 2, column: 1 },
+    "the key is an ordinary press in the active editor, not a queued menu step",
+  );
+  assert.equal(
+    harness.output.some((line) => line.includes("key failed:")),
+    false,
+    "the document-mode key reports no routing failure",
+  );
+  await extension.deactivate();
 }
 
 /**
@@ -1376,6 +1489,7 @@ async function testRenderDuringLanguageTransition() {
 }
 
 module.exports = testStatusOpenLifecycle;
+module.exports.menuDocumentMode = testMenuDocumentMode;
 module.exports.protocolAdmission = testProtocolAdmission;
 module.exports.serverStartup = testServerStartup;
 module.exports.serverCommands = testServerCommands;

@@ -10,7 +10,14 @@ const { currentEdit, confirmEditCommand, cancelEditCommand } = require("./edits"
 const { mapFoldKeys } = require("./foldkeys");
 const { queueSteps } = require("./menus");
 const { press, invoke } = require("./requests");
-const { focusView, ensureView, showView, activeState, isMenuKind } = require("./views");
+const {
+  focusView,
+  ensureView,
+  showView,
+  activeState,
+  isMenuKind,
+  menuInDocument,
+} = require("./views");
 const { SCHEME, store } = require("./store");
 const { message } = require("./util");
 
@@ -123,7 +130,7 @@ async function pressCommand(args) {
     return;
   }
 
-  if (state.quickPick || isMenuKind(state.descriptor.kind)) {
+  if (!menuInDocument() && (state.quickPick || isMenuKind(state.descriptor.kind))) {
     queueSteps(state, [key]);
     return;
   }

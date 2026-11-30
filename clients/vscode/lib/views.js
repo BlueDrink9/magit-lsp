@@ -39,6 +39,17 @@ function isMenuKind(kind) {
 }
 
 /**
+ * Whether menu views render in the document instead of a QuickPick.
+ *
+ * Read at call time so the setting applies without reloading the extension.
+ *
+ * @returns {boolean}
+ */
+function menuInDocument() {
+  return vscode.workspace.getConfiguration("magit-lsp").get("menuInDocument") === true;
+}
+
+/**
  * Store a descriptor and its virtual document, replaying any early render.
  *
  * @param {object} descriptor
@@ -105,7 +116,7 @@ async function showView(descriptor) {
   if (!state) {
     return;
   }
-  if (isMenuKind(descriptor.kind) || state.menu) {
+  if ((isMenuKind(descriptor.kind) || state.menu) && !menuInDocument()) {
     showMenu(state);
     return;
   }
@@ -285,7 +296,7 @@ async function focusView(viewId) {
   if (!state) {
     return;
   }
-  if (isMenuKind(state.descriptor.kind) || state.menu) {
+  if ((isMenuKind(state.descriptor.kind) || state.menu) && !menuInDocument()) {
     showMenu(state);
     return;
   }
@@ -296,6 +307,7 @@ async function focusView(viewId) {
 exports.stateForUri = stateForUri;
 exports.activeState = activeState;
 exports.isMenuKind = isMenuKind;
+exports.menuInDocument = menuInDocument;
 exports.tabUri = tabUri;
 exports.ensureView = ensureView;
 exports.showView = showView;

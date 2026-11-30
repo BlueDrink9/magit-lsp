@@ -793,6 +793,7 @@ if (failures.length > 0) {
 const asyncStarted = Date.now();
 require("./open.test")()
   .then(async () => {
+    await require("./open.test").menuDocumentMode();
     await require("./open.test").protocolAdmission();
     await require("./open.test").serverStartup();
     await require("./open.test").serverCommands();

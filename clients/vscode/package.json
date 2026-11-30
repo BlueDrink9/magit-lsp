@@ -1299,6 +1299,11 @@
           "type": "string",
           "default": "",
           "description": "Optional path to VSCode's keybindings.json for fold-shortcut mirroring."
+        },
+        "magit-lsp.menuInDocument": {
+          "type": "boolean",
+          "default": false,
+          "description": "Render menu views in the document as the server's text instead of a QuickPick; menu keys are sent as ordinary view/key presses."
         }
       }
     }
