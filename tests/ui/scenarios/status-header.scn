@@ -1,0 +1,34 @@
+# UI-STATUS-HEADER: the fresh status render enriches the Head line with the
+# abbreviated commit and subject, shows Merge:/Push: lines only when tracking
+# is configured, and renders a detached HEAD with no branch ref or remotes.
+#
+# The clean fixture has one commit ("initial") on main with no upstream, so
+# the first render also pins the absent-config case: no Merge:/Push: lines.
+# Tracking is then faked with a local remote-tracking ref plus an upstream,
+# and the detached case follows a `--detach` checkout. Each mutation is
+# preceded by a settled render and followed by an explicit refresh, so the
+# assertions never race the deferred open render or the watcher refresh.
+fixture: clean
+---
+wait screen contains "Head:"
+wait screen contains "Untracked files (0)"
+expect screen matches /Head: \S+ main initial/
+expect screen not-contains "Merge:"
+expect screen not-contains "Push:"
+snapshot: no-tracking
+sh: git remote add origin ./ && git update-ref refs/remotes/origin/main HEAD && git branch --set-upstream-to=origin/main main
+keys vim: g r
+keys standard: g
+wait
+expect screen matches /Head: \S+ main initial/
+expect screen matches /Merge: \S+ origin\/main initial/
+expect screen matches /Push: \S+ origin\/main initial/
+snapshot: tracking
+sh: git checkout -q --detach HEAD
+keys vim: g r
+keys standard: g
+wait
+expect screen matches /Head: \S+ initial/
+expect screen not-contains "Merge:"
+expect screen not-contains "Push:"
+snapshot: detached

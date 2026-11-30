@@ -845,9 +845,12 @@ fn rich_lifecycle_example_pins_the_progress_and_render_order() {
             && lines[fresh_render].message["params"].get("edits").is_none(),
         "the fresh render is a full replace: no render was acknowledged before it"
     );
-    assert_eq!(
-        lines[fresh_render].message["params"]["text"][0], "Head: main",
-        "the fresh render carries the acquired status"
+    let head = lines[fresh_render].message["params"]["text"][0]
+        .as_str()
+        .expect("fresh render Head line");
+    assert!(
+        head.starts_with("Head: ") && head.contains(" main "),
+        "the fresh render carries the enriched Head line: {head}"
     );
     let loading_ack = index(&|line| {
         line.dir == Dir::ClientToServer
@@ -2729,15 +2732,16 @@ fn commit_edit_confirm_final_range_end_matches_canonical_root() {
         .expect("a recorded client status text precedes the final edit")
         .to_owned();
     let canonical_lines: Vec<&str> = client_text.split('\n').collect();
-    assert!(
-        canonical_lines.len() > 20,
-        "the status text must include the commit line"
-    );
+    let commit_index = canonical_lines
+        .iter()
+        .position(|line| *line == "file:///repo/.git/COMMIT_EDITMSG")
+        .expect("the status text must include the commit line");
     assert_eq!(
-        canonical_lines[20], "file:///repo/.git/COMMIT_EDITMSG",
+        canonical_lines[commit_index], "file:///repo/.git/COMMIT_EDITMSG",
         "the recorded commit line must use the canonical root"
     );
-    let expected_end = json!({"line": 20, "character": canonical_lines[20].len()});
+    let expected_end =
+        json!({"line": commit_index, "character": canonical_lines[commit_index].len()});
     assert_eq!(
         final_edit["range"]["end"], expected_end,
         "the recorded range end must match the canonical commit-message line"
@@ -3245,6 +3249,14 @@ fn regeneration_refuses_a_changed_exchange_identity() {
 /// Regeneration refreshes a client echo only when the recording mechanically
 /// proves it is the result of the preceding server edit, and derives the new
 /// text from the edit the current server actually sent.
+fn with_rewritten_head(text: &str, head: &str) -> Option<String> {
+    if !text.starts_with("Head: ") {
+        return None;
+    }
+    let rest = text.find('\n').map(|i| i + 1).unwrap_or(text.len());
+    Some(format!("{head}\n{}", &text[rest..]))
+}
+
 #[test]
 fn regeneration_echo_refreshes_a_bound_client_echo_from_the_observed_edit() {
     let name = "plain-code-action.jsonl";
@@ -3291,10 +3303,8 @@ fn regeneration_echo_refreshes_a_bound_client_echo_from_the_observed_edit() {
                         if let Some(edits) = change["edits"].as_array_mut() {
                             for edit in edits {
                                 if let Some(text) = edit["newText"].as_str() {
-                                    if text.contains("Head: main") {
-                                        edit["newText"] = Value::String(
-                                            text.replace("Head: main", "Head: stale"),
-                                        );
+                                    if let Some(stale) = with_rewritten_head(text, "Head: stale") {
+                                        edit["newText"] = Value::String(stale);
                                         replaced += 1;
                                     }
                                 }
@@ -3310,9 +3320,11 @@ fn regeneration_echo_refreshes_a_bound_client_echo_from_the_observed_edit() {
                 if is_status {
                     if let Some(text) = line.message["params"]["contentChanges"][0]["text"].as_str()
                     {
-                        line.message["params"]["contentChanges"][0]["text"] =
-                            Value::String(text.replace("Head: main", "Head: stale"));
-                        replaced += 1;
+                        if let Some(stale) = with_rewritten_head(text, "Head: stale") {
+                            line.message["params"]["contentChanges"][0]["text"] =
+                                Value::String(stale);
+                            replaced += 1;
+                        }
                     }
                 }
             }
@@ -3481,10 +3493,13 @@ fn regeneration_echo_refuses_divergent_edits_and_identity_changes() {
         .iter()
         .map(|line| parse_line(&line.raw).expect("recorded lines reparse"))
         .collect();
-    let divergent_text = divergent[echo].message["params"]["contentChanges"][0]["text"]
-        .as_str()
-        .expect("the recorded echo text")
-        .replace("Head: main", "Head: authored");
+    let divergent_text = with_rewritten_head(
+        divergent[echo].message["params"]["contentChanges"][0]["text"]
+            .as_str()
+            .expect("the recorded echo text"),
+        "Head: authored",
+    )
+    .expect("the recorded echo carries a Head line");
     divergent[echo].message["params"]["contentChanges"][0]["text"] = Value::String(divergent_text);
     let error = replay_example_mode(name, &divergent, true)
         .expect_err("a divergent echo must not be rewritten or accepted");

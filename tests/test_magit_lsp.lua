@@ -2278,8 +2278,18 @@ T["buffers renders that beat the view/open response"] = function()
   )
 
   -- The buffered render already includes the timed expansion; the point is
-  -- that it reached the buffer before the delayed view/open response.
-  assert_line("Head: main")
+  -- that it reached the buffer before the delayed view/open response. The
+  -- fresh render carries the enriched Head line (`Head: <short> main init`).
+  MiniTest.expect.equality(
+    child.lua_get([[ (function()
+      for _, line in ipairs(HELPERS.lines()) do
+        if line:sub(1, 6) == "Head: " and line:find(" main init", 1, true) then return true end
+      end
+      return false
+    end)() ]]),
+    true,
+    "the buffered render carries the enriched Head line"
+  )
   assert_line("Unstaged changes (1)")
   assert_line("  M f.txt")
   assert_line("    +NEW line")
