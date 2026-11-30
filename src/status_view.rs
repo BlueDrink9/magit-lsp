@@ -781,6 +781,8 @@ mod reuse_tests {
                 "Unstaged changes (0)",
                 "",
                 "Untracked files (1)",
+                "",
+                "Stashes (0)",
             ]
         );
         // Opening the section renders its files.
@@ -925,9 +927,17 @@ mod reuse_tests {
             .into_iter()
             .filter(|record| record.id > before && record.cwd == root.display().to_string())
             .collect::<Vec<_>>();
+        // GitRepo::open rediscovers with `rev-parse --show-toplevel --git-dir
+        // --git-common-dir`; other rev-parse calls during a status read (the
+        // `rev-parse --verify` header summaries) are legitimate. Match the
+        // rediscovery tokens wherever they appear in argv, not at args[0].
+        let is_rediscovery = |args: &[String]| {
+            args.iter().any(|arg| arg == "rev-parse")
+                && args.iter().any(|arg| arg == "--show-toplevel")
+        };
         assert!(!new_records
             .iter()
-            .any(|record| record.args.first().is_some_and(|arg| arg == "rev-parse")));
+            .any(|record| is_rediscovery(&record.args)));
         assert_eq!(view.repo.root(), root.as_path());
         let first = view.render(&Ctx {
             viewport: Viewport::default(),
