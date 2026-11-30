@@ -826,7 +826,11 @@ fn rich_lifecycle_example_pins_the_progress_and_render_order() {
     });
     assert_eq!(
         lines[loading_render].message["params"]["text"],
-        json!(["Head: main", "Loading repository status…"]),
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ]),
         "the initial render carries the discovered branch above the loading placeholder"
     );
     let fresh_render = index(&|line| {
@@ -845,7 +849,7 @@ fn rich_lifecycle_example_pins_the_progress_and_render_order() {
             && lines[fresh_render].message["params"].get("edits").is_none(),
         "the fresh render is a full replace: no render was acknowledged before it"
     );
-    let head = lines[fresh_render].message["params"]["text"][0]
+    let head = lines[fresh_render].message["params"]["text"][1]
         .as_str()
         .expect("fresh render Head line");
     assert!(
@@ -3250,11 +3254,12 @@ fn regeneration_refuses_a_changed_exchange_identity() {
 /// proves it is the result of the preceding server edit, and derives the new
 /// text from the edit the current server actually sent.
 fn with_rewritten_head(text: &str, head: &str) -> Option<String> {
-    if !text.starts_with("Head: ") {
-        return None;
-    }
-    let rest = text.find('\n').map(|i| i + 1).unwrap_or(text.len());
-    Some(format!("{head}\n{}", &text[rest..]))
+    // The status render opens with the key-hint line above the header, so the
+    // Head line is rewritten wherever it sits rather than assumed first.
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let index = lines.iter().position(|line| line.starts_with("Head: "))?;
+    lines[index] = head;
+    Some(lines.join("\n"))
 }
 
 #[test]

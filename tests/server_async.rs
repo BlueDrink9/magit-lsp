@@ -1330,7 +1330,11 @@ fn status_open_arms_watcher_after_open_response() {
     assert_eq!(loading["method"], "view/render");
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     let version = loading["params"]["version"].as_u64().unwrap();
     assert_eq!(server.recv()["method"], "view/keymap");
@@ -1460,7 +1464,11 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     assert_eq!(loading["method"], "view/render");
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     let version = loading["params"]["version"].as_u64().unwrap();
     assert_eq!(server.recv()["method"], "view/keymap");
@@ -1473,7 +1481,16 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     let mode_render = server.recv();
     assert_eq!(mode_render["method"], "view/render", "{mode_render}");
     assert_eq!(mode_render["params"]["mode"], "text", "{mode_render}");
-    assert_eq!(mode_render["params"]["version"], json!(version));
+    assert_eq!(mode_render["params"]["version"], json!(version + 1));
+    assert_eq!(
+        mode_render["params"]["text"],
+        json!([
+            "ctrl+t exit text mode",
+            "Head: main",
+            "Loading repository status…"
+        ]),
+        "entering text mode publishes the exit hint as a full render"
+    );
     assert!(!gate.is_released(), "text mode entered while Git is held");
 
     gate.release();
@@ -1485,10 +1502,14 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(4);
-    assert_eq!(held["result"]["version"], json!(version));
+    assert_eq!(held["result"]["version"], json!(version + 1));
     assert_eq!(
         held["result"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "ctrl+t exit text mode",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     // The acquired success must stay unpublished and unversioned in text mode.
     assert!(
@@ -1508,7 +1529,7 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     assert_eq!(ready["params"]["mode"], "interactive", "{ready}");
     assert_eq!(
         ready["params"]["version"],
-        json!(version + 1),
+        json!(version + 2),
         "the stored completion advances the version exactly once, on exit"
     );
     assert!(ready["params"].get("baseVersion").is_none(), "{ready}");
@@ -1594,10 +1615,14 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(4);
-    assert_eq!(held["result"]["version"], json!(version));
+    assert_eq!(held["result"]["version"], json!(version + 1));
     assert_eq!(
         held["result"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "ctrl+t exit text mode",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     assert!(
         !server.notifications.iter().any(
@@ -1631,7 +1656,7 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     assert_eq!(ready["params"]["mode"], "interactive", "{ready}");
     assert_eq!(
         ready["params"]["version"],
-        json!(version + 1),
+        json!(version + 2),
         "the exit replacement advances the version exactly once"
     );
     assert!(ready["params"].get("baseVersion").is_none(), "{ready}");
@@ -1818,7 +1843,11 @@ fn status_open_refreshes_while_loading_are_coalesced() {
     let loading = server.recv();
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     assert_eq!(server.recv()["method"], "view/keymap");
     let entered = wait_for_gate_or_failure(&gate, &mut server, &view);
@@ -1955,7 +1984,11 @@ fn status_open_refresh_wait_reports_killed_git_child_as_acquisition_failure() {
     let loading = server.recv();
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     assert_eq!(server.recv()["method"], "view/keymap");
 
@@ -2101,7 +2134,11 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     let loading = server.recv();
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     assert_eq!(server.recv()["method"], "view/keymap");
     gate.wait_entered();
@@ -2143,8 +2180,18 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     server.send(json!({"jsonrpc":"2.0","id":5,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(5);
-    assert_eq!(held["result"]["version"], loading["params"]["version"]);
-    assert_eq!(held["result"]["text"], loading["params"]["text"]);
+    assert_eq!(
+        held["result"]["version"],
+        json!(loading["params"]["version"].as_u64().unwrap() + 1)
+    );
+    assert_eq!(
+        held["result"]["text"],
+        json!([
+            "ctrl+t exit text mode",
+            "Head: main",
+            "Loading repository status…"
+        ])
+    );
     assert!(
         !server.notifications.iter().any(
             |message| message["method"] == "view/render" && message["params"]["viewId"] == view
@@ -2162,7 +2209,7 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     assert_eq!(failed["params"]["mode"], "interactive", "{failed}");
     assert_eq!(
         failed["params"]["version"],
-        loading["params"]["version"].as_u64().unwrap() + 1
+        loading["params"]["version"].as_u64().unwrap() + 2
     );
     assert!(failed["params"].get("baseVersion").is_none(), "{failed}");
     assert!(failed["params"].get("edits").is_none(), "{failed}");
@@ -2218,7 +2265,11 @@ fn status_open_held_git(acknowledge: bool) {
     assert_eq!(loading["params"]["viewId"], view);
     assert_eq!(
         loading["params"]["text"],
-        json!(["Head: main", "Loading repository status…"])
+        json!([
+            "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all",
+            "Head: main",
+            "Loading repository status…"
+        ])
     );
     let version = loading["params"]["version"].as_u64().unwrap();
     assert_eq!(server.recv()["method"], "view/keymap");
@@ -2254,7 +2305,11 @@ fn status_open_held_git(acknowledge: bool) {
         let edits: Vec<magit_lsp::protocol::LineEdit> =
             serde_json::from_value(ready["params"]["edits"].clone()).unwrap();
         magit_lsp::diff_text::apply_edits(
-            &["Head: main".into(), "Loading repository status…".into()],
+            &[
+                "? dispatch  ctrl+t text  n/p section  s stage  u unstage  S/U all".into(),
+                "Head: main".into(),
+                "Loading repository status…".into(),
+            ],
             &edits,
         )
     } else {

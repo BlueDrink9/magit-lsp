@@ -573,7 +573,15 @@ fn semantic_tokens_decode_back_to_the_tree_tokens() {
     }
 
     let tree = status_view::build(&repo.status().expect("status"));
-    let expected = expected_tokens(&tree, &token_types, &token_modifiers);
+    // The server render prepends the key-hint line, so every published token
+    // sits one line below the hint-less tree builder.
+    let expected: Vec<DecodedToken> = expected_tokens(&tree, &token_types, &token_modifiers)
+        .into_iter()
+        .map(|token| DecodedToken {
+            line: token.line + 1,
+            ..token
+        })
+        .collect();
     assert_eq!(decoded, expected);
 
     // A unicode path is longer in bytes than in UTF-16 code units, so the
@@ -585,7 +593,7 @@ fn semantic_tokens_decode_back_to_the_tree_tokens() {
         .expect("unstaged unicode path line");
     let path = decoded
         .iter()
-        .find(|token| token.line == path_line as u32 && token.token_type == "path")
+        .find(|token| token.line == path_line as u32 + 1 && token.token_type == "path")
         .expect("file path token");
     assert_eq!(path.start, 4);
     assert_eq!(path.length, utf16_len("üñï.txt"));

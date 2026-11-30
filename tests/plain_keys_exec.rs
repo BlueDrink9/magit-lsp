@@ -570,12 +570,18 @@ fn eligible_key_stages_exactly_and_repairs_authoritative_text() {
         "the repair shows the refreshed status view"
     );
     let text = editor.text(&uri);
-    let head = text.lines().next().expect("status view has a Head line");
+    let mut lines = text.lines();
+    let hint = lines.next().expect("status view has a hint line");
+    assert!(
+        hint.contains("?") && hint.contains("ctrl+t"),
+        "the repair keeps the key-hint line first: {hint}"
+    );
+    let head = lines.next().expect("status view has a Head line");
     assert!(
         head.starts_with("Head: ") && head.contains(" main "),
         "the repair shows the refreshed enriched Head line: {head}"
     );
-    assert_eq!(&text[head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\nKeys: on (default)");
+    assert_eq!(&text[hint.len() + 1 + head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\nKeys: on (default)");
     let repaired_version = editor.documents[&uri].version;
     settle(&mut server, &mut editor);
     assert_eq!(

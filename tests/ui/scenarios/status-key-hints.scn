@@ -1,0 +1,36 @@
+# UI-STATUS-KEY-HINTS (Part 2): the status buffer opens with a concise
+# context-sensitive key-hint line; the line tracks file vs hunk scope as the
+# cursor moves, collapses to the exit key in text mode, and disappears when
+# `status.key_hints` is disabled.
+#
+# Scope changes need a server round-trip carrying the new cursor: `goto` moves
+# the window cursor without notifying the server, so each move is followed by
+# an explicit refresh (`g r` vim / `g` standard), whose keypress delivers the
+# cursor and whose render publishes the updated hint. Disabling mirrors
+# repository-config.scn: a user config written mid-run plus
+# workspace/didChangeConfiguration and view/resync.
+fixture: modified-two-files
+env: MAGIT_LSP_CONFIG=.magit-lsp-user.toml
+---
+wait
+wait
+expect screen contains "? dispatch"
+expect screen contains "s stage"
+expect screen not-contains "stage hunk"
+goto "+line3 CHANGED"
+keys vim: g r
+keys standard: g
+wait
+expect screen contains "s stage hunk"
+keys: C-t
+wait
+expect screen contains "ctrl+t exit text mode"
+expect screen not-contains "? dispatch"
+keys: C-t
+wait
+expect screen contains "? dispatch"
+sh: printf '[status]\nkey_hints = false\n' > .magit-lsp-user.toml; nvim --headless --server "$MAGIT_LSP_UI_SOCKET" --remote-expr "luaeval('(function() for _,v in pairs(require(\"magit-lsp.view\").views) do local c=vim.lsp.get_client_by_id(v.client_id); c:notify(\"workspace/didChangeConfiguration\",{}); local r=c:request_sync(\"view/resync\",{viewId=v.id},2000); assert(r and not r.err); return true end end)()')"
+wait
+expect screen not-contains "? dispatch"
+expect screen not-contains "ctrl+t"
+expect screen contains "Unstaged changes"

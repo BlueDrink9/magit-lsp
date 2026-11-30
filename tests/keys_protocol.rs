@@ -335,10 +335,19 @@ fn dispatch_text_mode_targets_nearest_document_through_stacked_menus() {
         let render = result.render.expect("document mode render");
         assert_eq!(render.view_id, document.id);
         assert_eq!(render.mode, ViewMode::Text);
-        assert_eq!(render.version, initial.version);
-        assert!(render.text.is_none() && render.edits.is_none());
+        assert_eq!(render.version, initial.version + 1);
+        let body = render.text.clone().expect("document mode full text");
+        assert!(render.edits.is_none());
+        assert!(
+            body.first()
+                .is_some_and(|line| line.contains("ctrl+t exit text mode")),
+            "entering text mode publishes the exit hint, got {body:?}"
+        );
         assert_eq!(test.view_ids(), vec!["v1", "nearest"]);
-        assert_eq!(test.text(), text);
+        let after = test.text();
+        assert_eq!(after.len(), text.len());
+        assert_eq!(after[0], body[0]);
+        assert_eq!(&after[1..], &text[1..]);
         let discovery = result.keymap.expect("document mode discovery");
         assert_eq!(discovery.view_id, document.id);
         assert_eq!(discovery.mode, ViewMode::Text);

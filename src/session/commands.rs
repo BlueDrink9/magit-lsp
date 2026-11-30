@@ -333,17 +333,7 @@ impl Session {
                 let mut render = match mode_change {
                     Some(ViewMode::Text) => {
                         view.enter_text_mode();
-                        Some(ViewRender {
-                            view_id: view.descriptor.id.clone(),
-                            version: view.version,
-                            base_version: None,
-                            text: None,
-                            edits: None,
-                            cursor: None,
-                            mode: view.mode,
-                            pending: view.pending(),
-                            menu: view.view.menu(),
-                        })
+                        Some(view.render_with_delivery(cursor, None, RenderDelivery::Full)?)
                     }
                     Some(ViewMode::Interactive) => Some(view.leave_text_mode(cursor)?),
                     None => Some(if outcome.refresh {

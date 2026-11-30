@@ -312,19 +312,32 @@ pub(super) fn refresh_view_keymaps(shared: &Shared, sender: &mpsc::UnboundedSend
         .map(|(root, handle)| (root.clone(), handle.clone()))
         .collect();
     for (root, handle) in sessions {
-        let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
-        session.set_keymaps(shared.config.for_repository(Path::new(&root)).keymaps());
-        let ids: Vec<_> = session
-            .views()
-            .iter()
-            .map(|v| v.descriptor().id.clone())
-            .collect();
-        for id in ids {
-            if let Some(keymap) = session.keymap_notice(&id) {
-                let _ = sender.send(Message::Notification(Notification::new(
-                    VIEW_KEYMAP.to_string(),
-                    keymap,
-                )));
+        let renders = {
+            let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+            let config = shared.config.for_repository(Path::new(&root));
+            session.set_keymaps(config.keymaps());
+            // The hint flag rides the same reload: flip it and re-render so
+            // a mid-run disable removes the line without reopening the view.
+            // Refreshes queue safely in text mode or under a prompt.
+            session.set_status_key_hints(config.config().status_key_hints());
+            let ids: Vec<_> = session
+                .views()
+                .iter()
+                .map(|v| v.descriptor().id.clone())
+                .collect();
+            for id in &ids {
+                if let Some(keymap) = session.keymap_notice(id) {
+                    let _ = sender.send(Message::Notification(Notification::new(
+                        VIEW_KEYMAP.to_string(),
+                        keymap,
+                    )));
+                }
+            }
+            session.refresh_all()
+        };
+        for render in renders {
+            if let Some(message) = plain::deliver_render(shared, render) {
+                let _ = sender.send(message);
             }
         }
     }

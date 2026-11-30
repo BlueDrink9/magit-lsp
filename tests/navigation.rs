@@ -6,8 +6,9 @@ use common::stdio::TestServer;
 use common::*;
 use lsp_types::Position;
 use magit_lsp::file_uri::uri_from_path;
-use magit_lsp::status_view;
+use magit_lsp::status_view::{self, StatusView};
 use magit_lsp::tree::{NodeKind, Tree};
+use magit_lsp::view::{Ctx, View, Viewport};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -576,7 +577,7 @@ fn document_links_point_paths_at_worktree_files() {
 #[test]
 fn positional_lsp_requests_use_only_the_acknowledged_render() {
     magit_lsp_test_support::cargo_server_binary!();
-    let (tmp, repo) = RepoFixture::new()
+    let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .build();
     let mut server = TestServer::spawn(&[]);
@@ -638,7 +639,16 @@ fn positional_lsp_requests_use_only_the_acknowledged_render() {
     assert_eq!(opened["result"]["effects"], json!([]), "{opened}");
     let expanded = server.wait_for_view_render_after(&view_id, ready);
     let v1 = expanded["params"]["version"].as_u64().expect("v1 version");
-    let v1_symbols = status_view::build(&repo.status().expect("initial status")).document_symbols();
+    // The oracle renders through a real status view so its lines carry the
+    // same key-hint offset the server publishes; the tree-only builder has
+    // no hint line and would pin every symbol one line too early.
+    let oracle_ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let mut v1_view = StatusView::open(&tmp.path().to_string_lossy()).expect("oracle status view");
+    let v1_tree = v1_view.render(&oracle_ctx);
+    let v1_symbols = v1_tree.document_symbols();
     server.send(json!({"jsonrpc":"2.0", "method":"view/rendered", "params":{"viewId":view_id,"version":v1}}));
 
     write(&tmp.path().join("new.txt"), "new file\n");
@@ -652,7 +662,8 @@ fn positional_lsp_requests_use_only_the_acknowledged_render() {
         v1 < v2,
         "refresh render must follow the acknowledged baseline"
     );
-    let v2_tree = status_view::build(&repo.status().expect("updated status"));
+    let mut v2_view = StatusView::open(&tmp.path().to_string_lossy()).expect("oracle status view");
+    let v2_tree = v2_view.render(&oracle_ctx);
     let new_file_line = line_of(&v2_tree, "new.txt", NodeKind::File, None, None);
     let v2_symbols = v2_tree.document_symbols();
     assert!(!v2_symbols.is_empty());

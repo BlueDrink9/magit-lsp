@@ -52,15 +52,18 @@ fn text_mode_narrows_the_keymap_and_refuses_every_other_command() {
 
     let entered = test.invoke("common.toggle-text-mode");
     assert!(entered.effects.is_empty(), "{:?}", entered.effects);
-    assert!(
-        entered
-            .render
+    let render = entered.render.as_ref().expect("entering text mode renders");
+    assert_eq!(render.mode, ViewMode::Text);
+    assert!(render.edits.is_none(), "the entry render is a full replace");
+    assert_eq!(
+        render
+            .text
             .as_ref()
-            .is_some_and(|render| render.text.is_none()
-                && render.edits.is_none()
-                && render.cursor.is_none()
-                && render.mode == ViewMode::Text),
-        "entering text mode sends metadata without content"
+            .expect("entry text")
+            .first()
+            .map(String::as_str),
+        Some("ctrl+t exit text mode"),
+        "entering text mode publishes the exit hint"
     );
     let keymap = entered.keymap.expect("a keymap notice");
     assert_eq!(keymap.mode, ViewMode::Text);
@@ -361,11 +364,15 @@ fn positional_requests_return_null_in_text_mode() {
         .find(|n| n["method"] == "view/render")
         .expect("metadata render");
     assert!(
-        metadata["params"]["text"].is_null()
-            && metadata["params"]["edits"].is_null()
-            && metadata["params"]["cursor"].is_null()
+        metadata["params"]["edits"].is_null() && metadata["params"]["cursor"].is_null(),
+        "the entry render is a full replace: {metadata}"
     );
-    assert_eq!(metadata["params"]["version"], version);
+    assert_eq!(metadata["params"]["version"], json!(version + 1));
+    assert_eq!(
+        metadata["params"]["text"].as_array().expect("entry text")[0],
+        json!("ctrl+t exit text mode"),
+        "entering text mode publishes the exit hint: {metadata}"
+    );
     let keymap = notifications
         .iter()
         .find(|n| n["method"] == "view/keymap")
@@ -422,7 +429,7 @@ fn positional_requests_return_null_in_text_mode() {
         "method": "view/key",
         "params": {
             "viewId": view_id,
-            "version": version,
+            "version": version + 1,
             "key": "s",
             "editorMode": "normal",
             "cursor": {"line": 0, "column": 0},
@@ -517,11 +524,15 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
             .find(|n| n["method"] == "view/render")
             .expect("mode metadata");
         assert!(
-            render["params"]["text"].is_null()
-                && render["params"]["edits"].is_null()
-                && render["params"]["cursor"].is_null()
+            render["params"]["edits"].is_null(),
+            "the entry render is a full replace: {render}"
         );
-        assert_eq!(render["params"]["version"], version);
+        assert_eq!(render["params"]["version"], json!(version + 1));
+        assert_eq!(
+            render["params"]["text"].as_array().expect("entry text")[0],
+            json!("ctrl+t exit text mode"),
+            "entering text mode publishes the exit hint: {render}"
+        );
         assert_eq!(render["params"]["mode"], "text");
         assert!(
             !notifications.iter().any(|n| n["method"] == "view/keymap"),
@@ -567,7 +578,12 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
         .iter()
         .find(|n| n["method"] == "view/render" && n["params"]["mode"] == "text")
         .expect("menu action mode metadata")["params"];
-    assert!(entered["text"].is_null() && entered["edits"].is_null());
+    assert!(entered["edits"].is_null());
+    assert_eq!(
+        entered["text"].as_array().expect("entry text")[0],
+        json!("ctrl+t exit text mode"),
+        "menu text-mode entry publishes the exit hint: {entered}"
+    );
     assert!(!menu_invocation.iter().any(|n| n["method"] == "view/keymap"));
     let toggled_view = entered["viewId"].as_str().unwrap();
     server.send(json!({"jsonrpc":"2.0","id":41,"method":"view/invoke","params":{"viewId":toggled_view,"command":"common.toggle-text-mode"}}));
