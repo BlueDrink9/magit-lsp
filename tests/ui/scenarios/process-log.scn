@@ -7,7 +7,7 @@ fixture: modified-two-files
 ---
 wait
 snapshot: initial-status
-keys: j j j j j j j j j j Right Right Right Right
+keys: j j j j j j j j j j j Right Right Right Right
 wait
 expect cursor on "+line3 CHANGED"
 keys: s

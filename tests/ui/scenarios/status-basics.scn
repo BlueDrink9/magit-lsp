@@ -20,7 +20,7 @@ keys vim: z R
 keys standard: M-4
 wait
 expect screen contains "+line3 CHANGED"
-keys: j j j j
+keys: j j j j j
 wait
 expect cursor on "Unstaged changes"
 keys: Tab
