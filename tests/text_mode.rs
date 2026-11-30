@@ -337,7 +337,12 @@ fn positional_requests_return_null_in_text_mode() {
         .collect();
     assert_eq!(
         names,
-        vec!["Staged changes", "Unstaged changes", "Untracked files"]
+        vec![
+            "Staged changes",
+            "Unstaged changes",
+            "Untracked files",
+            "Stashes"
+        ]
     );
 
     server.notifications.clear();
