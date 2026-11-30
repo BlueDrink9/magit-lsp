@@ -379,6 +379,10 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Bugfix
 
+- [x] **TEST-EXAMPLES-BRANCH-CONFIG — Refresh commit-edit recordings for the branch-configuration command split.** Full `make test` at `1cfbabf` stops in `tests/examples.rs`: `commit_edit_confirm_replays_with_an_eager_watcher`, `regeneration_captures_registry_changes_and_strict_replay_rejects_them`, and `plain_examples_replay_against_the_real_binary` record `branch.configure` but the server now emits `branch.configure-upstream` (`build/test-logs/rust.9GFBPt`). Verify the intended command split, regenerate only the affected examples through the existing Make target, and keep strict replay meaningful. test: `make test-rust FILTER="--test examples"` green; check: generated diff is limited to the intended command-ID changes and `make test` is green afterward.
+  - Done: `381c6d2`
+  - Verified: `make update-examples` refreshed the registry frame in all four commit-edit fragments, adding `branch.configure-upstream`, `branch.configure-rebase`, and `branch.configure-pushremote` while preserving the `branch.configure` popup entry; all other recordings stayed byte-identical. `make test-rust FILTER="--test examples"` @ `381c6d2` → exit 0 (38 passed).
+
 - [ ] **LUA-NAV-SETTLE — Stabilize structured-header navigation after timed expansion.** `make test-file FILE=tests/test_magit_lsp.lua` intermittently fails `navigation jumps use server-owned structured headers` at `tests/test_magit_lsp.lua:1718/:1724`; planner verified the enriched header is not the cause. Reproduce the closed-by-default/timed-expansion race, make the test wait for the server-owned structured render before issuing jumps (without lengthening arbitrary timeouts or weakening cursor targets), and verify the focused Lua file plus the nearest async-settle regression. Keep product navigation semantics unchanged.
 
 ## Audit findings and work order (2026-11-18)
