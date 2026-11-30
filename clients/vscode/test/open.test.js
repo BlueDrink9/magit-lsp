@@ -486,6 +486,10 @@ async function testStatusOpenLifecycle() {
   await views.closeView(healthy.id, false);
 
   await extension.deactivate();
+
+  // A render that arrives mid plaintext→magit language change must still reach
+  // the shown document, not just the pending view state.
+  await testRenderDuringLanguageTransition();
 }
 
 /** Resolve once pending promise callbacks and rejection reporting have run. */
@@ -1118,6 +1122,256 @@ async function testServerCommands() {
   for (const text of [...harness.infoMessages, ...harness.errorMessages]) {
     readable(text, "management output");
   }
+  await extension.deactivate();
+}
+
+/**
+ * A render that lands while a status document is closed for the plaintext→magit
+ * language change must still reach the document that is finally shown: the
+ * active `magit` document has to converge to the latest acknowledged render,
+ * not to the snapshot taken when the document opened.
+ */
+async function testRenderDuringLanguageTransition() {
+  const commands = new Map();
+  const providers = new Map();
+  const notifications = new Map();
+  const outbound = [];
+  const requests = [];
+  const renderPayloads = [];
+  const documents = new Map();
+  const shown = [];
+  const errors = [];
+  let closeDocument;
+  let duringTransition = () => {};
+  let openCount = 0;
+
+  class Uri {
+    constructor({ scheme, authority = "", path = "" }) {
+      Object.assign(this, { scheme, authority, path });
+    }
+    static from(parts) {
+      return new Uri(parts);
+    }
+    static parse(value) {
+      const match = /^([^:]+):\/\/([^/]*)(\/.*)$/.exec(value);
+      return new Uri({ scheme: match[1], authority: match[2], path: match[3] });
+    }
+    toString() {
+      return `${this.scheme}://${this.authority}${this.path}`;
+    }
+  }
+  class EventEmitter {
+    constructor() {
+      this.listeners = new Set();
+      this.event = (listener) => {
+        this.listeners.add(listener);
+        return { dispose: () => this.listeners.delete(listener) };
+      };
+    }
+    fire(uri) {
+      for (const listener of this.listeners) listener(uri);
+      if (!uri) return;
+      // A provider change reloads every open document for that URI. A change
+      // that fires while the document is closed (mid language change) is lost
+      // with the closed document, matching the editor's real behavior.
+      const document = documents.get(uri.toString());
+      if (document) document.reload();
+    }
+    dispose() {}
+  }
+
+  /** Snapshot-carrying document: its text only changes on a provider reload. */
+  function documentFor(uri) {
+    const provider = providers.get(uri.scheme);
+    const read = () => (provider ? provider.provideTextDocumentContent(uri) : "");
+    return {
+      uri,
+      languageId: "plaintext",
+      text: read(),
+      getText() {
+        return this.text;
+      },
+      reload() {
+        this.text = read();
+      },
+      lineCount: 1,
+      lineAt: () => ({ text: "" }),
+    };
+  }
+
+  const vscode = {
+    Uri,
+    EventEmitter,
+    Position: class Position {},
+    Selection: class Selection {},
+    Range: class Range {},
+    TextEditorRevealType: { InCenterIfOutsideViewport: 0 },
+    workspace: {
+      workspaceFolders: [{ uri: { fsPath: "/repo" } }],
+      getConfiguration: () => ({
+        get: (name) => (name === "server.path" ? process.execPath : undefined),
+      }),
+      registerTextDocumentContentProvider: (scheme, provider) => {
+        providers.set(scheme, provider);
+        return { dispose() {} };
+      },
+      onDidCloseTextDocument: (callback) => {
+        closeDocument = callback;
+        return { dispose() {} };
+      },
+      onDidChangeTextDocument: () => ({ dispose() {} }),
+      openTextDocument: async (uri) => {
+        const document = documentFor(uri);
+        documents.set(uri.toString(), document);
+        return document;
+      },
+    },
+    window: {
+      createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
+      onDidChangeActiveTextEditor: () => ({ dispose() {} }),
+      showTextDocument: async (document) => {
+        shown.push(document);
+        return { document, selection: { isEmpty: true } };
+      },
+      showErrorMessage: (text) => {
+        errors.push(text);
+      },
+      showWarningMessage: () => {},
+      showInformationMessage: () => {},
+      visibleTextEditors: [],
+      tabGroups: {
+        get all() {
+          return [{ tabs: shown.map((document) => ({ input: { uri: document.uri } })) }];
+        },
+        onDidChangeTabs: () => ({ dispose() {} }),
+        async close() {},
+      },
+    },
+    SemanticTokensLegend: class {},
+    languages: {
+      registerDocumentSemanticTokensProvider: () => ({ dispose() {} }),
+      setTextDocumentLanguage: async (document) => {
+        // The plaintext document closes for the language change; renders that
+        // land now have no open document and are dropped, and the reopened
+        // document keeps the snapshot it took when it opened.
+        documents.delete(document.uri.toString());
+        duringTransition();
+        document.languageId = "magit";
+        await closeDocument(document);
+        documents.set(document.uri.toString(), document);
+        return document;
+      },
+    },
+    commands: {
+      registerCommand: (name, callback) => {
+        commands.set(name, callback);
+        return { dispose() {} };
+      },
+      executeCommand: async () => {},
+    },
+  };
+
+  function deliver(payload) {
+    renderPayloads.push(payload);
+    notifications.get("view/render")(payload);
+  }
+
+  class LanguageClient {
+    constructor(_id, _name, _server, options) {
+      this.handlers = notifications;
+      this.stateHandlers = [];
+      this.features = [];
+      this.options = options;
+      this.initializeResult = {
+        serverInfo: { version: require("../package.json").version },
+        capabilities: {
+          semanticTokensProvider: { legend: { tokenTypes: ["heading"], tokenModifiers: [] } },
+          experimental: { magit: { protocolVersion: 1 } },
+        },
+      };
+    }
+    registerFeature(feature) {
+      this.features.push(feature);
+    }
+    onNotification(name, handler) {
+      notifications.set(name, handler);
+    }
+    onDidChangeState(handler) {
+      this.stateHandlers.push(handler);
+      return { dispose() {} };
+    }
+    start() {
+      return Promise.resolve();
+    }
+    stop() {
+      return Promise.resolve();
+    }
+    async sendRequest(method) {
+      requests.push({ method });
+      if (method !== "view/open") return {};
+      openCount += 1;
+      const descriptor = {
+        id: "status-race",
+        kind: "status",
+        uri: "magit://status/repo",
+        title: "Status",
+        mode: "interactive",
+        scope: "status",
+        capture: false,
+      };
+      // The v1 render precedes the descriptor response; the open is in flight.
+      deliver({
+        viewId: descriptor.id,
+        version: 1,
+        text: ["Status for /repo (v1)", "Working tree clean"],
+        mode: "interactive",
+      });
+      return descriptor;
+    }
+    sendNotification(method, params) {
+      outbound.push({ method, params });
+    }
+  }
+
+  const extension = loadExtension(vscode, LanguageClient);
+  extension.activate({ subscriptions: [] });
+  await require("../lib/store").store.clientReady;
+  duringTransition = () => {
+    deliver({
+      viewId: "status-race",
+      version: 2,
+      text: ["Status for /repo (v2)", "Two files changed"],
+      mode: "interactive",
+    });
+    deliver({
+      viewId: "status-race",
+      version: 3,
+      text: ["Status for /repo (v3)", "Three files changed"],
+      mode: "interactive",
+    });
+  };
+
+  await commands.get("magit.open")();
+
+  const latest = renderPayloads.at(-1);
+  assert.deepEqual(errors, [], "the transition open reports no error");
+  assert.equal(openCount, 1, "one view/open serves the render transition");
+  assert.equal(latest.version, 3, "the latest render is v3");
+  assert.deepEqual(
+    outbound
+      .filter((entry) => entry.method === "view/rendered")
+      .map((entry) => entry.params.version),
+    [1, 2, 3],
+    "every render that landed during the transition is acknowledged",
+  );
+  assert.equal(shown.length, 1, "the status document is shown once");
+  const document = shown.at(-1);
+  assert.equal(document.languageId, "magit", "the shown document has the magit language");
+  assert.equal(
+    document.getText(),
+    latest.text.join("\n"),
+    "the shown magit document converges to the latest acknowledged render",
+  );
   await extension.deactivate();
 }
 

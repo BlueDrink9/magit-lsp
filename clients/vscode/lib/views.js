@@ -122,6 +122,7 @@ async function showDocument(state) {
   // arrive. Do not open the provider document until its initial text is ready.
   const rendered = await state.firstRender;
   if (!rendered || store.views.get(state.id) !== state) return;
+  const openedVersion = state.version;
   const document = await vscode.workspace.openTextDocument(state.uri);
   state.changingLanguage = true;
   try {
@@ -132,6 +133,13 @@ async function showDocument(state) {
     state.changingLanguage = false;
   }
   await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
+  // A render can land while the document is closed for the plaintext→magit
+  // language change; its change event has no open document, so the reopened
+  // document keeps the snapshot it took when it opened. Notify the provider
+  // once the document is shown so it reloads the latest acknowledged text.
+  if (store.views.get(state.id) === state && state.version !== openedVersion) {
+    store.documentsChanged.fire(state.uri);
+  }
   activateView(state);
   if (state.id === store.activeViewId) {
     applyCursor(state, state.cursor);
