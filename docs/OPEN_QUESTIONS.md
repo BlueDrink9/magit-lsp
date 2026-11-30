@@ -29,3 +29,9 @@
 11. **Multi-view placement lifecycle guidance** (moved from the client
    specification): decide whether it needs stronger client lifecycle guidance.
    These are not current negotiation mechanisms.
+12. **Rich position and width units** (T124 research): the display units of `view/resize` cols/rows and of the cursor column in `view/key` and `view/invoke`, how wide characters count, and line-ending and trailing-newline handling in render text. Zero-based line/column, the 80-by-24 default viewport and newline-joined render lines are specified; the rest is unverified.
+13. **Several clients on one repository** (T124 research): how simultaneous rich clients on one repository share or isolate sessions, locks and publications. One session per repository root and view-identity routing are specified.
+14. **Minimal status-and-stage-only rich allowlist** (T124 research): the exact command set. The per-command required-effects mechanism is implemented but the minimal set is not fixed.
+15. **Crash and restart behavior** (T124 research): what survives a server crash, stale views after a restart, resync after reconnect, and pending prompts across either. Clean shutdown, disconnect release, `view/resync` and stale-version refusal are specified.
+16. **Version compatibility promise** (T124 research): what bumps `protocolVersion`, and what compatibility the Apache-2.0 protocol grant promises beyond the license text. Strict v1 negotiation and the separate package-version warning are specified.
+17. **Conformance against an external client** (T124 research): whether the example replay or the UI scenario suite can run against a third-party client rather than the bundled clients and the real binary.

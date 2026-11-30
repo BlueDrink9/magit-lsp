@@ -199,9 +199,62 @@ check. No declaration keeps the legacy unrestricted behavior.
 | `window/workDoneProgress/cancel` | client → server notification | `{token}`; cancels the matching active operation. |
 | `window/showMessage` | server → client notification | `{type,message}` standard LSP message. |
 
-The lifecycle also includes `view/pick` (server → client) and `view/pickRespond`
-(client → server) for the optional `pick` capability. Their payloads are not
-yet described in this guide.
+The lifecycle also includes `view/pick` (server → client notification) and
+`view/pickRespond` (client → server request) for the optional `pick`
+capability. A pick carries a `pickId` the answer refers back to, a `purpose`
+the client uses to choose a presentation rung, a prominent `prompt`, a `multi`
+flag, an `allowFreeText` flag, a `preselection` id list, the `items` (each with
+an `id` the server receives back, a displayed `label`, and optional
+`description`, `detail` and `group`), and an optional `fallbackView` URI of a
+server-rendered view offering the same choice. The answer carries `pickId`,
+`cancelled`, the `selected` id list and optional `freeText`. The `pick` block
+in the rich declaration opts into the shapes the client can present natively
+(`multi`, `freeText`, `description`, `detail`, `group`, `preselection`,
+`fallbackView`, and an optional `maxItems` limit). A missing declaration, or
+any requested shape the client did not opt into, means the client must use the
+document fallback instead of the native picker.
+
+### Rich declaration values
+
+The strict rich declaration carries `v` (only `1` is accepted) and an optional
+`minimumVersion` (a positive integer not above `v`; absent means `v`). The
+remaining fields and their accepted values are:
+
+- `keys`: `dynamic` (the server pushes complete `view/keymap` replacements the
+  client applies atomically) or `static` (the client ships static bindings and
+  no push is needed; static does not replace key capture).
+- `modifiers`: `full` or `basic`. Basic filtering keeps a chord only when every
+  step lacks an explicit `shift` or `meta`, except the portable lone
+  `shift+Tab` backtab, and drops an unsupported whole chord rather than the
+  command. It affects keymap delivery and captured keys only, never command
+  availability through menus or direct invocation.
+- `layout`: the logical placements the client supports. `main` is always
+  required; the other accepted names are `bottom`, `side` and `float`. An
+  undeclared placement falls back to `main` without changing the view
+  descriptor identity.
+- `effects`: the optional effects the client can handle. The accepted names are
+  `visitFile`, `clipboard` and `editDocument`; core effects need no
+  declaration. An undeclared optional effect becomes a readable warning-message
+  effect. A client that omits `editDocument` cannot receive commit drafts and
+  must not enable commit commands; one that omits `visitFile` must not route
+  visit actions.
+- `prompts`: the prompt kinds the client can show natively. The accepted names
+  are `confirm`, `text`, `choice`, `multiChoice` and `secret`. Secret input
+  needs both its kind (for example `text`) and `secret` declared; an
+  undeclared prompt becomes a warning effect, and secret input on a client that
+  cannot show it natively refuses the operation rather than rendering it as
+  document text. Answer an unsupported prompt that still arrives with
+  `cancelled:true`.
+- `pick`: the optional native picker shapes described under the methods table.
+  Any field left out means the client cannot present that shape natively.
+
+Unknown fields and unsupported values are rejected, as are duplicate entries.
+Which client type declares what follows the bundled clients: dynamic delivery
+fits terminals and buffers with buffer-local capture (Neovim), static fits
+contributed bindings with focus guards (VS Code). A reduced client can safely
+exclude unsupported workflows only by restricting all invocation paths to an
+explicit, documented allowlist of directly invoked supported commands, and by
+not forwarding unrestricted keys or menus.
 
 ### Version handshake
 
@@ -222,6 +275,9 @@ yet described in this guide.
   retry or downgrade.
 - Treat an initialize rejection as a hard failure; there is no fallback to
   Plain. The package-version warning is separate.
+- What bumps `protocolVersion`, and what compatibility promise the Apache-2.0
+  protocol grant makes beyond the license text, are open questions recorded in
+  [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
 
 ### Standard providers
 
@@ -243,7 +299,11 @@ yet described in this guide.
 - **Synchronization:** commit draft documents use full sync
   `{openClose:true, change:1}`. For the Plain presentation see
   [Level 0](client-implementation-levels.md#level-0--connection-initialization-and-document-synchronization).
-- **Semantic tokens:** the legend includes custom `tokenTypeGroups`.
+- **Semantic tokens:** the legend includes custom token types with a
+  `tokenTypeGroups` map suggesting a theme group per type, advertised in the
+  initialize result under `semanticTokensProvider.legend`. The role table is
+  authoritative in the implementation; only full-document requests are
+  supported.
 - Source: the server capability construction in `src/server.rs`.
 
 ## Descriptors, URIs and view lifetime
@@ -260,6 +320,29 @@ mode, scope and capture state (`src/view.rs`).
   workflow. A single-window client may replace the visible presentation, but it
   must retain prior view identities and restore or focus them on pop. Optional
   splits do not remove push, pop and focus lifetime bookkeeping.
+
+### Sessions and repositories
+
+The server keeps one session per repository root. It discovers candidate roots
+from the initialize `workspaceFolders` (falling back to `rootUri`) and from
+document ancestry; several candidates with no single answer produce a message
+and no render rather than a guess. A status view names its repository in
+`args.repo_path`, and every later view message is routed to its session through
+the view identity. How several simultaneous clients on one repository share or
+isolate sessions and locks is an open question recorded in
+[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
+
+### Connection failure
+
+On `shutdown`/`exit` pending drafts and processes are cancelled. When the
+client disconnects without a goodbye, every pending outbound wait fails with a
+disconnection error and the owning runs are released. A client that loses
+render state must ask for `view/resync`, replace local content with the
+returned full render, and acknowledge it; positional commands naming a version
+other than the current or last acknowledged tree are refused readably.
+Crash-restart durability (what survives a server crash, stale views after a
+restart, resync after reconnect, pending prompts) is an open question recorded
+in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
 
 ### Render and acknowledgement order
 
@@ -291,9 +374,16 @@ mode, scope and capture state (`src/view.rs`).
    render, then acknowledge. Never acknowledge before application.
 
 Selections use inclusive document line endpoints (`startLine` through
-`endLine`); line edits use exclusive ends. The cursor is zero-based. Pass
+`endLine`); line edits use exclusive ends. The cursor is zero-based with a
+`line` and a `column`. Pass
 structured cursor, selection and editor mode; never derive them by parsing
 display lines (`src/protocol.rs`, `src/tree.rs`, `src/session.rs`).
+
+`view/resize` carries `viewId`, `cols` and `rows` as whole numbers; the server
+default viewport is 80 by 24. A full render carries `text` as a list of lines,
+joined with newline separators. The exact display units of `cols` and columns
+in the presence of wide characters, and line-ending and trailing-newline
+handling, are open questions recorded in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
 
 ## Input, navigation and presentation
 
@@ -320,7 +410,11 @@ supported commands, and by not forwarding unrestricted keys or menus. Merely
 hiding buttons or menu entries is insufficient if other input can still invoke
 them. A client that forwards unrestricted input must implement the dependencies
 of every reachable operation, or state that this reduced mode is not safely
-supported. There is no automatic disabling.
+supported. There is no automatic disabling. A concrete minimal
+status-and-stage-only allowlist is an open question recorded in
+[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md): the mechanism (per-command required
+effects checked against the declaration) is implemented, but the exact command
+set is not fixed here.
 
 ### Menus
 
@@ -490,6 +584,17 @@ If an unsupported `editDocument` arrives, explicitly abort its owning run with
 semantic responses by their JSON-RPC request IDs. Errors must remain readable
 and must not resurrect terminal runs.
 
+### Conformance
+
+An external author checks a client by replaying the recorded exchanges: the
+example replay runs every maintained recording against the real binary, and the
+UI scenarios in `tests/ui/scenarios/` cover the rich lifecycle end to end. Run
+the replay and the scenario suite and keep both green; a divergent payload,
+reordered action array or changed frame fails the replay. Whether either suite
+can run against an external client (rather than the bundled clients and the
+real binary) is an open question recorded in
+[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
+
 ## Notes for implementers
 
 | Client | Behavior and limits |
@@ -510,6 +615,13 @@ implementation disagree, the Rust implementation is authoritative.
 
 Behaviors recorded per known client: [known client behaviors](known-client-behaviors.md).
 Unresolved design questions are in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
+
+Per-repo configuration is off by default and, when enabled, may only tune keys
+and display settings; a client must never accept broader behavior (commands,
+effects, prompts) from a repository. Secret prompts additionally require the
+client to mask the value and keep it out of history, logs and document
+fallbacks: on Plain they cancel readably, and on Rich they need the `secret`
+declaration alongside the kind.
 
 ## Glossary
 

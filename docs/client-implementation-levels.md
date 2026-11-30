@@ -105,7 +105,8 @@ initialize handshake and the first document edit.
 
 **The client sends:**
 - `textDocument/didOpen` for a presentation file (default name `.magit`,
-  configurable through `presentation_files`).
+  configurable through the `presentation_files` list, which defaults to just
+  `.magit`).
 - An echoing `textDocument/didChange` after applying each server edit.
 - The matching `workspace/applyEdit` response.
 
@@ -224,7 +225,9 @@ and credential-dependent work fails readably.
   path together with the Confirm and Abort actions. You can still open that file
   yourself, send `didOpen` and `didChange`, and invoke the offered Confirm and
   Abort code actions. The manual path sends neither `applyEdit` nor
-  `showDocument`.
+  `showDocument`. The instruction names the exact file URI and reads
+  "Open {uri} to edit {title}, then use the Confirm commit or Abort commit code
+  action".
 - Saved-file close confirms the disk bytes. Explicit Abort uses the run-aware
   command and restores the status document only after its exact acknowledgement;
   a failed Abort retains the editable draft.
@@ -244,7 +247,8 @@ and credential-dependent work fails readably.
 and checked by `tests/plain_support.rs::plain_support_registry_behavior`.
 Regenerate it with
 `UPDATE_PLAIN_SUPPORT=1 make test-rust FILTER="--test plain_support"`; the
-staleness test fails when the checked-in file drifts. Do not hand-edit it.
+staleness test fails when the checked-in file drifts. Do not hand-edit it. It
+is the per-command, per-level answer to "which commands work at which level".
 
 **Tests:**
 - `tests/plain_prompt.rs`:
@@ -271,7 +275,9 @@ real-file commit draft.
 rich declaration: `capabilities.experimental.magit` with `v: 1`, `keys`
 (`dynamic` or `static`), `modifiers` (`full` or `basic`), `layout`, `effects`,
 `prompts` and the optional `pick` block. Its presence selects rich instead of
-Plain. Unknown fields and unsupported values are rejected.
+Plain. Unknown fields and unsupported values are rejected. The accepted value
+sets and which client type declares what are listed under [rich declaration
+values](CLIENT_SPEC.md#rich-declaration-values).
 
 `modifiers: "basic"` filtering is implemented. It retains a chord only when
 every step lacks an explicit `shift` or `meta`, except the portable lone
