@@ -9,7 +9,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 ## Ad hoc
 
 - [x] **T123 — client-spec-integrate (S).** User-provided (2026-11-29).
-  - Done: 51fbb9a
+  - Done: 0c5b97f
   - **Depends on:** none. The redrafted `docs/CLIENT_SPEC.md` and `docs/client-implementation-levels.md` must be placed in the tree first.
   - **Target Files:** `docs/CLIENT_SPEC.md`, `docs/client-implementation-levels.md`, `docs/OPEN_QUESTIONS.md`, `Makefile` (`DOC_FILES`), and any doc that links to the changed anchors.
   - **Reference Files:** the previous versions of both files (git history); `docs/client-exchanges.md`; `docs/client-helix-reference.md`; `docs/CLIENT_INSTALL.md`; `tests/ui/plain_init.lua`; `docs/schema/capability-levels.md`; `docs/schema/capability-presets.md`.
