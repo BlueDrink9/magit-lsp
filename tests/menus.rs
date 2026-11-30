@@ -353,6 +353,15 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
             local_command: command.to_string(),
         });
     }
+    // `commit.absorb` is a project-local placeholder: Magit has no
+    // commit-menu absorb key (`magit-commit-absorb` is a separate transient
+    // requiring the `git-absorb` executable), so `magit-keys.txt` stays pristine.
+    reference.push(AuditAction {
+        menu: "commit".to_string(),
+        key: "b".to_string(),
+        magit_command: "magit-commit-absorb".to_string(),
+        local_command: "commit.absorb".to_string(),
+    });
     let expected = definition_actions();
     validate_audit(&expected, &reference).unwrap_or_else(|error| panic!("{error}"));
     let aliases = [
@@ -602,6 +611,44 @@ fn commit_fixup_action_is_implemented() {
         Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
             if command == "commit.fixup" && label == "Fixup"
     ));
+}
+
+#[test]
+fn commit_absorb_action_is_planned_and_changes_nothing() {
+    let menu = magit_lsp::menus::named("commit").expect("commit menu");
+    assert!(matches!(
+        menu.item("b"),
+        Some(Item::Action { command, label, status: MenuStatus::Planned { roadmap_id }, .. })
+            if command == "commit.absorb" && label == "Absorb" && roadmap_id == "R-4.1"
+    ));
+    let rendered = menu.render(Viewport {
+        cols: 120,
+        rows: 30,
+    });
+    assert!(
+        rendered
+            .lines
+            .iter()
+            .any(|line| line.contains("  b  Absorb")),
+        "commit menu renders `b Absorb`"
+    );
+
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+    let before = git_state(tmp.path());
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let (descriptor, _render) = test.open_via_command("open.commit");
+    test.ack_view(&descriptor.id);
+    let outcome = test.press("b");
+    assert_eq!(
+        message_texts(&outcome.effects),
+        vec!["Not implemented yet: Absorb (roadmap R-4.1)"]
+    );
+    assert!(outcome.render.is_none(), "planned absorb re-rendered");
+    assert_eq!(git_state(tmp.path()), before, "absorb touched git");
 }
 
 #[test]
