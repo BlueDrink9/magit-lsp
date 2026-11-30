@@ -808,8 +808,8 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
         capabilities["general"]["positionEncodings"] = json!([encoding]);
         let initialized = server.initialize(capabilities);
         assert_eq!(
-            initialized["result"]["capabilities"]["positionEncoding"],
-            encoding
+            initialized["result"]["capabilities"]["positionEncoding"], encoding,
+            "{encoding}"
         );
         let status = open_status(&mut server, 2, &json!(tmp.path().to_string_lossy()));
         let other_status = open_status(&mut server, 3, &json!(other_tmp.path().to_string_lossy()));
@@ -844,17 +844,23 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 break effect;
             }
         };
-        assert_eq!(recovery["runId"], edit["runId"]);
-        assert_eq!(recovery["version"], 5);
-        assert_eq!(recovery["text"], "aλ!?\r\nz😀!\n");
+        assert_eq!(recovery["runId"], edit["runId"], "{encoding}");
+        assert_eq!(recovery["version"], 5, "{encoding}");
+        assert_eq!(recovery["text"], "aλ!?\r\nz😀!\n", "{encoding}");
         std::fs::rename(&held, &target).unwrap();
         // A rejected reopen must not install a different store snapshot or
         // prevent the same pending run from accepting its trustworthy reopen.
         server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
             "textDocument":{"uri":edit["uri"],"languageId":"text","version":99,"text":"wrong reopen"}
         }}));
-        assert!(command_confirm(&mut server, 20, &edit, 99, "synchronized")["error"].is_object());
-        assert!(command_confirm(&mut server, 21, &edit, 5, "synchronized")["error"].is_object());
+        assert!(
+            command_confirm(&mut server, 20, &edit, 99, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
+        assert!(
+            command_confirm(&mut server, 21, &edit, 5, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
         server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
             "textDocument":{"uri":edit["uri"],"languageId":"text","version":5,"text":recovery["text"]}
         }}));
@@ -881,8 +887,14 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 {"range":{"start":{"line":99,"character":0},"end":{"line":99,"character":0}},"text":"invalid"}
             ]
         }}));
-        assert!(command_confirm(&mut server, 10, &edit, 7, "synchronized")["error"].is_object());
-        assert!(command_confirm(&mut server, 11, &edit, 5, "synchronized")["error"].is_object());
+        assert!(
+            command_confirm(&mut server, 10, &edit, 7, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
+        assert!(
+            command_confirm(&mut server, 11, &edit, 5, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
         // didSave text is not a second unversioned synchronization channel.
         server.send(
             json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{
@@ -894,7 +906,10 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 {"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"text":"unknown"}
             ]
         }}));
-        assert!(command_confirm(&mut server, 12, &edit, 8, "synchronized")["error"].is_object());
+        assert!(
+            command_confirm(&mut server, 12, &edit, 8, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
         // The registry's byte limit rejects an otherwise valid store update.
         // Neither that rejection nor malformed range JSON may advance its base.
         change_draft(
@@ -913,7 +928,10 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 {"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"text":"rejected\n"}
             ]
         }}));
-        assert!(command_confirm(&mut server, 14, &edit, 9, "synchronized")["error"].is_object());
+        assert!(
+            command_confirm(&mut server, 14, &edit, 9, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
         let other_held = other_tmp.path().join(".git/held-sync-message");
         std::fs::rename(&other_target, &other_held).unwrap();
         server.send(
@@ -928,8 +946,11 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 }
             }
         };
-        assert_eq!(other_recovery["version"], 5);
-        assert_eq!(other_recovery["text"], "other\nsuccess\nstale\nrejected\n");
+        assert_eq!(other_recovery["version"], 5, "{encoding}");
+        assert_eq!(
+            other_recovery["text"], "other\nsuccess\nstale\nrejected\n",
+            "{encoding}"
+        );
         std::fs::rename(&other_held, &other_target).unwrap();
         server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
             "textDocument":{"uri":other_edit["uri"],"languageId":"text","version":5,"text":other_recovery["text"]}
@@ -945,18 +966,18 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
                 break effect;
             }
         };
-        assert_eq!(retained["runId"], edit["runId"]);
+        assert_eq!(retained["runId"], edit["runId"], "{encoding}");
         assert_eq!(
             retained["version"], 5,
-            "rejected changes never advance registry/store snapshots"
+            "rejected changes never advance registry/store snapshots ({encoding})"
         );
-        assert_eq!(retained["text"], recovery["text"]);
+        assert_eq!(retained["text"], recovery["text"], "{encoding}");
         std::fs::rename(&held, &target).unwrap();
         server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
             "textDocument":{"uri":edit["uri"],"languageId":"text","version":5,"text":retained["text"]}
         }}));
-        assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head);
-        assert_eq!(read(&target), edit["text"].as_str().unwrap());
+        assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head, "{encoding}");
+        assert_eq!(read(&target), edit["text"].as_str().unwrap(), "{encoding}");
         // Full replacement reestablishes a trustworthy base for relative edits.
         change_draft(&mut server, &edit, 12, "aλ!?\r\nz😀!\n");
         server.send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
@@ -970,19 +991,28 @@ fn incremental_commit_sync_negotiates_encodings_and_repairs_unknown_client_state
             }}),
         );
         // The rejected save did not corrupt the live snapshot or its version.
-        assert!(command_confirm(&mut server, 15, &edit, 12, "synchronized")["error"].is_object());
+        assert!(
+            command_confirm(&mut server, 15, &edit, 12, "synchronized")["error"].is_object(),
+            "{encoding}"
+        );
         let confirmed = command_confirm(&mut server, 13, &edit, 15, "synchronized");
-        assert_eq!(confirmed["result"]["type"], "confirmed", "{confirmed}");
+        assert_eq!(
+            confirmed["result"]["type"], "confirmed",
+            "{confirmed} ({encoding})"
+        );
         wait_for_commit(&tmp, "aλ!?\nz😀!?");
-        assert_eq!(read(&target), "aλ!?\r\nz😀!?\n");
+        assert_eq!(read(&target), "aλ!?\r\nz😀!?\n", "{encoding}");
         let other_confirmed = command_confirm(&mut server, 30, &other_edit, 5, "synchronized");
         assert_eq!(
             other_confirmed["result"]["type"], "confirmed",
-            "{other_confirmed}"
+            "{other_confirmed} ({encoding})"
         );
         wait_for_commit(&other_tmp, "other\nsuccess\nstale\nrejected");
         server.shutdown_and_exit();
-        assert!(server.finish(Duration::from_secs(10)).success());
+        assert!(
+            server.finish(Duration::from_secs(10)).success(),
+            "{encoding}"
+        );
     }
 }
 
