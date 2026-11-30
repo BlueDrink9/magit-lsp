@@ -53,7 +53,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
     11. Secret prompts and repo-config trust: what a client must do.
   - **Verify:** `make docs-check`. Each added statement carries its evidence in the commit message.
 
-- [ ] **T125 — VS Code: move switch arguments into a second menu.** User-directed (2026-11-29), not planned yet. With switch lists now present, the scroll menu is too long. Hide switch arguments behind a second menu opened by the preceding key (for example `-` or `=`), keeping the main menu shorter.
+- [x] **T125 — VS Code: move switch arguments into a second menu.** User-directed (2026-11-29), not planned yet. With switch lists now present, the scroll menu is too long. Hide switch arguments behind a second menu opened by the preceding key (for example `-` or `=`), keeping the main menu shorter.
+  - Done: 9c26c8a
+  - Verified: `make vscode-test` @ `9c26c8a` → exit 0 (unit 78 tests ok incl. partition/submenu rows; integration switch entry, typed-prefix open with no server send, full `-a` steps, submenu dismiss without pop). `menuInDocument=true` path untouched (existing open.test.js document-mode suite green). Diff touches only clients/vscode.
 - [x] **T126 — VS Code: experiment with menus rendered in the document.** User-directed (2026-11-29), not planned yet. Add a user setting to choose document-text rendering of keys and menus instead of the native VS Code picker. In this mode the VS Code client passes keys through to the server rather than handling them itself.
   - Done: f9469e7
   - Verified: `make vscode-test` @ `f9469e7` → exit 0; default QuickPick behavior, document-rendered server text/key forwarding, and the default-false boolean setting are covered.
