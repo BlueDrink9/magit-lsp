@@ -1690,7 +1690,7 @@ T["navigation jumps use server-owned structured headers"] = function()
   -- and hunk header rows are present to scan.
   open_section("Unstaged changes (1)")
 
-  local staged_line, unstaged_section_line, unstaged_line, hunk_line
+  local staged_line, unstaged_section_line, unstaged_line, hunk_line, untracked_section_line
   for i, line in ipairs(child.lua_get("STATUS.lines")) do
     if line == "Staged changes (0)" then
       staged_line = i
@@ -1700,6 +1700,8 @@ T["navigation jumps use server-owned structured headers"] = function()
       unstaged_line = i
     elseif line == "    @@ -1,10 +1,10 @@" then
       hunk_line = i
+    elseif line == "Untracked files (0)" then
+      untracked_section_line = i
     end
   end
 
@@ -1721,7 +1723,8 @@ T["navigation jumps use server-owned structured headers"] = function()
   jump_at("section", 1, "1, 0", staged_line)
   jump_at("file", 1, "1, 0", unstaged_line)
   jump_at("hunk", 1, "1, 0", hunk_line)
-  jump_at("section", -1, 'vim.fn.line("$"), 0', unstaged_section_line)
+  jump_at("section", -1, 'vim.fn.line("$"), 0', untracked_section_line)
+  jump_at("section", -1, hunk_line .. ", 0", unstaged_section_line)
 end
 
 T["gO outline lists document symbols"] = function()
