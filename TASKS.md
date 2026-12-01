@@ -1552,9 +1552,10 @@ Scope/evidence (2026-11-24): review of the ad hoc batch `3bb25aa..b0aa6ef` (offe
   - **Constraints:** Must not regress the existing `#[path]`-child gate propagation.
   - Done: 33a1094
 
-- [ ] **[P3] RV-13 — Complete the deferred review remainder** (recorded, not blocking)
+- [x] **[P3] RV-13 — Complete the deferred review remainder** (recorded, not blocking)
   - Two review areas were not completed before the step cap: the final spot-check of remaining unpinned spawn sites (plain_harness spawns at 276/454/1442/1477/1512/1855/2232; plain_actions.rs 697-1095/1415-1478; plain_select.rs, plain_vis.rs:55, text_mode.rs, semantic_tokens.rs, wirelog.rs, navigation.rs:581, examples.rs non-pinned replays, server_async.rs:1267, repository.rs 1601/1698 — most looked unlikely: writes there drive staleness refusals or explicit refreshes), and the cd1ae66 review (src/status_view.rs root identity must not change POSIX display behavior; tests/plain_repo.rs same-behavior check). b13c532's `#[cfg(unix)]` placement is already confirmed Linux-runnable (4 tests pass, build/test-logs/rust.zebh5n).
   - Done when: **check:** the sweep is completed and any finding is queued; a one-line disposition recorded here.
+  - Disposition: sweep complete, no new findings to queue — all named spawn sites launch through the shared `server_binary()` selector (`crates/test-support/src/stdio.rs:59-82`; e.g. every `plain_harness`/`plain_actions`/select/vis/text-mode/semantic/wirelog/navigation spawn is `TestServer::spawn`, and `examples` `CARGO_BIN_EXE` uses are text-normalization only), and `cd1ae66` touches only test-side path comparisons (`src/status_view.rs` reuse-tests, `src/server.rs` commit-tests, `tests/plain_repo.rs` via `git_compatible_absolute`) with no POSIX display change; same-behavior check preserved.
 
 - P3 notes (recorded, not queued): `windows-ok:` suppresses up to 6 following lines (scripts/check_test_premises.py:318) — acceptable breadth for now; `use`-imports of `canonicalize` would be falsely flagged by the regex at :427 (no current occurrence); the self-test (:536-567) proves both rules and all three suppressions but not gate propagation or trailing dot/space (RV-09/10/11 add the gaps); the gate's version rebind binds `MenuOrigin.version` to a version a plain client never saw — traced benign (src/session/commands.rs:183-189).
 
