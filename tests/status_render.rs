@@ -1176,6 +1176,20 @@ fn unpushed_section_lists_commits_the_upstream_lacks() {
     let heading = line_of(&tree, "Unpushed to other (2)");
     assert_eq!(tree.line_nodes[heading].kind, NodeKind::Section);
     assert_eq!(tree.line_nodes[heading].node, "section:unpushed");
+    assert!(
+        has_token(&tree, heading, 0, "Unpushed to other".len(), "heading"),
+        "the section title takes the heading token"
+    );
+    assert!(
+        has_token(
+            &tree,
+            heading,
+            "Unpushed to other".len() + 1,
+            "(2)".len(),
+            "muted"
+        ),
+        "the count suffix is muted"
+    );
 
     let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
     assert_eq!(
@@ -1227,12 +1241,20 @@ fn commit_sections_label_repositories_without_a_comparison() {
         .commit("init", [("f.txt", TEN_LINES)])
         .build();
     let tree = no_upstream(&repo);
+    let fallback = line_of(&tree, "Unpushed (no upstream)");
     assert!(
-        tree.lines
-            .iter()
-            .any(|line| line == "Unpushed (no upstream)"),
-        "no-upstream fallback: {:?}",
-        tree.lines
+        has_token(&tree, fallback, 0, "Unpushed".len(), "heading"),
+        "the fallback title takes the heading token"
+    );
+    assert!(
+        has_token(
+            &tree,
+            fallback,
+            "Unpushed".len() + 1,
+            "(no upstream)".len(),
+            "muted"
+        ),
+        "the fallback label is muted"
     );
     assert!(tree
         .lines

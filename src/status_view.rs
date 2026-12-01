@@ -1434,35 +1434,46 @@ where
             self.message();
         }
         self.stash_section(&status.stashes);
+        let (unpushed_title, unpushed_suffix) = Self::unpushed_heading(status);
         self.commit_section(
             "unpushed",
-            &Self::unpushed_heading(status),
+            &unpushed_title,
+            &unpushed_suffix,
             &status.unpushed,
         );
-        self.commit_section("recent", &Self::recent_heading(status), &status.recent);
+        let (recent_title, recent_suffix) = Self::recent_heading(status);
+        self.commit_section("recent", &recent_title, &recent_suffix, &status.recent);
     }
 
-    /// Heading for the unpushed section: the upstream it compares against, or a
-    /// labeled fallback naming why no comparison exists. It never invents a
-    /// ref for a repository with no upstream, a detached HEAD or no commits.
-    fn unpushed_heading(status: &Status) -> String {
+    /// Heading title and suffix for the unpushed section: the upstream it
+    /// compares against, or a labeled fallback naming why no comparison exists.
+    /// It never invents a ref for a repository with no upstream, a detached HEAD
+    /// or no commits.
+    fn unpushed_heading(status: &Status) -> (String, String) {
         if status.head.is_none() {
-            "Unpushed (unborn branch)".to_string()
+            ("Unpushed".to_string(), "(unborn branch)".to_string())
         } else if status.branch == "HEAD" {
-            "Unpushed (detached HEAD)".to_string()
+            ("Unpushed".to_string(), "(detached HEAD)".to_string())
         } else if let Some(upstream) = &status.upstream {
-            format!("Unpushed to {upstream} ({})", status.unpushed.len())
+            (
+                format!("Unpushed to {upstream}"),
+                format!("({})", status.unpushed.len()),
+            )
         } else {
-            "Unpushed (no upstream)".to_string()
+            ("Unpushed".to_string(), "(no upstream)".to_string())
         }
     }
 
-    /// Heading for the recent-commits section, labeled when HEAD has no commits.
-    fn recent_heading(status: &Status) -> String {
+    /// Heading title and suffix for the recent-commits section, labeled when
+    /// HEAD has no commits.
+    fn recent_heading(status: &Status) -> (String, String) {
         if status.head.is_none() {
-            "Recent commits (no commits)".to_string()
+            ("Recent commits".to_string(), "(no commits)".to_string())
         } else {
-            format!("Recent commits ({})", status.recent.len())
+            (
+                "Recent commits".to_string(),
+                format!("({})", status.recent.len()),
+            )
         }
     }
 
@@ -1599,7 +1610,7 @@ where
         entry_id
     }
 
-    fn commit_section(&mut self, key: &str, heading: &str, commits: &[StatusCommit]) {
+    fn commit_section(&mut self, key: &str, title: &str, suffix: &str, commits: &[StatusCommit]) {
         let section_id = format!("section:{key}");
 
         self.tree.lines.push(String::new());
@@ -1608,22 +1619,30 @@ where
             .push(LineNode::new(&section_id, NodeKind::Blank));
 
         let line = self.tree.lines.len();
-        self.tree.lines.push(heading.to_string());
+        let text = format!("{title} {suffix}");
+        self.tree.lines.push(text.clone());
 
         let mut entry = LineNode::new(&section_id, NodeKind::Section);
         entry.section = Some(key.to_string());
         self.tree.line_nodes.push(entry);
 
         let index = self.tree.nodes.len();
-        let mut section = Node::new(&section_id, NodeKind::Section, heading, line);
+        let mut section = Node::new(&section_id, NodeKind::Section, &text, line);
         section.section = Some(key.to_string());
         self.tree.nodes.push(section);
 
         self.tree.tokens.push(Token {
             line,
             start: 0,
-            length: heading.len(),
+            length: title.len(),
             token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: title.len() + 1,
+            length: text.len() - title.len() - 1,
+            token_type: "muted".to_string(),
             modifiers: Vec::new(),
         });
 
