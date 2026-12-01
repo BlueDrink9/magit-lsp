@@ -1,0 +1,34 @@
+# Replacing a visual-line selection with the stage key stages exactly that row.
+fixture: two-hunk-siblings
+client: plain
+size: 80x24
+size-only: true
+profile: standard
+profile-only: true
+---
+expect project_modules == 0
+expect rich_notifications == 0
+goto "Keys: off (built-in)"
+keys: ":lua PlainUI.action('plain.keys.toggle')" Enter
+wait screen contains "Keys: on (document)"
+wait
+sh: git rev-parse HEAD > .git/before-head && git write-tree > .git/before-index && test -z "$(git diff --cached --name-only)" && cp f.txt .git/worktree-f && cp g.txt .git/worktree-g
+goto "f.txt"
+document: authoritative-status
+keys: 0
+keys: V
+keys: s
+wait
+keys: s
+keys: Escape
+wait
+wait state authoritative_match == true
+wait state staged_names == "f.txt"
+goto "Staged changes (1)"
+expect screen contains "Staged changes (1)"
+goto "Unstaged changes"
+expect screen not-contains "s  M f.txt"
+sh: git diff --cached --name-only > .git/staged-names && test "$(cat .git/staged-names)" = f.txt && git show :f.txt > .git/staged-f && cmp .git/staged-f f.txt && test -z "$(git diff --cached --name-only -- g.txt)" && cmp .git/worktree-f f.txt && cmp .git/worktree-g g.txt && test "$(git rev-parse HEAD)" = "$(cat .git/before-head)"
+expect project_modules == 0
+expect rich_notifications == 0
+snapshot: staged-visual-replace

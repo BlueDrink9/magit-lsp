@@ -1,0 +1,31 @@
+# A destructive key is refused with one readable line and mutates nothing.
+fixture: two-hunk-siblings
+client: plain
+size: 80x24
+size-only: true
+profile: standard
+profile-only: true
+---
+expect project_modules == 0
+expect rich_notifications == 0
+goto "Keys: off (built-in)"
+keys: ":lua PlainUI.action('plain.keys.toggle')" Enter
+wait screen contains "Keys: on (document)"
+wait
+sh: git rev-parse HEAD > .git/before-head && git write-tree > .git/before-index && test -z "$(git diff --cached --name-only)" && cp f.txt .git/worktree-f && cp g.txt .git/worktree-g
+goto "f.txt"
+document: authoritative-status
+keys: 0
+keys: i
+keys: x
+keys: Escape
+wait
+wait state authoritative_match == true
+expect screen contains "destructive command; use the code action"
+expect document "authoritative-status" unchanged
+expect screen not-contains "s  M f.txt"
+expect no_message /Cannot execute Plain key/
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/before-head)" && git write-tree > .git/after-index && cmp .git/before-index .git/after-index && test -z "$(git diff --cached --name-only)" && cmp .git/worktree-f f.txt && cmp .git/worktree-g g.txt
+expect project_modules == 0
+expect rich_notifications == 0
+snapshot: destructive-refused

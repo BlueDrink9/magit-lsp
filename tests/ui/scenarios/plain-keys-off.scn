@@ -1,0 +1,28 @@
+# Keys off: typing is repaired and never touches HEAD, index or the worktree.
+fixture: two-hunk-siblings
+client: plain
+size: 80x24
+size-only: true
+profile: standard
+profile-only: true
+---
+expect project_modules == 0
+expect rich_notifications == 0
+goto "Keys: off (built-in)"
+expect screen contains "Keys: off (built-in)"
+wait
+sh: git rev-parse HEAD > .git/before-head && git write-tree > .git/before-index && test -z "$(git diff --cached --name-only)" && cp f.txt .git/worktree-f && cp g.txt .git/worktree-g
+goto "g.txt"
+document: authoritative-status
+keys: 0
+keys: i
+keys: s
+keys: Escape
+wait
+wait state authoritative_match == true
+expect document "authoritative-status" unchanged
+expect screen not-contains "s  M g.txt"
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/before-head)" && git write-tree > .git/after-index && cmp .git/before-index .git/after-index && test -z "$(git diff --cached --name-only)" && cmp .git/worktree-f f.txt && cmp .git/worktree-g g.txt
+expect project_modules == 0
+expect rich_notifications == 0
+snapshot: keys-off-repaired
