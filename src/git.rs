@@ -774,6 +774,37 @@ impl Drop for RebaseTodoLock {
     }
 }
 
+/// The external executable backing `git absorb`, resolved via `PATH`.
+const GIT_ABSORB_EXECUTABLE: &str = "git-absorb";
+
+/// Where to install the optional `git-absorb` dependency from.
+pub const GIT_ABSORB_REPOSITORY: &str = "https://github.com/tummychow/git-absorb";
+
+/// The user-facing message when `git-absorb` is not on `PATH`.
+pub fn missing_git_absorb_message() -> String {
+    format!(
+        "This command requires git-absorb, which is not installed or available on PATH. \
+         Install it from {GIT_ABSORB_REPOSITORY} and try again."
+    )
+}
+
+/// Whether `candidate` is an executable regular file (PATH probe only).
+fn is_executable(candidate: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        candidate
+            .metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = candidate;
+        true
+    }
+}
+
 impl GitRepo {
     /// Read the note attached to an explicit commit, or `None` when it has no note.
     pub fn note(&self, commit: &str) -> Result<Option<String>> {
@@ -881,6 +912,37 @@ impl GitRepo {
     /// Abort an active rebase.
     pub fn rebase_abort(&self) -> Result<()> {
         self.rebase_operation("--abort", false)
+    }
+
+    /// Run `git absorb` against this repository using the optional external
+    /// `git-absorb` executable; `and_rebase` adds `--and-rebase`.
+    ///
+    /// The `git-absorb` dependency is probed on `PATH` at invoke time only, so
+    /// a missing executable never affects startup or unrelated operations.
+    pub fn absorb(&self, and_rebase: bool) -> Result<()> {
+        if !Self::git_absorb_available() {
+            return Err(Error::new(missing_git_absorb_message()));
+        }
+        if and_rebase {
+            self.run(&["absorb", "--and-rebase"])?;
+        } else {
+            self.run(&["absorb"])?;
+        }
+        Ok(())
+    }
+
+    /// Whether a `git-absorb` executable resolves on `PATH` right now.
+    ///
+    /// This only probes executability; it never installs, downloads or runs
+    /// anything.
+    pub fn git_absorb_available() -> bool {
+        let Some(path) = std::env::var_os("PATH") else {
+            return false;
+        };
+        std::env::split_paths(&path).any(|dir| {
+            let candidate = dir.join(GIT_ABSORB_EXECUTABLE);
+            candidate.is_file() && is_executable(&candidate)
+        })
     }
 
     fn rebase_operation(&self, operation: &str, noninteractive: bool) -> Result<()> {

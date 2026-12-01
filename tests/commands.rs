@@ -572,6 +572,7 @@ fn the_registry_lists_every_named_command_once() {
                         | "ignore.gitdir"
                         | "ignore.system"
                         | "commit.fixup"
+                        | "commit.absorb"
                         | "commit.instant-fixup"
                         | "commit.instant-squash"
                         | "rebase.continue"
@@ -1454,6 +1455,8 @@ fn offered_request(
     }
 }
 
+#[path = "commands/absorb.rs"]
+mod absorb;
 #[path = "commands/additional.rs"]
 mod additional;
 #[path = "commands/cases.rs"]

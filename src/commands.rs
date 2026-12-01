@@ -2108,6 +2108,22 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "commit.absorb",
+            scope: Scope::MenuAction,
+            doc: "Absorb staged changes with git-absorb",
+            status: CommandStatus::Implemented,
+            run: commit_absorb,
+            effects: &[],
+        },
+        command! {
+            id: "commit.absorb-and-rebase",
+            scope: Scope::MenuAction,
+            doc: "Absorb staged changes with git-absorb and rebase",
+            status: CommandStatus::Implemented,
+            run: commit_absorb_and_rebase,
+            effects: &[],
+        },
+        command! {
             id: "commit.instant-fixup",
             scope: Scope::MenuAction,
             doc: "Instantly fix up a selected commit",
@@ -3649,6 +3665,38 @@ fn commit_fixup(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 
 fn commit_instant_fixup(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Fixup)
+}
+
+/// Absorb staged changes into their commits with the external git-absorb.
+fn commit_absorb(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    absorb_action(ctx, false)
+}
+
+/// Absorb staged changes and autosquash them via the external git-absorb.
+fn commit_absorb_and_rebase(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    absorb_action(ctx, true)
+}
+
+/// Run one git-absorb absorption, reporting failures as a readable message.
+fn absorb_action(ctx: &mut CommandCtx<'_>, and_rebase: bool) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    match repo.absorb(and_rebase) {
+        Ok(()) => ctx.info(if and_rebase {
+            "Absorbed staged changes and rebased"
+        } else {
+            "Absorbed staged changes"
+        }),
+        // Git failures keep their stderr through the shared error effect; the
+        // missing-dependency error is a plain message, never a spawn error.
+        Err(err) => ctx.effects.push(
+            Effect::from_error(&err)
+                .unwrap_or_else(|| Effect::message(MessageLevel::Warn, err.to_string())),
+        ),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
 }
 
 fn commit_instant_squash(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
