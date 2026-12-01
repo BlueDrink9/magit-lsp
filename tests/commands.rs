@@ -74,6 +74,7 @@ const EXPECTED: &[&str] = &[
     // §5.3 select mode
     "select.toggle-mark",
     "select.enter-rev",
+    "select.inspect",
     // §5.4 menu scopes
     "menu.save-args",
     "menu.reset-args",

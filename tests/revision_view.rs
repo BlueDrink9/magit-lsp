@@ -8,6 +8,7 @@ use magit_lsp::git::GitRepo;
 use magit_lsp::protocol::{Cursor, Effect};
 use magit_lsp::revision_view::RevisionView;
 use magit_lsp::view::{View, ViewKind};
+use serde_json::json;
 
 fn ctx() -> magit_lsp::view::Ctx<'static> {
     magit_lsp::view::Ctx {
@@ -242,4 +243,157 @@ fn quitting_the_revision_view_returns_focus_to_the_log() {
     assert_eq!(test.view_id(), log_id);
     assert!(test.session().views().get(&revision_id).is_none());
     assert!(test.session().views().get(&log_id).is_some());
+}
+
+/// Open the status log picker and return `(picker id, old commit line, new commit line)`.
+fn open_picker_on_two_commits(
+    test: &mut TestSession,
+    old: &str,
+    head: &str,
+) -> (String, usize, usize) {
+    test.invoke_args("log.select-and-copy", json!({ "multi": true }));
+    let picker = test.view_id().to_string();
+    test.ack();
+    let tree = test.tree_of(&picker);
+    let line_of = |oid: &str| {
+        tree.nodes
+            .iter()
+            .find(|node| node.commit.as_deref() == Some(oid))
+            .unwrap_or_else(|| panic!("the picker renders commit {oid}"))
+            .start_line as usize
+    };
+    (picker, line_of(old), line_of(head))
+}
+
+#[test]
+fn picker_inspect_opens_the_revision_above_the_picker_and_keeps_the_selection() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("old commit\n\nold body line", [("f.txt", "old\n")])
+        .commit("new commit\n\nnew body line", [("g.txt", "new\n")])
+        .build();
+    let old = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    let (picker, old_line, head_line) = open_picker_on_two_commits(&mut test, &old, &head);
+    let version = test.acked_version().expect("acknowledged picker");
+    test.invoke_at_version(
+        "select.toggle-mark",
+        version,
+        Some(Cursor {
+            line: old_line,
+            column: 0,
+        }),
+        None,
+        None,
+    );
+    test.set_cursor(Cursor {
+        line: head_line,
+        column: 0,
+    });
+    let result = test.invoke_here("select.inspect");
+
+    let revision_id = test.view_id().to_string();
+    assert_ne!(
+        revision_id, picker,
+        "inspect opens the revision above the picker"
+    );
+    let view = test.session().views().get(&revision_id).unwrap();
+    assert_eq!(view.kind(), &ViewKind::Other("revision".into()));
+    assert_eq!(view.descriptor().scope.as_str(), "revision");
+    let text = test.text_of(&revision_id).join("\n");
+    assert!(
+        text.contains("new body line"),
+        "the cursor commit's message body: {text}"
+    );
+    assert!(
+        text.contains("g.txt"),
+        "the cursor commit's file list: {text}"
+    );
+    assert!(
+        !text.contains("old body line"),
+        "the inspected commit is the cursor commit, not the mark: {text}"
+    );
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PushView { descriptor } if descriptor.kind == ViewKind::Other("revision".into()))),
+        "inspect pushes a revision view: {:?}",
+        result.effects
+    );
+    let picker_view = test
+        .session()
+        .views()
+        .get(&picker)
+        .expect("the picker stays open below the revision");
+    assert_eq!(
+        picker_view.selected_commits(None),
+        vec![old.clone()],
+        "inspect leaves the picker's marks untouched"
+    );
+}
+
+#[test]
+fn quitting_an_inspected_revision_returns_to_the_picker_and_still_selects() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("old commit", [("f.txt", "old\n")])
+        .commit("new commit", [("g.txt", "new\n")])
+        .build();
+    let old = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    let (picker, old_line, head_line) = open_picker_on_two_commits(&mut test, &old, &head);
+    let version = test.acked_version().expect("acknowledged picker");
+    test.invoke_at_version(
+        "select.toggle-mark",
+        version,
+        Some(Cursor {
+            line: old_line,
+            column: 0,
+        }),
+        None,
+        None,
+    );
+    test.set_cursor(Cursor {
+        line: head_line,
+        column: 0,
+    });
+    test.invoke_here("select.inspect");
+    let revision_id = test.view_id().to_string();
+    assert_ne!(revision_id, picker);
+
+    let result = test.press("q");
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &revision_id)),
+        "q pops the inspected revision: {:?}",
+        result.effects
+    );
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::FocusView { view_id } if view_id == &picker)),
+        "focus returns to the picker: {:?}",
+        result.effects
+    );
+    assert_eq!(test.view_id(), picker);
+    assert!(test.session().views().get(&revision_id).is_none());
+    test.ack();
+
+    let confirmed = test.press("Enter");
+    assert!(
+        confirmed
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Clipboard { text } if text == &old)),
+        "confirming after the round trip still returns the marked commit: {:?}",
+        confirmed.effects
+    );
 }

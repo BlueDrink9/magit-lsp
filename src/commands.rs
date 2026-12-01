@@ -289,7 +289,10 @@ impl Command {
         !matches!(self.scope, Scope::MenuAction)
             && !matches!(
                 self.id,
-                "rebase.todo-set-action" | "rebase.todo-move-before" | "commit.absorb-and-rebase"
+                "rebase.todo-set-action"
+                    | "rebase.todo-move-before"
+                    | "commit.absorb-and-rebase"
+                    | "select.inspect"
             )
     }
 
@@ -2252,6 +2255,14 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "select.inspect",
+            scope: Scope::Select,
+            doc: "Open the commit at point in a revision view, keeping the selection",
+            status: CommandStatus::Implemented,
+            run: inspect_commit,
+            effects: &[],
+        },
+        command! {
             id: "menu.save-args",
             scope: Scope::Menu,
             doc: "Save the menu arguments",
@@ -4065,6 +4076,35 @@ fn toggle_commit_mark(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     }
     ctx.info("Place the cursor on a selectable commit to mark it");
     Ok(CommandOutcome::default())
+}
+
+/// Open the commit at point in a revision view, leaving the selection alone.
+///
+/// A picker keeps its marks and cursor: inspecting pushes a revision view above
+/// it and the existing quit path returns to it unchanged.
+fn inspect_commit(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let cursor_commit = ctx.cursor.and_then(|cursor| {
+        let source = ctx
+            .view
+            .command_source_tree()
+            .cloned()
+            .unwrap_or_else(|| ctx.view.tree().clone());
+        source
+            .line_nodes
+            .get(cursor.line)
+            .and_then(|line| source.node(&line.node))
+            .filter(|node| node.kind == NodeKind::Commit)
+            .and_then(|node| node.commit.clone())
+    });
+    let Some(oid) = cursor_commit else {
+        ctx.info("Place the cursor on a commit to inspect it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+        open_args: Some(serde_json::json!({ "oid": oid })),
+        ..Default::default()
+    })
 }
 
 /// Prompt for a revision and return its validated full commit object ID.
