@@ -165,7 +165,9 @@ initialize handshake and the first document edit.
 - An array of standard `CodeAction`s. Implemented actions carry a `command`
   whose arguments are opaque. `target` is a tagged union with camelCase `kind`
   (`content`, `view`, `node`, `menuItem`).
-- A stale `viewGeneration` is refused without mutation after a refresh.
+- An offered target is re-validated against the current render: a still-current
+  content offer executes, and an outdated one is refused without mutation with
+  a readable stale-offer message after a refresh.
 - Unavailable actions carry a disabled reason only when
   `textDocument.codeAction.disabledSupport` is declared; otherwise they are
   omitted. Planned commands stay disabled or omitted with their roadmap reason.
