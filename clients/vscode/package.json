@@ -31,7 +31,8 @@
     "onCommand:magit.invoke",
     "onCommand:magit.mirrorFoldShortcuts",
     "onCommand:magit.installServer",
-    "onCommand:magit.serverInfo"
+    "onCommand:magit.serverInfo",
+    "onCommand:magit.openConfig"
   ],
   "main": "./extension.js",
   "scripts": {
@@ -206,6 +207,11 @@
       {
         "command": "magit.serverInfo",
         "title": "Show Server Information",
+        "category": "Magit LSP"
+      },
+      {
+        "command": "magit.openConfig",
+        "title": "Open Configuration File",
         "category": "Magit LSP"
       }
     ],

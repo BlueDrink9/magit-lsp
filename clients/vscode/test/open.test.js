@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 
 /**
@@ -501,7 +503,7 @@ function settle() {
  * Build one admission harness: a minimal editor fake, a client fake and the
  * scripted initialize result or start rejection.
  *
- * @param {{startError?: string, stopError?: string, protocolVersion?: unknown, includeProtocol?: boolean, settings?: object, globalStorage?: string, events?: string[], serverVersion?: string}} options
+ * @param {{startError?: string, stopError?: string, protocolVersion?: unknown, includeProtocol?: boolean, settings?: object, globalStorage?: string, events?: string[], serverVersion?: string, configPath?: string}} options
  */
 function admissionHarness(options) {
   const commands = new Map();
@@ -526,6 +528,15 @@ function admissionHarness(options) {
         ...parts,
         toString() {
           return `${this.scheme}://${this.authority}${this.path}`;
+        },
+      }),
+      file: (fsPath) => ({
+        scheme: "file",
+        authority: "",
+        path: fsPath,
+        fsPath,
+        toString() {
+          return `file://${this.path}`;
         },
       }),
       parse: (value) => value,
@@ -665,6 +676,9 @@ function admissionHarness(options) {
     }
     async sendRequest(method, params) {
       requests.push({ method, params });
+      if (method === "magit/configPath") {
+        return { path: options.configPath === undefined ? null : options.configPath };
+      }
       if (method !== "view/open") return {};
       const descriptor = {
         id: "status-1",
@@ -1109,7 +1123,7 @@ async function testServerCommands() {
   const manifest = require("../package.json");
   const contributed = new Set((manifest.contributes?.commands || []).map((entry) => entry.command));
   const activationEvents = new Set(manifest.activationEvents || []);
-  for (const id of ["magit.installServer", "magit.serverInfo"]) {
+  for (const id of ["magit.installServer", "magit.serverInfo", "magit.openConfig"]) {
     assert.equal(contributed.has(id), true, `${id} is a contributed command`);
     assert.equal(activationEvents.has(`onCommand:${id}`), true, `${id} activates the extension`);
   }
@@ -1130,11 +1144,18 @@ async function testServerCommands() {
 
   // An active managed session reports the handshake version, origin and path.
   const executable = "/storage/server/v0.1.0/x86_64-unknown-linux-gnu/magit-lsp";
+  const configPath = path.join(
+    os.tmpdir(),
+    `magit-lsp-open-config-${process.pid}`,
+    "nested",
+    "config.toml",
+  );
   let harness = admissionHarness({
     settings: { "magit-lsp.server.source": "managed" },
     globalStorage: "/storage",
     protocolVersion: 1,
     serverVersion: "0.1.0",
+    configPath,
   });
   let extension = loadExtension(harness.vscode, harness.LanguageClient, {
     resolveServer: async () => ({ executable, version: manifest.version }),
@@ -1151,6 +1172,15 @@ async function testServerCommands() {
     "server-info reports handshake version, origin and executable path",
   );
   assert.equal(harness.infoMessages.at(-1), managedInfo, "server-info is shown to the user");
+  assert.equal(typeof harness.commands.get("magit.openConfig"), "function");
+  const openedConfig = await harness.commands.get("magit.openConfig")();
+  assert.equal(openedConfig, configPath, "open-config returns the server-resolved path");
+  assert.equal(
+    harness.opened.some((document) => document.uri.fsPath === configPath),
+    true,
+    "open-config opens the resolved config document",
+  );
+  assert.equal(fs.existsSync(path.dirname(configPath)), true, "open-config creates the directory");
   await extension.deactivate();
 
   // An explicit override has no probe version; without a handshake version the

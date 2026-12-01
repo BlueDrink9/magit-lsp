@@ -2321,6 +2321,7 @@ fn is_request_method(method: &str) -> bool {
             | ViewPickRespondRequest::METHOD
             | ViewResyncRequest::METHOD
             | "window/workDoneProgress/create"
+            | "magit/configPath"
     )
 }
 

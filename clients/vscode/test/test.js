@@ -608,6 +608,7 @@ test("one generic dispatcher carries every contributed action binding", () => {
     "magit.key",
     "magit.mirrorFoldShortcuts",
     "magit.open",
+    "magit.openConfig",
     "magit.serverInfo",
   ]);
   // No contributed VSCode command may be named after a server action; every

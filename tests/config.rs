@@ -307,8 +307,15 @@ fn xdg_config_home_sets_the_default_config_path() {
     let expected = Path::new(&std::env::var_os("APPDATA").unwrap())
         .join("magit-lsp")
         .join("config.toml");
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let expected = Path::new(&std::env::var_os("XDG_CONFIG_HOME").unwrap())
+        .join("magit-lsp")
+        .join("config.toml");
+    // macOS resolves through `dirs`, which ignores `XDG_CONFIG_HOME` and uses
+    // `$HOME/Library/Application Support`.
+    #[cfg(target_os = "macos")]
+    let expected = Path::new(&std::env::var_os("HOME").unwrap())
+        .join("Library/Application Support")
         .join("magit-lsp")
         .join("config.toml");
     assert_eq!(default_config_path(), Some(expected.clone()));

@@ -375,6 +375,14 @@ fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
             ))
         }
         "shutdown" => Ok(Dispatched::value(Value::Null)),
+        // The path the server itself resolves (flag, env, then OS default), so
+        // a client edits exactly the file the server reads without guessing.
+        "magit/configPath" => Ok(Dispatched::value(
+            match shared.config.resolved_config_path() {
+                Some(path) => serde_json::json!({ "path": path.to_string_lossy() }),
+                None => serde_json::json!({ "path": null }),
+            },
+        )),
         // A client may ask us to prepare a progress token; there is no state to
         // create, so acknowledge it.
         "window/workDoneProgress/create" => Ok(Dispatched::value(Value::Null)),
