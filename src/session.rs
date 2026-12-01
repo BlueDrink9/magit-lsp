@@ -1844,11 +1844,6 @@ impl Session {
                 pending.clear();
             }
             let menu = view.menu();
-            // Mirrors the `menu_key` expansion: a bare `-` on a collapsed
-            // menu is consumed to expand the arguments.
-            if params.key == "-" && pending.is_empty() && view.menu_args_collapsed {
-                return Ok(crate::presentation::keys::KeyPreflight::Pending);
-            }
             let keys: Vec<String> = menu
                 .as_ref()
                 .into_iter()
@@ -1856,6 +1851,16 @@ impl Session {
                 .flat_map(|group| &group.items)
                 .map(|item| item.key().to_string())
                 .collect();
+            // Mirrors the `menu_key` expansion: a bare `-` on a collapsed
+            // menu is consumed to expand the arguments. A menu that owns
+            // `-` as an item key dispatches the action instead.
+            if params.key == "-"
+                && pending.is_empty()
+                && view.menu_args_collapsed
+                && !keys.iter().any(|key| key == "-")
+            {
+                return Ok(crate::presentation::keys::KeyPreflight::Pending);
+            }
             return Ok(
                 match keyhandler::resolve_menu(&mut pending, &params.key, &keys) {
                     MenuResolution::Pending => crate::presentation::keys::KeyPreflight::Pending,

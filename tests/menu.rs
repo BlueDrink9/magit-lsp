@@ -713,6 +713,50 @@ fn opening_a_top_level_menu_from_a_menu_replaces_it() {
 }
 
 #[test]
+fn dispatch_dash_opens_the_revert_menu_under_the_vim_profile() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+
+    // `?` opens the dispatch menu, where the vim profile binds revert to `-`.
+    let help = test.press("?");
+    let dispatch = help
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::PushView { descriptor } => Some(descriptor.clone()),
+            _ => None,
+        })
+        .expect("the dispatch menu is pushed");
+    assert_eq!(dispatch.kind, ViewKind::Menu("menu.dispatch".to_string()));
+
+    // The bare `-` dispatches the revert action instead of starting an
+    // argument prefix.
+    let outcome = test.press("-");
+    let revert = outcome
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::PushView { descriptor } => Some(descriptor.clone()),
+            _ => None,
+        })
+        .expect("the revert menu is pushed");
+    assert_eq!(revert.kind, ViewKind::Menu("menu.revert".to_string()));
+    assert!(
+        test.view_ids().contains(&revert.id),
+        "the revert menu is open: {:?}",
+        test.view_ids()
+    );
+    assert_eq!(
+        test.keymap_notice().expect("the menu keymap").pending,
+        "",
+        "no argument-prefix state"
+    );
+}
+
+#[test]
 fn save_and_reset_args_restore_the_saved_switches() {
     let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])

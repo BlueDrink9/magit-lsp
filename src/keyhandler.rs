@@ -59,7 +59,10 @@ pub fn resolve_menu(pending: &mut Vec<String>, key: &str, keys: &[String]) -> Me
 
     if pending.is_empty() {
         return match key {
-            "-" | "=" => {
+            // An exact item key wins over the `-`/`=` argument-prefix
+            // handling, so a menu that owns the bare key (e.g. the vim
+            // dispatch menu's revert item) dispatches it as an action.
+            "-" | "=" if !keys.iter().any(|candidate| candidate == key) => {
                 pending.push(key.to_string());
                 MenuResolution::Pending
             }

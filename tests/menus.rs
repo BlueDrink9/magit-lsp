@@ -101,9 +101,12 @@ fn every_built_menu_serializes_activation_steps_that_agree_with_the_resolver() {
                 let result = resolve_menu(&mut pending, step.as_str().unwrap(), &keys);
                 assert_eq!(
                     result,
-                    // Literal prefix rows retain the resolver's existing
-                    // prefix precedence, even when dispatch lists one.
-                    if index + 1 == steps.len() && !matches!(key, "-" | "=") {
+                    // A bare `-`/`=` completes when the menu owns it as an
+                    // item key (e.g. dispatch `-`); otherwise it stays a
+                    // prefix for `-x`/`=x` argument steps.
+                    if index + 1 == steps.len()
+                        && (!matches!(key, "-" | "=") || keys.iter().any(|k| k == key))
+                    {
                         MenuResolution::Complete(key.into())
                     } else {
                         MenuResolution::Pending

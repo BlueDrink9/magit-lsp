@@ -34,8 +34,19 @@ impl Session {
             // A bare `-` on a collapsed menu expands its arguments and is
             // consumed: it never toggles anything and never reaches the
             // resolver. Cursor movement clears pending but never the
-            // collapsed flag, so the expansion stays available.
-            if params.key == "-" && view.menu_pending.is_empty() && view.menu_args_collapsed {
+            // collapsed flag, so the expansion stays available. A menu that
+            // owns `-` as an item key dispatches the action instead.
+            let owns_dash = view.menu().is_some_and(|menu| {
+                menu.groups
+                    .iter()
+                    .flat_map(|group| &group.items)
+                    .any(|item| item.key() == "-")
+            });
+            if params.key == "-"
+                && view.menu_pending.is_empty()
+                && view.menu_args_collapsed
+                && !owns_dash
+            {
                 view.menu_args_collapsed = false;
                 true
             } else {
