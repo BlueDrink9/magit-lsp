@@ -318,10 +318,10 @@ jobs:
 
       - name: Run native ABI and functional checks
         id: native-check
-        run: |
-          echo '{"ok":false,"error":"native check did not run"}' > "$RUNNER_TEMP/native-evidence.json"
-          archive=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"])' "$RUNNER_TEMP/native-candidate/native-candidate.json")
-          python3 scripts/check_native_artifact.py --functional "$archive" > "$RUNNER_TEMP/native-evidence.json"
+        run: >-
+          python3 -m scripts.run_release_consumer_checks native-check
+          --handoff "$RUNNER_TEMP/native-candidate/native-candidate.json"
+          --evidence "$RUNNER_TEMP/native-evidence.json"
 
       - name: Upload identity-bound evidence
         if: always()
@@ -388,26 +388,13 @@ jobs:
 
       - name: Run artifact functional suites
         id: rust-functional
-        run: |
-          phase=prepare
-          trap 'status=$?; echo "::error::functional phase ${phase} failed with exit code ${status}"' ERR
-          handoff="$RUNNER_TEMP/native-functional-candidate/native-candidate.json"
-          archive=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"])' "$handoff"); manifest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"])' "$handoff")
-          name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["target"])' "$handoff"); mkdir -p "$RUNNER_TEMP/native-functional-bin"; tar -xzf "$archive" -C "$RUNNER_TEMP/native-functional-bin"
-          binary=$(find "$RUNNER_TEMP/native-functional-bin" -type f -name 'magit-lsp*' -perm -u+x -print -quit); expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["executable_sha256"])' "$manifest")
-          phase=sha-precheck
-          before=$(shasum -a 256 "$binary" | awk '{print $1}'); test "$before" = "$expected"; echo '{"ok":false,"phase":"rust-functional"}' > "$RUNNER_TEMP/native-functional-evidence.json"
-          phase=rust-suites
-          make_bin=$(command -v make)
-          nix develop --no-update-lock-file .#release-native -c "$make_bin" test-rust-artifact MAGIT_LSP_BIN="$binary" FILTER="--test server_async --test editor_bridge --test rebase_interactive" > "$RUNNER_TEMP/native-functional-rust.log" 2>&1
-          phase=neovim-scenarios
-          nix develop --no-update-lock-file .#release-acceptance -c "$make_bin" native-neovim-artifact-check MAGIT_LSP_BIN="$binary" > "$RUNNER_TEMP/native-functional-neovim.log" 2>&1
-          phase=sha-recheck
-          after=$(shasum -a 256 "$binary" | awk '{print $1}'); test "$after" = "$expected"
-          phase=skip-grep
-          if grep -E '([0-9]+ ignored|skipped)' "$RUNNER_TEMP/native-functional-rust.log" "$RUNNER_TEMP/native-functional-neovim.log"; then echo '::error::functional phase skip-grep found ignored or skipped suites'; exit 1; fi
-          phase=evidence
-          printf '{"ok":true,"target":"%s","executable_sha256":"%s","before_sha256":"%s","after_sha256":"%s","rust_suites":["server_async","editor_bridge","rebase_interactive"],"neovim_scenarios":["status-basics.scn","commit-message-editor.scn"],"cleanup":"make targets completed"}\n' "$name" "$expected" "$before" "$after" > "$RUNNER_TEMP/native-functional-evidence.json"
+        run: >-
+          python3 -m scripts.run_release_consumer_checks functional
+          --handoff "$RUNNER_TEMP/native-functional-candidate/native-candidate.json"
+          --evidence "$RUNNER_TEMP/native-functional-evidence.json"
+          --rust-log "$RUNNER_TEMP/native-functional-rust.log"
+          --neovim-log "$RUNNER_TEMP/native-functional-neovim.log"
+          --binary-dir "$RUNNER_TEMP/native-functional-bin"
 
       - name: Upload functional evidence
         if: always()
@@ -493,17 +480,12 @@ jobs:
       - name: Run installed VSIX acceptance
         env:
           MAGIT_LSP_WIRELOG: ${{ runner.temp }}/magit-lsp-wire.jsonl
-        run: |
-          mkdir -p "$RUNNER_TEMP/vscode-native-bin"
-          python3 -c 'from pathlib import Path; from scripts.check_native_artifact import safe_extract; import json,sys; h=json.load(open(sys.argv[1])); safe_extract(Path(h["archive"]),Path(sys.argv[2]),Path(h["archive"]).name.removesuffix(".tar.gz"))' "$RUNNER_TEMP/vscode-native/native-candidate.json" "$RUNNER_TEMP/vscode-native-bin"
-          binary=$(find "$RUNNER_TEMP/vscode-native-bin" -type f -name 'magit-lsp*' -perm -u+x -print -quit)
-          handoff="$RUNNER_TEMP/vscode-native/native-candidate.json"; version=$(python3 scripts/check_release_automation.py --print-version); vsix="$RUNNER_TEMP/vscode-vsix/magit-lsp-$version.vsix"
-          evidence="$RUNNER_TEMP/native-vscode-evidence.json"; echo '{"ok":false,"phase":"not-run"}' > "$evidence"
-          native_before=$(shasum -a 256 "$binary" | awk '{print $1}'); vsix_before=$(shasum -a 256 "$vsix" | awk '{print $1}')
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a make native-vscode-artifact-check MAGIT_LSP_SERVER_PATH="$(realpath "$binary")" RELEASE_ARTIFACT="$(realpath "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"])' "$handoff")")" RELEASE_MANIFEST="$(realpath "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"])' "$handoff")")" RELEASE_VSIX="$(realpath "$vsix")"; else make native-vscode-artifact-check MAGIT_LSP_SERVER_PATH="$(realpath "$binary")" RELEASE_ARTIFACT="$(realpath "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"])' "$handoff")")" RELEASE_MANIFEST="$(realpath "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"])' "$handoff")")" RELEASE_VSIX="$(realpath "$vsix")"; fi
-          native_after=$(shasum -a 256 "$binary" | awk '{print $1}'); vsix_after=$(shasum -a 256 "$vsix" | awk '{print $1}')
-          test "$native_before" = "$native_after" && test "$vsix_before" = "$vsix_after"
-          printf '{"ok":true,"native_before":"%s","native_after":"%s","vsix_before":"%s","vsix_after":"%s","cleanup":"target completed"}\n' "$native_before" "$native_after" "$vsix_before" "$vsix_after" > "$evidence"
+        run: >-
+          python3 -m scripts.run_release_consumer_checks vscode-acceptance
+          --handoff "$RUNNER_TEMP/vscode-native/native-candidate.json"
+          --vsix-dir "$RUNNER_TEMP/vscode-vsix"
+          --binary-dir "$RUNNER_TEMP/vscode-native-bin"
+          --evidence "$RUNNER_TEMP/native-vscode-evidence.json"
       - name: Upload native VSCode evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

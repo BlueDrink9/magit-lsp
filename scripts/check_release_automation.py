@@ -49,6 +49,9 @@ ARTIFACT_NAME = 'linux-x86_64-gnu-release-candidate'
 ASSET = 'x86_64-unknown-linux-gnu'
 MAKEFILE = Path('Makefile')
 PIPELINE = Path('scripts/check_release_pipeline.py')
+# The consumer steps keep their phase logic (extraction, hashing, evidence) in
+# this runner module; the workflow only invokes one subcommand per step.
+CONSUMER_RUNNER = Path('scripts/run_release_consumer_checks.py')
 # The workflow's fixed toolchain is the shared pin: the local pipeline script
 # refuses any other version, and both invocations below are the only build and
 # artifact paths the workflow may use.
@@ -828,7 +831,8 @@ def check_native_consumers(block):
         '--run-id "${{ github.run_id }}"', '--attempt "${{ github.run_attempt }}"',
         '--source-sha "${{ github.sha }}"', '--target "${{ matrix.target }}"',
         '--artifact-name "${{ matrix.artifact }}"',
-        'scripts/check_native_artifact.py --functional "$archive"', 'if: always()',
+        'python3 -m scripts.run_release_consumer_checks native-check',
+        'if: always()',
         'native-candidate.json', 'native-evidence.json', 'if-no-files-found: error',
     )
     for token in required:
@@ -867,20 +871,16 @@ def check_native_functional_consumers(block):
             fail(f'build workflow: functional consumers must not substitute a server build ({forbidden})')
     required = (
         'needs: native-candidates', 'permissions:', 'actions: read', 'contents: read',
-        'cachix/install-nix-action@', '.#release-acceptance',
+        'cachix/install-nix-action@',
         'python3 -m scripts.download_native_candidate', '--run-id "${{ github.run_id }}"',
         '--attempt "${{ github.run_attempt }}"', '--source-sha "${{ github.sha }}"',
         '--target "${{ matrix.target }}"', '--artifact-name "${{ matrix.artifact }}"',
         'cargo test --no-run --test server_async --test editor_bridge --test rebase_interactive',
-        'test-rust-artifact',
-        'FILTER="--test server_async --test editor_bridge --test rebase_interactive"',
-        'native-neovim-artifact-check', 'MAGIT_LSP_BIN=',
-        'executable_sha256', 'before_sha256', 'after_sha256',
+        'python3 -m scripts.run_release_consumer_checks functional',
+        '--rust-log "$RUNNER_TEMP/native-functional-rust.log"',
+        '--neovim-log "$RUNNER_TEMP/native-functional-neovim.log"',
         'native-functional-evidence.json', 'if: always()', 'if-no-files-found: warn',
         'steps.harness.outcome', 'steps.rust-functional.outcome',
-        '"$make_bin" test-rust-artifact MAGIT_LSP_BIN="$binary" '
-        'FILTER="--test server_async --test editor_bridge --test rebase_interactive"'
-        ' > "$RUNNER_TEMP/native-functional-rust.log" 2>&1',
     )
     for token in required:
         if token not in code:
@@ -890,10 +890,6 @@ def check_native_functional_consumers(block):
              'command instead of an OS branch')
     if 'persist-credentials: false' not in code or 'ref: ${{ github.sha }}' not in code:
         fail('build workflow: functional consumers must use immutable credential-free checkout')
-    if 'test "$after" = "$expected"' not in code:
-        fail('build workflow: functional candidate hash must remain unchanged after runs')
-    if "grep -E '([0-9]+ ignored|skipped)'" not in code:
-        fail('build workflow: functional suites must fail on ignored or skipped cases')
     if 'test "${{ steps.candidate.outcome }}" = success' not in code:
         fail('build workflow: functional candidate/harness/runtime failures must fail the job')
 
@@ -926,14 +922,9 @@ def check_native_vscode_consumers(block):
                 '--run-id "${{ github.run_id }}"', '--attempt "${{ github.run_attempt }}"',
                 '--source-sha "${{ github.sha }}"', '--ref "${{ github.ref }}"',
                 '--event "${{ github.event_name }}"',
-                'from scripts.check_native_artifact import safe_extract',
-                'make native-vscode-artifact-check', 'MAGIT_LSP_SERVER_PATH=',
-                'RELEASE_ARTIFACT=', 'RELEASE_MANIFEST=', 'RELEASE_VSIX=',
+                'python3 -m scripts.run_release_consumer_checks vscode-acceptance',
+                '--vsix-dir "$RUNNER_TEMP/vscode-vsix"',
                 'native-candidate.json', 'vsix-candidate.json',
-                'native_before', 'native_after', 'vsix_before', 'vsix_after',
-                'test "$native_before" = "$native_after"',
-                'test "$vsix_before" = "$vsix_after"',
-                'xvfb-run -a make native-vscode-artifact-check',
                 'linux-deb-x64',
                 'if: always()', 'native-vscode-evidence.json', 'if-no-files-found: warn')
     for token in required:
@@ -952,14 +943,41 @@ def check_native_vscode_consumers(block):
     check_vscode_review_forensics(block, 'native VSCode consumers')
 
 
+def check_consumer_runner(path=CONSUMER_RUNNER):
+    """Require the extracted consumer runner to keep the artifact-only contract.
+
+    The workflow steps only call one subcommand each, so the accept/reject
+    decisions they used to spell out inline live here: the two artifact make
+    targets, the before/after executable identity, the ignored/skipped suite
+    rejection and the single owned extractor import.
+    """
+    text = path.read_text(encoding='utf-8')
+    required = (
+        'from scripts import check_native_artifact as native',
+        'test-rust-artifact', 'native-neovim-artifact-check',
+        '.#release-native', '.#release-acceptance',
+        'FILTER=--test server_async --test editor_bridge --test rebase_interactive',
+        'executable_sha256', 'before_sha256', 'after_sha256',
+        "state['before'] != state['expected']",
+        "state['after'] != state['expected']",
+        "state['native_before'] != state['native_after']",
+        "state['vsix_before'] != state['vsix_after']",
+        "functional phase skip-grep found ignored or skipped suites",
+        'native-vscode-artifact-check', 'xvfb-run',
+    )
+    for token in required:
+        if token not in text:
+            fail(f'release consumer runner must keep {token!r}')
+
+
 def check_consumer_entrypoints(path=BUILD_WORKFLOW):
     """Prove the consumer Python entrypoints on a clean runner, without network.
 
     ``python3 -m`` resolves a repository-root module from the working directory
     even when ``PYTHONPATH`` is unset; a script path does not add the repository
     root to ``sys.path``, so these subprocesses fail exactly where the workflow
-    would. The installed-VSIX step must import the one real extractor from its
-    owning module instead of an aliased or duplicated downloader symbol.
+    would. The installed-VSIX consumer must import the one real extractor from
+    its owning module instead of an aliased or duplicated downloader symbol.
     """
     code = '\n'.join(code_lines(read_lines(path)))
     for script in ('scripts/download_native_candidate.py',
@@ -968,16 +986,19 @@ def check_consumer_entrypoints(path=BUILD_WORKFLOW):
             fail(f'build workflow: consumer steps must invoke the root module, not '
                  f'the script path {script!r}')
     for module in ('scripts.download_native_candidate',
-                   'scripts.download_vsix_candidate'):
+                   'scripts.download_vsix_candidate',
+                   'scripts.run_release_consumer_checks'):
         if f'python3 -m {module}' not in code:
             fail(f'build workflow: consumer steps must invoke `python3 -m {module}`')
-    if 'from scripts.check_native_artifact import safe_extract' not in code:
+    root = Path(__file__).resolve().parents[1]
+    runner = (root / CONSUMER_RUNNER).read_text(encoding='utf-8')
+    if 'from scripts import check_native_artifact as native' not in runner \
+            or 'native.safe_extract(' not in runner:
         fail('build workflow: installed-VSIX extraction must import the owning '
-             "`from scripts.check_native_artifact import safe_extract`")
-    if 'from scripts.download_native_candidate import safe_extract' in code:
+             '`check_native_artifact` module')
+    if 'from scripts.download_native_candidate import safe_extract' in runner:
         fail('build workflow: installed-VSIX extraction must not alias safe_extract '
              'from the downloader module')
-    root = Path(__file__).resolve().parents[1]
     owners = [script for script in sorted((root / 'scripts').glob('*.py'))
               if re.search(r'^def safe_extract\b',
                            script.read_text(encoding='utf-8'), re.MULTILINE)]
@@ -988,7 +1009,8 @@ def check_consumer_entrypoints(path=BUILD_WORKFLOW):
     environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
     commands = [[sys.executable, '-m', module, '--help']
                 for module in ('scripts.download_native_candidate',
-                               'scripts.download_vsix_candidate')]
+                               'scripts.download_vsix_candidate',
+                               'scripts.run_release_consumer_checks')]
     commands.append([sys.executable, '-c',
                      'from scripts.check_native_artifact import safe_extract'])
     for command in commands:
@@ -1307,6 +1329,7 @@ def check_build_workflow(path=BUILD_WORKFLOW):
     check_native_consumers(jobs[NATIVE_CONSUMER_JOB])
     check_native_functional_consumers(jobs[NATIVE_FUNCTIONAL_JOB])
     check_native_vscode_consumers(jobs[NATIVE_VSCODE_JOB])
+    check_consumer_runner()
     # The two stable aggregates are the release-readiness contract: the VSIX
     # gate covers the producer and its installed consumers, and readiness covers
     # every required Linux/macOS source, build and acceptance job. Windows is
@@ -5610,32 +5633,24 @@ def run_self_tests():
               (('python3 -m scripts.download_native_candidate\n',
                 'python3 scripts/download_native_candidate.py\n', 1),),
               'must include'),
-             ('build workflow native consumer without functional probe',
-              (('scripts/check_native_artifact.py --functional', 'true', 1),),
-              'scripts/check_native_artifact.py --functional'),
+             ('build workflow native consumer without the extracted probe',
+              (('python3 -m scripts.run_release_consumer_checks native-check',
+                'true', 1),),
+              'must include'),
              ('build workflow native consumer without failure evidence',
               (('native-evidence.json', 'native-result.json', None),),
               'native-evidence.json'),
              ('build workflow missing native functional consumer host',
               (('  native-functional-consumers:', '  native-functional-consumers-disabled:', 1),),
               "missing mandatory job 'native-functional-consumers'"),
-             ('build workflow native functional consumer missing a required suite',
-              (('--test editor_bridge --test rebase_interactive', '--test rebase_interactive', 1),),
+             ('build workflow native functional consumer bypassing the extracted runner',
+              (('python3 -m scripts.run_release_consumer_checks functional',
+                'true', 1),),
               'must include'),
-             ('build workflow native functional consumer substituting a server build',
-              (('nix develop --no-update-lock-file .#release-native -c "$make_bin" test-rust-artifact',
-                'cargo build --release', 1),),
-              'must not substitute a server build'),
              ('build workflow native functional consumer optional',
               (('  native-functional-consumers:\n',
                 '  native-functional-consumers:\n    continue-on-error: true\n', 1),),
               'must be mandatory'),
-             ('build workflow native functional consumer without post-run identity',
-              (('test "$after" = "$expected"', 'true', 1),),
-              'hash must remain unchanged'),
-             ('build workflow native functional consumer without Neovim target',
-               (('native-neovim-artifact-check', 'missing-neovim-target', 1),),
-               'native-neovim-artifact-check'),
              ('build workflow missing native VSCode host',
               (('  native-vscode-consumers:', '  native-vscode-consumers-disabled:', 1),),
               "missing mandatory job 'native-vscode-consumers'"),
@@ -5649,13 +5664,10 @@ def run_self_tests():
              ('build workflow native VSCode misses immutable identity',
               (('vsix-candidate.json', 'missing-identity.json', 1),),
               "must include 'vsix-candidate.json'"),
-             ('build workflow native VSCode imports the extractor from the downloader',
-              (('from scripts.check_native_artifact import safe_extract',
-                'from scripts.download_native_candidate import safe_extract', 1),),
+             ('build workflow native VSCode bypassing the extracted runner',
+              (('python3 -m scripts.run_release_consumer_checks vscode-acceptance',
+                'true', 1),),
               'must include'),
-             ('build workflow native VSCode misses post-run hash',
-              (('test "$vsix_before" = "$vsix_after"', 'true', 1),),
-              "must include 'test \"$vsix_before\" = \"$vsix_after\"'"),
              ('build workflow native VSCode consumer without client dependencies',
               (('      - name: Install client dependencies\n'
                 '        run: |\n'
@@ -5713,6 +5725,34 @@ def run_self_tests():
            ):
             expect_check(label, check_build_workflow,
                          mutated_file(BUILD_WORKFLOW, directory, label, mutations),
+                         expected=expected)
+
+        # The extracted consumer runner owns the phase decisions the workflow
+        # steps used to spell out inline; each one must still be refused.
+        for label, mutations, expected in (
+            ('release consumer runner missing a required suite',
+             (('FILTER=--test server_async --test editor_bridge --test rebase_interactive',
+               'FILTER=--test server_async', 1),),
+             'must keep'),
+            ('release consumer runner substituting a server build',
+             (('test-rust-artifact', 'cargo build --release', 1),),
+             'must keep'),
+            ('release consumer runner without post-run identity',
+             (("state['after'] != state['expected']", 'True', 1),),
+             'must keep'),
+            ('release consumer runner without the Neovim target',
+             (('native-neovim-artifact-check', 'missing-neovim-target', 1),),
+             'must keep'),
+            ('release consumer runner importing the extractor from the downloader',
+             (('from scripts import check_native_artifact as native',
+               'from scripts.download_native_candidate import safe_extract', 1),),
+             'must keep'),
+            ('release consumer runner without the VSIX post-run hash',
+             (("state['vsix_before'] != state['vsix_after']", 'True', 1),),
+             'must keep'),
+        ):
+            expect_check(label, check_consumer_runner,
+                         mutated_file(CONSUMER_RUNNER, directory, label, mutations),
                          expected=expected)
 
         # The same-job server graph: real command ordering, the exact packaged
