@@ -2063,7 +2063,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - **Done:** `9dd4363` (log hashes + ref decorations emit `magit://revision/<oid>` links via a `LinkTarget` enum; `textDocument/hover` shows commit/ref details; `hoverProvider` advertised) + `8bde321` (regenerated examples + worked exchanges for the new capability frame).
   - **Verified:** `make test-rust FILTER="--test navigation"` → ok; `make test-rust FILTER="--test examples"` → ok; `make schema-check` → ok.
   - Residual: no native-client evidence for the new hover/link behavior (ticket acceptance was suite-level; Neovim follow-up not queued).
-- [ ] **T057 — log-semantic-styling.**
+- [x] **T057 — log-semantic-styling.**
+  - **Done:** `a9699d0` (log emits `heading` for titles and `selected` for marked-row spans using only shipped roles; THEMING `heading` cell corrected).
+  - **Verified:** `make test-rust FILTER="--test semantic_tokens --test log_view"` → ok (16 passed).
 
 ### Feature — Phase 12: Shared Git workflows
 
