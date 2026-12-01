@@ -1,0 +1,15 @@
+# At ample height the commit menu needs no collapsing: its full tree fits in a
+# 100x40 viewport, so no `-` hint renders and every argument row shows on one
+# unwrapped line. Single-size, no matrix; the small-height leg lives in
+# menu-compact-args.scn (rebase exceeds every attainable float cap).
+fixture: modified-two-files
+size: 100x40
+---
+keys: c
+wait
+expect screen not-contains "arguments hidden"
+expect screen contains " Arguments"
+expect screen contains "-R  Claim authorship and reset author date (--reset-author)  [ ]"
+expect screen contains "-e  Allow empty commit (--allow-empty)  [ ]"
+expect screen contains "-s  Add Signed-off-by trailer (--signoff)  [ ]"
+snapshot: commit-menu-compact-tall

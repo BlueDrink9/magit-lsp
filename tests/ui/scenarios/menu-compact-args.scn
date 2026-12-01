@@ -1,0 +1,24 @@
+# The rebase menu collapses its Arguments section when the viewport is too
+# short: the full tree (~29 lines at 80 columns) does not fit 10 rows, so only
+# a one-line `-` hint renders instead of the argument list. A bare `-` expands
+# the arguments without toggling anything, a following `-k` step toggles the
+# switch, and the action groups still render while collapsed.
+# Single-size, no matrix: the tall leg lives in menu-compact-args-tall.scn.
+fixture: modified-two-files
+size: 80x10
+---
+keys: r
+wait
+expect screen contains "arguments hidden (press -)"
+expect screen not-contains "--rebase-merges"
+expect screen contains "Rebase onto"
+expect screen contains "Continue"
+snapshot: rebase-compact-args
+keys: -
+wait
+expect screen contains " Arguments"
+expect screen not-contains "arguments hidden"
+keys: - k
+wait
+expect style "(--keep-empty)" coloured
+snapshot: rebase-compact-expanded
