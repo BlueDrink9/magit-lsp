@@ -2041,7 +2041,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T049 — revision-view.**
   - **Done:** `152a937` (new `RevisionView` on T048 `RevisionData`; plain-log Enter opens revision by commit node; select-mode confirm path untouched) + `bb0dee8` (manifest/keybinding snapshots for the new `revision` scope).
   - **Verified:** `make test-rust FILTER="--test revision_view"` → ok (4 passed).
-- [ ] **T050 — diff-view.**
+- [x] **T050 — diff-view.**
+  - **Done:** `89f0f72` (new `DiffView` on T048 structures via `view/open` with `{from,to,operator}`; `...` selects merge-base; no menu/registry churn) + `cb51d2f` (snapshots for the new `diff` scope).
+  - **Verified:** `make test-rust FILTER="--test diff_view"` → ok (3 passed).
 - [ ] **T051 — picker-inspect.**
 - [ ] **T052 — refs-view.**
 - [ ] **T053 — file-at-revision.**
