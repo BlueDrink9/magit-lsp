@@ -215,6 +215,11 @@ fn plain_key_edit_shape_profiles_replay_order_versions_and_test_only_classificat
                     .unwrap()
             })
             .collect::<Vec<_>>();
+        assert!(
+            versions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{} versions must be strictly ordered",
+            profile.name
+        );
         for record in records.iter().cloned() {
             editor.replay_did_change(record);
         }
@@ -226,6 +231,15 @@ fn plain_key_edit_shape_profiles_replay_order_versions_and_test_only_classificat
             profile.name
         );
     }
+    assert_eq!(
+        PROFILES
+            .iter()
+            .filter(|profile| profile.captured)
+            .map(|profile| profile.name)
+            .collect::<Vec<_>>(),
+        ["batched-changes"],
+        "only the native Neovim batched packet is captured; every other profile is reconstructed"
+    );
     assert_eq!(
         classify(&notifications(PROFILES[0].trace)),
         Shape::DeleteThenInsertPair

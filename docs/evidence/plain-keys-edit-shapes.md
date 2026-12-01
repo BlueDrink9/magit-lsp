@@ -6,20 +6,23 @@
 
 Helix provenance: `docs/evidence/harness-reassessment-inputs-08.md:1091-1097` retains an actual Helix 25.07.1 version-1 didChange with a one-character insert at 0:0. The capture is retained there verbatim and not relabeled as fresh capture.
 
-The fixture profiles are test-only structural inputs. Profiles other than the captured Neovim batched record are reconstructed; their contents are not claimed as observed editor output. The native Neovim target does not capture all individual editor actions as isolated traces. No scripted native Helix capture exists.
+The fixture profiles are test-only structural inputs. Exactly one fixture, `batched-changes.jsonl`, is captured; every other fixture is a reconstructed profile whose contents are not claimed as observed editor output. The native Neovim target does not capture all individual editor actions as isolated traces. No scripted native Helix capture exists beyond the retained historical single insert.
 
 ## Editor/action matrix
 
-| Action/shape | Plain Neovim | Helix | Provenance / availability |
+`Captured` means an actual editor didChange record exists for that action. `Reconstructed` means the fixture is a test-only structural input standing in for the action; no editor observation of that action exists.
+
+| Action/shape | Plain Neovim | Helix | Fixture / status |
 |---|---|---|---|
-| Single insert | Captured in the native typing sequence, but not isolated as a fixture | Captured, one-character ranged insertion at 0:0, version 1 | Neovim: `make plain-neovim`, native trace; Helix: retained historical capture above. The Helix insert is a single insert. |
-| Character-selection replace | Reconstructed: `selection-replace-pair` and `selection-replace-single` | Reconstructed: same profiles | No isolated native selection-replace trace available. |
-| Line-selection replace | Reconstructed: `selection-replace-pair` | Reconstructed: `selection-replace-pair` | Pair shape is an explicit design candidate only; neither editor capture available. |
-| Paste one character | Reconstructed: `selection-replace-single` | Reconstructed: `selection-replace-single` | No isolated paste capture available. |
-| Paste several characters | Reconstructed: `paste-multichar` | Reconstructed: `paste-multichar` | No native capture available. |
-| Rapid typing | Reconstructed: `batched-changes` is a native two-change payload, not proof of rapid typing | Reconstructed | No rapid-typing capture available. |
-| Undo/redo after server repair | Native target captures insert/undo followed by repair, but not an isolated raw undo/redo packet suitable as this fixture | Reconstructed: `undo-after-repair` | Native evidence establishes scenario sequence, not a user key's individual packet. Redo is not exercised/captured. |
-| Delete then one-character insert at same start in next notification | Reconstructed: `selection-replace-pair` | Reconstructed: `selection-replace-pair` | Neither editor's capture of this pair is available. |
+| Single insert of one character | Reconstructed (not captured as an isolated fixture; the native typing flow emits a batched two-edit packet) | Captured: one-character ranged insertion at 0:0, version 1 (provenance only, not a fixture) | Neovim: reconstructed. Helix: captured historical trace at `docs/evidence/harness-reassessment-inputs-08.md:1091-1097`; this is the single-insert shape. |
+| Selection replace by character | Reconstructed | Reconstructed | `selection-replace-single.jsonl` (reconstructed) |
+| Selection replace by line | Reconstructed | Reconstructed | `selection-replace-pair.jsonl` (reconstructed); the pair shape is an explicit design candidate only |
+| Paste one character | Reconstructed | Reconstructed | `selection-replace-single.jsonl` (reconstructed) |
+| Paste several characters | Reconstructed | Reconstructed | `paste-multichar.jsonl` (reconstructed) |
+| Rapid typing | Reconstructed (the native `batched-changes` packet is a two-ordered-edit payload, not proof of rapid typing) | Reconstructed | `batched-changes.jsonl` is the captured native packet but is not a rapid-typing observation; rapid typing remains reconstructed |
+| Undo after server repair | Reconstructed (the native target exercises insert/undo plus repair but captures no isolated undo packet) | Reconstructed | `undo-after-repair.jsonl` (reconstructed) |
+| Redo after server repair | Reconstructed (never exercised or captured) | Reconstructed | `undo-after-repair.jsonl` stands in for the undo/redo-after-repair shape |
+| Delete then one-character insert at the same start in the next notification | Reconstructed | Reconstructed | `selection-replace-pair.jsonl` (reconstructed); neither editor's capture of this pair is available |
 
 ## Structural shape audit
 
