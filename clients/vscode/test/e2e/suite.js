@@ -6,6 +6,13 @@ const { execFileSync } = require("node:child_process");
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 const { selectSuiteMode } = require("./focused-mode");
+const {
+  commandOf,
+  matchesExpected,
+  listingOf,
+  pollServerProcesses,
+  formatFailure,
+} = require("./ps-match");
 const { EXTENSION_ID } = require("./download-startup.js");
 
 /** Requests this test records as evidence; notifications are not captured. */
@@ -373,13 +380,14 @@ async function run() {
       PROTOCOL_VERSION,
       "the managed server accepts the client protocol version",
     );
-    const listing = execFileSync("ps", ["-ww", "-eo", "pid=,args="])
-      .toString()
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const commandOf = (line) => line.split(/\s+/).slice(1).join(" ");
-    const launched = listing.filter((line) => commandOf(line) === expected);
+    const { listing, launched } = await pollServerProcesses({
+      list: () => listingOf(execFileSync("ps", ["-ww", "-eo", "pid=,args="]).toString()),
+      expected,
+    });
+    if (launched.length !== 1) {
+      console.error(formatFailure(expected, listing));
+      fs.writeFileSync(`${evidence}/vsix-install-ps-failure.txt`, formatFailure(expected, listing));
+    }
     assert.equal(launched.length, 1, "exactly one server process runs the seeded executable");
     const sourceBinary =
       process.env.MAGIT_LSP_SERVER_PATH ||
@@ -525,13 +533,17 @@ async function run() {
         PROTOCOL_VERSION,
         "the cached server accepts the client protocol version",
       );
-      const listing = execFileSync("ps", ["-ww", "-eo", "pid=,args="])
-        .toString()
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const commandOf = (line) => line.split(/\s+/).slice(1).join(" ");
-      const launched = listing.filter((line) => commandOf(line) === expected);
+      const { listing, launched } = await pollServerProcesses({
+        list: () => listingOf(execFileSync("ps", ["-ww", "-eo", "pid=,args="]).toString()),
+        expected,
+      });
+      if (launched.length !== 1) {
+        console.error(formatFailure(expected, listing));
+        fs.writeFileSync(
+          `${evidence}/download-startup-ps-failure.txt`,
+          formatFailure(expected, listing),
+        );
+      }
       assert.equal(launched.length, 1, "exactly one server process runs the seeded executable");
       const sourceBinary =
         process.env.MAGIT_LSP_SERVER_PATH ||

@@ -874,6 +874,39 @@ test("Windows PATH resolution does not duplicate an existing PATHEXT suffix", ()
   }
 });
 
+test("seeded-server process matcher follows symlinks and truncated ps lines", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const match = require("./e2e/ps-match");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "magit-ps-match-"));
+  try {
+    const real = path.join(root, "magit-lsp");
+    fs.writeFileSync(real, "#!/bin/sh\nexit 0\n");
+    const link = path.join(root, "cache-link-magit-lsp");
+    fs.symlinkSync(real, link);
+    assert.equal(match.matchesExpected(link, real), true, "symlinked cache path matches");
+    assert.equal(
+      match.matchesExpected(`${real} --parent-pid 123`, real),
+      true,
+      "argv keeps the match",
+    );
+    assert.equal(match.matchesExpected("/other/magit-lsp", real), false, "other path stays zero");
+    assert.equal(match.matchesExpected("", real), false, "empty line stays zero");
+    const listing = match.listingOf(`  100 ${link}\n  101 /other/magit-lsp\n`);
+    assert.equal(
+      listing.filter((line) => match.matchesExpected(match.commandOf(line), real)).length,
+      1,
+      "exactly one symlinked line matches",
+    );
+    const failure = match.formatFailure(real, listing);
+    assert.match(failure, new RegExp(real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(failure, /ps listing:/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("executable VSCode e2e paths enforce no-vision policy", noVisionPolicy);
 
 if (failures.length > 0) {
