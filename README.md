@@ -144,7 +144,11 @@ However, adding more client side configuration or plugins allows for richer inte
 
 A plugin-free Neovim configuration is in the docs. The Helix configuration there
 is a reference, not a fully tested client. Typing keys directly in plain mode (no client-side plugin) is
-experimental because it's a bit hacky (it reads text entered into the buffer as key commands), so it's off by default ([plain keys](docs/PLAIN_KEYS.md)).
+optional and off by default: it is experimental because it is a bit hacky (it
+reads text entered into the buffer as key commands). It recovers only implemented,
+non-destructive, bound keys — never in prompts, log selection or the commit
+message — and accepts only narrow single-key edit shapes
+([plain keys](docs/PLAIN_KEYS.md), [client specification](docs/CLIENT_SPEC.md#plain-keys)).
 
 Steel helix, Zed and JetBrains clients are welcome contributions.
 

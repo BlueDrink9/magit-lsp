@@ -401,6 +401,58 @@ handling, are open questions recorded in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
 - Terminal modifier loss, VS Code layout, IME and dead-key limits, and reserved
   editor shortcuts constrain capture. Do not intercept native behavior outside
   the active view or editor focus.
+- A Plain client with no key binding can opt in to reading typed text as keys;
+  see [Plain keys](#plain-keys).
+
+### Plain keys
+
+Plain keys are an optional, off-by-default recovery path for clients that cannot
+bind code actions to keys. The user types ordinary characters into the status
+document, and the server reads each standard `textDocument/didChange` as a key:
+the client sends no new method or capability, only the document changes it
+already sends, and it applies the server's repair edits. Because the displayed
+text is also the input, this is experimental and approximate.
+
+The eligible key set is the active profile's keys bound for the displayed
+document; a chord is sent as its individual steps and runs with the same prompt
+or confirmation as the matching code action. The server accepts exactly three
+net edit shapes from one notification: a single insert; one ranged replace by
+one character; and a delete followed by a one-character insert at the same start
+in the next notification within the pair timeout (250 ms by default,
+`plain.keys.pair_timeout_ms`). Any other shape — a rangeless full-text replace, a
+batched change, a multi-character paste — is refused and repaired without
+running a command. The accepted shapes and their evidence are in the
+[edit-shape evidence](evidence/plain-keys-edit-shapes.md); only
+`batched-changes.jsonl` there is a captured native packet, and it is not an
+accepted shape — every other fixture is a reconstructed test-only input.
+
+Keys arm only in a published status document the server can still match and that
+has not changed since display. A prompt, log-selection or commit-message document
+never arms, so typing in a prompt or the commit editor is ordinary text. A
+successful single key runs its command once, and the typed text is repaired; the
+repair echo does not replay the command.
+
+Eligibility is server-side: only a command that is implemented, non-destructive
+and bound in the active profile runs. Destructive commands (`status.discard`,
+`branch.delete`, `tag.delete`, `reset.hard`, `commit.extend`, `remote.remove`,
+`notes.remove`, and the planned `stash.drop`) are excluded and stay reachable
+only through their explicit code actions. Plain-key recovery adds no confirmation
+of its own and never auto-confirms or skips an existing prompt; a multi-key
+paste, a planned command, and a document that changed since display are refused
+without touching Git.
+
+The policy resolves from the built-in off default, `plain.keys.default`, an exact
+`plain.keys.clients.<clientInfo.name>` entry, and a per-document toggle, in that
+order; a client quirk forbidding keys overrides all of them. The status header
+reports the effective state and its source, and the `Keys: on/off` code action
+toggles only the open document; the toggle survives view-stack changes and is
+discarded when the document closes. There is no repository-level setting.
+Canonical guidance is in [plain key guidance](PLAIN_KEYS.md).
+
+Undo risk: after recovery the server repairs the typed text, but an editor undo
+can restore the pre-repair text, which still contains the typed character. Treat
+the repaired document as authoritative and resync rather than expecting undo to
+replay or revert the command.
 
 ### Reduced clients
 
