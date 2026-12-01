@@ -428,7 +428,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - Done: `f647f1b`
   - Verified: `make test-file FILE=tests/test_magit_lsp.lua` @ `f647f1b` → exit 0 (`ok: lua`); the nav test now retargets backward-from-end to the scanned Untracked section and adds backward-from-hunk coverage for Unstaged. The nearest async-settle regression also passes.
 
-- [ ] **ABSORB-MENU-STATUS — Mark the commit absorb menu row Implemented now that the command is.** `tests/menus.rs::every_planned_menu_action_reports_its_roadmap_and_changes_nothing` fails because the registry lists `commit.absorb` Implemented (`8920b54`) while `src/menus/commit.rs:144` still marks the `b` row Planned `R-4.1`: the pressed set contains `commit.absorb` but the planned-registry set does not. Flip the menu row to Implemented (empty roadmap), keep `commit.absorb-modules` Planned, and regen any snapshots/docs that enumerate the row. test: `make test-rust FILTER="--test menus"` green with no other behavior change.
+- [x] **ABSORB-MENU-STATUS — Mark the commit absorb menu row Implemented now that the command is.** `tests/menus.rs::every_planned_menu_action_reports_its_roadmap_and_changes_nothing` fails because the registry lists `commit.absorb` Implemented (`8920b54`) while `src/menus/commit.rs:144` still marks the `b` row Planned `R-4.1`: the pressed set contains `commit.absorb` but the planned-registry set does not. Flip the menu row to Implemented (empty roadmap), keep `commit.absorb-modules` Planned, and regen any snapshots/docs that enumerate the row. test: `make test-rust FILTER="--test menus"` green with no other behavior change.
+  - **Done:** `6ec3b2c` (menu row Implemented) + `0b94451` (regenerated parity/plain-support).
+  - **Verified:** `make test-rust FILTER="--test menus"` → `ok`; `make registry-docs-check` → `ok`.
 
 ## Audit findings and work order (2026-11-18)
 
