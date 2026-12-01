@@ -52,7 +52,8 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `commit-message.add-signoff` | commit-message | Planned (R-4.2) | — | — | Planned (R-4.2) | Planned (R-4.2) | Planned (R-4.2) | — |
 | `commit-message.history-next` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit-message.history-prev` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
-| `commit.absorb` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
+| `commit.absorb` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `commit.absorb-and-rebase` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `commit.absorb-modules` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.alter` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.amend` | menu-action | Implemented | editDocument | `workspace.applyEdit` | Unavailable — workspace.applyEdit is required | Available | Available | workspace.applyEdit is required |
