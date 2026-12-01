@@ -2799,63 +2799,35 @@ fn dispatched_instant_fixup_conflict_is_left_for_explicit_recovery() {
         ]),
         "{selected}"
     );
-    let mut pending = std::mem::take(&mut server.notifications).into_iter();
-    let mut caller = None;
-    let mut stopped = None;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut actual = Vec::new();
-    let mut render_versions = Vec::new();
-    let readiness_diagnostics = |actual: &[Value], render_versions: &[u64]| {
+    let readiness_diagnostics = |actual: &[Value]| {
+        let render_versions: Vec<u64> = actual
+            .iter()
+            .filter(|message| message["method"] == "view/render")
+            .filter_map(|message| message["params"]["version"].as_u64())
+            .collect();
         format!(
-        "confirm={selected}; selected_oid={target}; selector_ack_version={selector_version}; actual={actual:?}; render_versions={render_versions:?}; HEAD={}; status={}; unmerged={}; rebase_merge={}; rebase_apply={}",
-        tmp.git(&["rev-parse", "HEAD"]).trim(),
-        tmp.git(&["status", "--porcelain"]),
-        tmp.git(&["diff", "--name-only", "--diff-filter=U"]),
-        tmp.path().join(".git/rebase-merge").exists(),
-        tmp.path().join(".git/rebase-apply").exists(),
-    )
+            "confirm={selected}; selected_oid={target}; selector_ack_version={selector_version}; actual={actual:?}; render_versions={render_versions:?}; HEAD={}; status={}; unmerged={}; rebase_merge={}; rebase_apply={}",
+            tmp.git(&["rev-parse", "HEAD"]).trim(),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["diff", "--name-only", "--diff-filter=U"]),
+            tmp.path().join(".git/rebase-merge").exists(),
+            tmp.path().join(".git/rebase-apply").exists(),
+        )
     };
-    while caller.is_none() || stopped.is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "{}",
-            readiness_diagnostics(&actual, &render_versions)
+    let (caller, stopped) = {
+        let mut watch = common::sync_wait::FrameWatch::new(&mut server);
+        let caller = watch.until(
+            "status view/render caller",
+            |message| message["method"] == "view/render" && message["params"]["viewId"] == status,
+            &readiness_diagnostics,
         );
-        let message = if let Some(message) = pending.next() {
-            message
-        } else {
-            server.recv_timeout = deadline.saturating_duration_since(Instant::now());
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.recv()))
-                .unwrap_or_else(|_| panic!("{}", readiness_diagnostics(&actual, &render_versions)))
-        };
-        actual.push(message.clone());
-        if message["method"] == "view/render" {
-            if let Some(version) = message["params"]["version"].as_u64() {
-                render_versions.push(version);
-            }
-        }
-        if message["method"] == "view/render" && message["params"]["viewId"] == status {
-            caller = Some(message.clone());
-        }
-        if message["method"] == "view/effects"
-            && message["params"]["effects"]
-                .as_array()
-                .is_some_and(|effects| {
-                    effects.iter().any(|effect| {
-                        effect["type"] == "message"
-                            && effect["text"].as_str().is_some_and(|text| {
-                                text.starts_with(
-                                    "Instant autosquash stopped during autosquash; marker ",
-                                )
-                            })
-                    })
-                })
-        {
-            stopped = Some(message);
-        }
-    }
-    let caller = caller.unwrap();
-    let stopped = stopped.unwrap();
+        let stopped = watch.until(
+            "Instant autosquash stop effect",
+            |message| common::sync_wait::instant_autosquash_stop(message).is_some(),
+            &readiness_diagnostics,
+        );
+        (caller, stopped)
+    };
     assert!(
         stopped["params"]["effects"]
             .as_array()
@@ -2913,6 +2885,46 @@ fn dispatched_instant_fixup_conflict_is_left_for_explicit_recovery() {
     assert!(server.response_with_id(8)["error"].is_null());
     shutdown_and_exit(&mut server);
     assert!(server.finish(Duration::from_secs(10)).success());
+}
+
+// Negative control for the instant-fixup stall wait: the stall's text only
+// counts at error level on the `view/effects` notification, so an adjacent
+// completion notice, a differently levelled message or another effect type can
+// never satisfy the wait and mask a missing stall.
+#[test]
+fn instant_autosquash_stop_wait_rejects_adjacent_effects() {
+    let exact = "Instant autosquash stopped during autosquash; marker 0123456 retained: \
+                 rebase stopped on a conflict";
+    let effects = |effects: Value| json!({"jsonrpc":"2.0","method":"view/effects","params":{"viewId":"v1:status","effects":effects}});
+    let message = |level: &str, text: &str| json!({"type":"message","level":level,"text":text});
+    assert_eq!(
+        common::sync_wait::instant_autosquash_stop(&effects(json!([message("error", exact)]))),
+        Some(exact)
+    );
+    assert!(
+        common::sync_wait::instant_autosquash_stop(&effects(json!([message(
+            "error",
+            "Instant autosquash completed; marker 0123456 autosquashed"
+        )])))
+        .is_none()
+    );
+    assert!(
+        common::sync_wait::instant_autosquash_stop(&effects(json!([message("warn", exact)])))
+            .is_none()
+    );
+    assert!(common::sync_wait::instant_autosquash_stop(&effects(json!([
+        message("error", "Instant autosquash refused: no target commit"),
+        message("error", "Committing..."),
+    ])))
+    .is_none());
+    assert!(common::sync_wait::instant_autosquash_stop(&effects(json!([
+        json!({"type":"clipboard","text":exact})
+    ])))
+    .is_none());
+    assert!(common::sync_wait::instant_autosquash_stop(
+        &json!({"jsonrpc":"2.0","method":"view/render","params":{"viewId":"v1:status","version":3}})
+    )
+    .is_none());
 }
 
 // Windows draft gate: `EditRegistry::create` is the stub at src/editor.rs:791-794
@@ -2989,63 +3001,35 @@ fn dispatched_instant_fixup_conflict_can_be_resolved_and_continued() {
     server.send(json!({"jsonrpc":"2.0","id":6,"method":"view/invoke","params":{"viewId":selector,"command":"common.confirm","version":selector_version,"cursor":{"line":target_line.expect("target oid"),"column":0}}}));
     let selected = server.response_with_id(6);
     assert!(selected["error"].is_null(), "{selected}");
-    let mut pending = std::mem::take(&mut server.notifications).into_iter();
-    let mut caller = None;
-    let mut stopped = None;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut actual = Vec::new();
-    let mut render_versions = Vec::new();
-    let readiness_diagnostics = |actual: &[Value], render_versions: &[u64]| {
+    let readiness_diagnostics = |actual: &[Value]| {
+        let render_versions: Vec<u64> = actual
+            .iter()
+            .filter(|message| message["method"] == "view/render")
+            .filter_map(|message| message["params"]["version"].as_u64())
+            .collect();
         format!(
-        "confirm={selected}; selected_oid={target}; actual={actual:?}; render_versions={render_versions:?}; HEAD={}; status={}; unmerged={}; rebase_merge={}; rebase_apply={}",
-        tmp.git(&["rev-parse", "HEAD"]).trim(),
-        tmp.git(&["status", "--porcelain"]),
-        tmp.git(&["diff", "--name-only", "--diff-filter=U"]),
-        tmp.path().join(".git/rebase-merge").exists(),
-        tmp.path().join(".git/rebase-apply").exists(),
-    )
+            "confirm={selected}; selected_oid={target}; actual={actual:?}; render_versions={render_versions:?}; HEAD={}; status={}; unmerged={}; rebase_merge={}; rebase_apply={}",
+            tmp.git(&["rev-parse", "HEAD"]).trim(),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["diff", "--name-only", "--diff-filter=U"]),
+            tmp.path().join(".git/rebase-merge").exists(),
+            tmp.path().join(".git/rebase-apply").exists(),
+        )
     };
-    while caller.is_none() || stopped.is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "{}",
-            readiness_diagnostics(&actual, &render_versions)
+    let (caller, stopped) = {
+        let mut watch = common::sync_wait::FrameWatch::new(&mut server);
+        let caller = watch.until(
+            "status view/render caller",
+            |message| message["method"] == "view/render" && message["params"]["viewId"] == status,
+            &readiness_diagnostics,
         );
-        let message = if let Some(message) = pending.next() {
-            message
-        } else {
-            server.recv_timeout = deadline.saturating_duration_since(Instant::now());
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.recv()))
-                .unwrap_or_else(|_| panic!("{}", readiness_diagnostics(&actual, &render_versions)))
-        };
-        actual.push(message.clone());
-        if message["method"] == "view/render" {
-            if let Some(version) = message["params"]["version"].as_u64() {
-                render_versions.push(version);
-            }
-        }
-        if message["method"] == "view/render" && message["params"]["viewId"] == status {
-            caller = Some(message.clone());
-        }
-        if message["method"] == "view/effects"
-            && message["params"]["effects"]
-                .as_array()
-                .is_some_and(|effects| {
-                    effects.iter().any(|effect| {
-                        effect["type"] == "message"
-                            && effect["text"].as_str().is_some_and(|text| {
-                                text.starts_with(
-                                    "Instant autosquash stopped during autosquash; marker ",
-                                )
-                            })
-                    })
-                })
-        {
-            stopped = Some(message);
-        }
-    }
-    let caller = caller.unwrap();
-    let stopped = stopped.unwrap();
+        let stopped = watch.until(
+            "Instant autosquash stop effect",
+            |message| common::sync_wait::instant_autosquash_stop(message).is_some(),
+            &readiness_diagnostics,
+        );
+        (caller, stopped)
+    };
     assert!(
         stopped["params"]["effects"]
             .as_array()

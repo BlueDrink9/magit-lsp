@@ -411,6 +411,120 @@ pub fn assert_absent_before_server(
     log
 }
 
+/// The prefix of the error message an Instant autosquash stall reports.
+///
+/// The producer is `src/server/view_execution.rs`: the `RebaseStopped` outcome
+/// renders `Instant autosquash stopped during {phase}; marker {marker} retained:
+/// {error}` as an error-level `message` effect.
+pub const INSTANT_AUTOSQUASH_STOP_PREFIX: &str = "Instant autosquash stopped during";
+
+/// The stall text carried by `frame`, if `frame` is the Instant autosquash stop.
+///
+/// Only a `view/effects` notification with a `message` effect at `error` level
+/// whose text starts with [`INSTANT_AUTOSQUASH_STOP_PREFIX`] qualifies, so
+/// adjacent feedback (a completion notice, a warning, or the same text carried
+/// by another effect type) can never satisfy a wait on this event.
+pub fn instant_autosquash_stop(frame: &Value) -> Option<&str> {
+    if frame["method"] != "view/effects" {
+        return None;
+    }
+    frame["params"]["effects"]
+        .as_array()?
+        .iter()
+        .find_map(|effect| {
+            (effect["type"] == "message"
+                && effect["level"] == "error"
+                && effect["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(INSTANT_AUTOSQUASH_STOP_PREFIX)))
+            .then(|| effect["text"].as_str())
+            .flatten()
+        })
+}
+
+/// The hang guard for a caller-driven positive-event wait on a raw server.
+///
+/// A wait returns the moment its event arrives, so this bounds only a genuine
+/// stall on a loaded runner. It is named here instead of written at a call site
+/// so a wait can never quietly turn into a timing assertion.
+pub const FRAME_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A positive-event wait over a raw [`TestServer`]'s frame stream.
+///
+/// Frames the server already queued in [`TestServer::notifications`] are fed
+/// first (a live receive alone would lose them), then live frames are received,
+/// each appended to [`FrameWatch::observed`] in arrival order so the caller can
+/// report readiness state when the hang guard expires. One watch covers several
+/// [`FrameWatch::until`] conditions under a single hang guard.
+pub struct FrameWatch<'a> {
+    server: &'a mut TestServer,
+    pending: std::vec::IntoIter<Value>,
+    observed: Vec<Value>,
+    deadline: std::time::Instant,
+}
+
+impl<'a> FrameWatch<'a> {
+    /// Start a wait on `server`, taking the frames it already queued.
+    pub fn new(server: &'a mut TestServer) -> Self {
+        let pending = std::mem::take(&mut server.notifications).into_iter();
+        Self {
+            server,
+            pending,
+            observed: Vec::new(),
+            deadline: std::time::Instant::now() + FRAME_HANG_GUARD,
+        }
+    }
+
+    /// Frames observed so far, in arrival order.
+    pub fn observed(&self) -> &[Value] {
+        &self.observed
+    }
+
+    /// Wait for a frame `accept` selects and return it.
+    ///
+    /// `step` labels the awaited event in the server's own receive diagnostics.
+    /// If the hang guard expires, `describe` renders the caller's readiness
+    /// report over [`FrameWatch::observed`] and the server's stderr tail is
+    /// appended, so a genuine stall names the state it stopped in.
+    #[track_caller]
+    pub fn until(
+        &mut self,
+        step: &str,
+        accept: impl Fn(&Value) -> bool,
+        describe: impl Fn(&[Value]) -> String,
+    ) -> Value {
+        loop {
+            let frame = match self.pending.next() {
+                Some(frame) => Some(frame),
+                None => {
+                    let remaining = self
+                        .deadline
+                        .saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        None
+                    } else {
+                        self.server.await_step = Some(step.to_string());
+                        self.server.try_recv_within(remaining)
+                    }
+                }
+            };
+            if let Some(frame) = frame {
+                self.observed.push(frame.clone());
+                if accept(&frame) {
+                    return frame;
+                }
+                continue;
+            }
+            assert!(
+                std::time::Instant::now() < self.deadline,
+                "no {step} frame within {FRAME_HANG_GUARD:?}\n{}\nserver stderr:\n{}",
+                describe(&self.observed),
+                self.server.stderr_text(),
+            );
+        }
+    }
+}
+
 /// A named server spawn recipe for synchronization-sensitive tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnProfile {
