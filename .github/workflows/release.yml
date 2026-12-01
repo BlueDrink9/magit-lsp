@@ -389,15 +389,24 @@ jobs:
       - name: Run artifact functional suites
         id: rust-functional
         run: |
+          phase=prepare
+          trap 'status=$?; echo "::error::functional phase ${phase} failed with exit code ${status}"' ERR
           handoff="$RUNNER_TEMP/native-functional-candidate/native-candidate.json"
           archive=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"])' "$handoff"); manifest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest"])' "$handoff")
           name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["target"])' "$handoff"); mkdir -p "$RUNNER_TEMP/native-functional-bin"; tar -xzf "$archive" -C "$RUNNER_TEMP/native-functional-bin"
           binary=$(find "$RUNNER_TEMP/native-functional-bin" -type f -name 'magit-lsp*' -perm -u+x -print -quit); expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["executable_sha256"])' "$manifest")
+          phase=sha-precheck
           before=$(shasum -a 256 "$binary" | awk '{print $1}'); test "$before" = "$expected"; echo '{"ok":false,"phase":"rust-functional"}' > "$RUNNER_TEMP/native-functional-evidence.json"
+          phase=rust-suites
           make_bin=$(command -v make)
           nix develop --no-update-lock-file .#release-native -c "$make_bin" test-rust-artifact MAGIT_LSP_BIN="$binary" FILTER="--test server_async --test editor_bridge --test rebase_interactive" > "$RUNNER_TEMP/native-functional-rust.log" 2>&1
+          phase=neovim-scenarios
           nix develop --no-update-lock-file .#release-acceptance -c "$make_bin" native-neovim-artifact-check MAGIT_LSP_BIN="$binary" > "$RUNNER_TEMP/native-functional-neovim.log" 2>&1
-          after=$(shasum -a 256 "$binary" | awk '{print $1}'); test "$after" = "$expected"; if grep -E '([0-9]+ ignored|skipped)' "$RUNNER_TEMP/native-functional-rust.log" "$RUNNER_TEMP/native-functional-neovim.log"; then exit 1; fi
+          phase=sha-recheck
+          after=$(shasum -a 256 "$binary" | awk '{print $1}'); test "$after" = "$expected"
+          phase=skip-grep
+          if grep -E '([0-9]+ ignored|skipped)' "$RUNNER_TEMP/native-functional-rust.log" "$RUNNER_TEMP/native-functional-neovim.log"; then echo '::error::functional phase skip-grep found ignored or skipped suites'; exit 1; fi
+          phase=evidence
           printf '{"ok":true,"target":"%s","executable_sha256":"%s","before_sha256":"%s","after_sha256":"%s","rust_suites":["server_async","editor_bridge","rebase_interactive"],"neovim_scenarios":["status-basics.scn","commit-message-editor.scn"],"cleanup":"make targets completed"}\n' "$name" "$expected" "$before" "$after" > "$RUNNER_TEMP/native-functional-evidence.json"
 
       - name: Upload functional evidence

@@ -9,7 +9,7 @@ use common::stdio::*;
 use common::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -130,10 +130,65 @@ trait EditorBridgeServer {
     fn respond_prompt(&mut self, id: i64, prompt_id: &str, cancelled: bool, value: Value);
 }
 
+/// How many stderr lines the socket wait failure shows before the full log.
+const SOCKET_STDERR_TAIL_LINES: usize = 40;
+
+/// Describe why the server never reported a bridge socket: how long the wait
+/// lasted, whether the process was still alive and a bounded stderr tail,
+/// followed by the whole log.
+fn socket_wait_failure(elapsed: Duration, exit: Option<ExitStatus>, log: &str) -> String {
+    let liveness = match exit {
+        Some(status) => format!("the server exited during the wait: {status}"),
+        None => "the server was still running when the wait expired".to_string(),
+    };
+    let tail = log
+        .lines()
+        .rev()
+        .take(SOCKET_STDERR_TAIL_LINES)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "the server did not report a bridge socket after waiting {elapsed:?}; {liveness}\nlast {SOCKET_STDERR_TAIL_LINES} stderr lines:\n{tail}\nfull server stderr:\n{log}"
+    )
+}
+
+#[test]
+fn socket_wait_failure_names_elapsed_liveness_and_bounded_stderr_tail() {
+    let log = (0..SOCKET_STDERR_TAIL_LINES * 2)
+        .map(|line| format!("stderr line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let message = socket_wait_failure(Duration::from_secs(20), None, &log);
+    assert!(
+        message.starts_with("the server did not report a bridge socket after waiting 20s"),
+        "the failure message must name the elapsed wait: {message}"
+    );
+    assert!(
+        message.contains("the server was still running when the wait expired"),
+        "the failure message must report the server's liveness: {message}"
+    );
+    let tail = message
+        .split_once("last 40 stderr lines:\n")
+        .expect("the failure message must show a bounded stderr tail")
+        .1;
+    assert!(
+        tail.starts_with(&format!("stderr line {SOCKET_STDERR_TAIL_LINES}\n")),
+        "the bounded tail must keep only the last {SOCKET_STDERR_TAIL_LINES} lines: {message}"
+    );
+    assert!(
+        message.ends_with(&format!("full server stderr:\n{log}")),
+        "the failure message must still append the full log: {message}"
+    );
+}
+
 impl EditorBridgeServer for TestServer {
     /// The bridge socket path, from the server's startup log.
     fn socket_path(&mut self) -> PathBuf {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(20);
         loop {
             let log = self.stderr_text();
             if let Some(path) = log.lines().find_map(|line| {
@@ -142,10 +197,12 @@ impl EditorBridgeServer for TestServer {
             }) {
                 return PathBuf::from(path);
             }
-            assert!(
-                Instant::now() < deadline,
-                "the server did not report a bridge socket:\n{log}"
-            );
+            if Instant::now() >= deadline {
+                panic!(
+                    "{}",
+                    socket_wait_failure(started.elapsed(), self.try_wait(), &log)
+                );
+            }
             thread::sleep(Duration::from_millis(20));
         }
     }
