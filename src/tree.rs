@@ -8,11 +8,12 @@
 use crate::docstore::Encoding;
 use lsp_types::{
     DocumentLink, DocumentSymbol, FoldingRange, FoldingRangeKind, Location, Position, Range,
-    SymbolKind,
+    SymbolKind, Uri,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::str::FromStr;
 
 /// Stable identity of a node, derived from what the node is, never its position.
 pub type NodeId = String;
@@ -248,13 +249,25 @@ pub struct Symbol {
     pub children: Vec<Symbol>,
 }
 
-/// A clickable range, currently used for file paths.
+/// Where a clickable range leads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum LinkTarget {
+    /// A worktree file path, relative to the repository root.
+    File(String),
+    /// A commit's full object ID; its revision view.
+    Revision(String),
+    /// A ref decoration label and the full object ID of the commit it names.
+    Ref { name: String, oid: String },
+}
+
+/// A clickable range: a worktree file, a commit or a ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub line: usize,
     pub start: usize,
     pub length: usize,
-    pub path: String,
+    pub target: LinkTarget,
 }
 
 /// A rendered view: text plus its structure.
@@ -446,7 +459,11 @@ impl Tree {
         self.document_links_with_encoding(repo_root, Encoding::Utf16)
     }
 
-    /// The tree's file links encoded in the negotiated position unit.
+    /// The tree's links encoded in the negotiated position unit.
+    ///
+    /// A file link targets its worktree file. A commit or ref link targets the
+    /// revision view named by the commit's full object ID; the ref's own OID is
+    /// the commit it decorates, never the eight-character display prefix.
     pub fn document_links_with_encoding(
         &self,
         repo_root: &str,
@@ -455,17 +472,46 @@ impl Tree {
         self.links
             .iter()
             .filter_map(|link| {
+                let (target, tooltip) = self.link_destination(repo_root, &link.target)?;
                 Some(DocumentLink {
                     range: self.link_range(link, encoding),
-                    target: Some(crate::file_uri::uri_for_repo_path(
-                        Path::new(repo_root),
-                        &link.path,
-                    )?),
-                    tooltip: Some(link.path.clone()),
+                    target: Some(target),
+                    tooltip: Some(tooltip),
                     data: None,
                 })
             })
             .collect()
+    }
+
+    /// The URI and tooltip a [`LinkTarget`] resolves to.
+    fn link_destination(&self, repo_root: &str, target: &LinkTarget) -> Option<(Uri, String)> {
+        match target {
+            LinkTarget::File(path) => Some((
+                crate::file_uri::uri_for_repo_path(Path::new(repo_root), path)?,
+                path.clone(),
+            )),
+            LinkTarget::Revision(oid) => {
+                Some((revision_uri(oid)?, format!("Revision {}", short_oid(oid))))
+            }
+            LinkTarget::Ref { name, oid } => {
+                Some((revision_uri(oid)?, format!("{name} → {}", short_oid(oid))))
+            }
+        }
+    }
+
+    /// The link whose range contains `position`, with that range.
+    pub fn point_link(
+        &self,
+        position: Position,
+        encoding: Encoding,
+    ) -> Option<(LinkTarget, Range)> {
+        self.links.iter().find_map(|link| {
+            let range = self.link_range(link, encoding);
+            (range.start.line == position.line
+                && position.character >= range.start.character
+                && position.character < range.end.character)
+                .then(|| (link.target.clone(), range))
+        })
     }
 
     /// Where the real file for `position` is, as a `definition` location.
@@ -611,11 +657,9 @@ impl Tree {
     fn selection_range(&self, symbol: &Symbol, encoding: Encoding) -> Range {
         let line = symbol.start_line;
         if symbol.kind == "file" {
-            if let Some(link) = self
-                .links
-                .iter()
-                .find(|link| link.line == line && link.path == symbol.name)
-            {
+            if let Some(link) = self.links.iter().find(|link| {
+                link.line == line && link.target == LinkTarget::File(symbol.name.clone())
+            }) {
                 return self.link_range(link, encoding);
             }
         }
@@ -649,6 +693,19 @@ impl Tree {
             .map(|text| column_len(text, encoding))
             .unwrap_or(0)
     }
+}
+
+/// The URI identifying the revision view for the full commit `oid`.
+///
+/// The object ID is the identity, so the same commit names the same view
+/// regardless of which rendered prefix an editor displays.
+fn revision_uri(oid: &str) -> Option<Uri> {
+    Uri::from_str(&format!("magit://revision/{oid}")).ok()
+}
+
+/// The eight-character commit prefix used in rendered text.
+fn short_oid(oid: &str) -> &str {
+    &oid[..oid.len().min(8)]
 }
 
 /// The LSP symbol kind for a tree symbol kind.

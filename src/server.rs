@@ -19,9 +19,9 @@ use crate::{Error, Result};
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::request::Request as LspRequest;
 use lsp_types::{
-    DocumentLinkOptions, FoldingRangeProviderCapability, OneOf, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensResult, SemanticTokensServerCapabilities,
-    ServerCapabilities,
+    DocumentLinkOptions, FoldingRangeProviderCapability, HoverProviderCapability, OneOf,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensResult,
+    SemanticTokensServerCapabilities, ServerCapabilities,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -2256,6 +2256,7 @@ fn capabilities(encoding: Encoding) -> Result<Value> {
             resolve_provider: Some(false),
             work_done_progress_options: Default::default(),
         }),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
@@ -2310,6 +2311,7 @@ fn is_request_method(method: &str) -> bool {
             | "textDocument/documentSymbol"
             | "textDocument/definition"
             | "textDocument/documentLink"
+            | "textDocument/hover"
             | "textDocument/foldingRange"
             | "textDocument/semanticTokens/full"
             | ViewOpenRequest::METHOD

@@ -1,7 +1,7 @@
 //! Cached, server-rendered Git history and commit selection metadata.
 
 use crate::git::{GitCommit, GitLogOptions, GitLogPage, GitLogRow, GitRepo};
-use crate::tree::{LineNode, Node, NodeKind, Token, Tree};
+use crate::tree::{LineNode, Link, LinkTarget, Node, NodeKind, Token, Tree};
 use crate::view::{Ctx, Scope, View, ViewKind};
 use crate::Result;
 use std::collections::HashSet;
@@ -315,10 +315,25 @@ fn render(
 fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
     let id = format!("log:commit:{}", c.oid);
     let n = tree.lines.len();
+    // One span per decoration so each ref is clickable on its own name; the
+    // commit's full object ID is the target, never the eight-character prefix.
+    let mut decoration_spans: Vec<(usize, usize, &str)> = Vec::new();
     let decorations = if c.decorations.is_empty() {
         String::new()
     } else {
-        format!(" ({})", c.decorations.join(", "))
+        let mut rendered = String::from(" (");
+        let mut offset = 2;
+        for (index, decoration) in c.decorations.iter().enumerate() {
+            if index > 0 {
+                rendered.push_str(", ");
+                offset += 2;
+            }
+            decoration_spans.push((offset, decoration.len(), decoration.as_str()));
+            rendered.push_str(decoration);
+            offset += decoration.len();
+        }
+        rendered.push(')');
+        rendered
     };
     let mark = if show_marks {
         if marked {
@@ -357,6 +372,24 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
         token_type: "identifier".into(),
         modifiers: Vec::new(),
     });
+    tree.links.push(Link {
+        line: n,
+        start: hash_start,
+        length: 8.min(c.oid.len()),
+        target: LinkTarget::Revision(c.oid.clone()),
+    });
+    let hash_end = hash_start + 8.min(c.oid.len());
+    for (offset, length, name) in decoration_spans {
+        tree.links.push(Link {
+            line: n,
+            start: hash_end + offset,
+            length,
+            target: LinkTarget::Ref {
+                name: name.to_string(),
+                oid: c.oid.clone(),
+            },
+        });
+    }
     if !decorations.is_empty() {
         let start = hash_start + 8.min(c.oid.len());
         tree.tokens.push(Token {

@@ -219,6 +219,49 @@ async fn dispatch_response(
     }
 }
 
+/// A hover for the link under `position`, when it names a commit or a ref.
+///
+/// The body comes from the Git boundary's revision detail, so the displayed
+/// summary is authoritative even when the rendered row only shows a prefix.
+/// File links and positions without a link produce no hover.
+fn hover_at(
+    tree: &Tree,
+    repo_path: &str,
+    position: lsp_types::Position,
+    encoding: Encoding,
+) -> Option<lsp_types::Hover> {
+    let (target, range) = tree.point_link(position, encoding)?;
+    let (heading, oid) = match target {
+        crate::tree::LinkTarget::Revision(oid) => (format!("Commit {}", short_oid(&oid)), oid),
+        crate::tree::LinkTarget::Ref { name, oid } => {
+            (format!("Ref {name} → {}", short_oid(&oid)), oid)
+        }
+        crate::tree::LinkTarget::File(_) => return None,
+    };
+    let detail = crate::git::GitRepo::open(repo_path)
+        .ok()?
+        .revision_detail(&oid)
+        .ok()?;
+    let value = format!(
+        "**{heading}**\n\n{}\n\n{}\n\n{}",
+        detail.author,
+        detail.date,
+        detail.message.trim_end()
+    );
+    Some(lsp_types::Hover {
+        contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+            kind: lsp_types::MarkupKind::Markdown,
+            value,
+        }),
+        range: Some(range),
+    })
+}
+
+/// The eight-character commit prefix used in rendered text.
+fn short_oid(oid: &str) -> &str {
+    &oid[..oid.len().min(8)]
+}
+
 fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
     let params = request.params.clone();
     match request.method.as_str() {
@@ -495,6 +538,29 @@ fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
                 return Ok(Dispatched::value(Value::Null));
             };
             Ok(Dispatched::value(serde_json::to_value(links)?))
+        }
+        "textDocument/hover" => {
+            let p: lsp_types::HoverParams = from_params(params)?;
+            let position = p.text_document_position_params;
+            let uri = position.text_document.uri.as_str();
+            if shared.is_text_uri(uri) {
+                return Ok(Dispatched::value(Value::Null));
+            }
+            let hover = if is_plain_provider_uri(shared, uri) {
+                let encoding = shared
+                    .client
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .encoding;
+                plain_provider_snapshot(shared, uri)
+                    .and_then(|(tree, repo, _)| hover_at(&tree, &repo, position.position, encoding))
+            } else {
+                tree_for_positional_request(shared, uri).and_then(|tree| {
+                    let repo = shared.repo_for_uri(uri)?;
+                    hover_at(&tree, &repo, position.position, Encoding::Utf16)
+                })
+            };
+            Ok(Dispatched::value(serde_json::to_value(hover)?))
         }
         "textDocument/foldingRange" => {
             let p: lsp_types::FoldingRangeParams = from_params(params)?;

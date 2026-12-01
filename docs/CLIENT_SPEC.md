@@ -283,13 +283,14 @@ not forwarding unrestricted keys or menus.
 
 - **Advertised and implemented:** `textDocument/documentSymbol` (document
   outline), `textDocument/definition` (tree-backed definition and navigation),
-  `textDocument/documentLink` (links; no resolve), `textDocument/foldingRange`
+  `textDocument/documentLink` (links; no resolve), `textDocument/hover` (commit
+  summary on a hash, ref target on a ref), `textDocument/foldingRange`
   and `textDocument/semanticTokens/full` (full only; no range or delta).
 - **Shared by both presentations:** those providers, plus advertised code
   actions, the `magit.command` execute command, and document synchronization.
   Plain code actions and commands are implemented semantic-action dispatch, not
   future targets.
-- **Not implemented:** completion, hover, references, rename, diagnostics,
+- **Not implemented:** completion, references, rename, diagnostics,
   formatting, document-link resolve, and semantic-token range or delta. Plain
   completion candidates and broader Git and workflow providers remain target
   work. Optional providers are not prerequisites for basic status and staging.

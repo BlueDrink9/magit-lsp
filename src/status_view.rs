@@ -8,7 +8,8 @@ use crate::git::{
 };
 use crate::patch::Hunk;
 use crate::tree::{
-    last_nonblank, LineNode, Link, Node, NodeKind, Symbol, Token, Tree, Visibility, VisibilityState,
+    last_nonblank, LineNode, Link, LinkTarget, Node, NodeKind, Symbol, Token, Tree, Visibility,
+    VisibilityState,
 };
 use crate::view::{Ctx, Scope, StatusHint, View, ViewKind, VisibilityCommand};
 use crate::Result;
@@ -1731,7 +1732,7 @@ where
             line,
             start: path_start,
             length: file.path.len(),
-            path: file.path.clone(),
+            target: LinkTarget::File(file.path.clone()),
         });
 
         if self.visibility.is_expanded(&file_id) {

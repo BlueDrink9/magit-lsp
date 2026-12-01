@@ -85,9 +85,10 @@ that is neither printable nor a clipboard shortcut; it logs that client limit,
 and declaring basic modifier fidelity does not change replay capability.
 
 Current shared Rich/Plain providers are document symbols, definition, document
-links (no resolve), folding ranges, full semantic tokens, code actions, and the
+links (no resolve), hover on commit hashes and refs, folding ranges, full
+semantic tokens, code actions, and the
 `magit.command` execute command; document synchronization is also advertised.
-There are no completion, hover, references, rename, or diagnostics providers.
+There are no completion, references, rename, or diagnostics providers.
 Plain code actions/commands dispatch semantic actions over standard LSP; they
 are current behavior, not future targets. Plain completion candidates, Git
 discovery, mutation validation, commit-file paths, and helper lifecycle remain
