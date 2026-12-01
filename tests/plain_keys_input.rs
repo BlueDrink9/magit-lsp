@@ -203,6 +203,154 @@ fn t034_profiles_have_direct_outcomes() {
     }
 }
 
+#[test]
+fn one_net_edit_per_notification_and_complex_marking() {
+    // One didChange with two ordered ranges composes their text but is Complex.
+    let batched = derive_edit(
+        "ab",
+        1,
+        2,
+        &[change((0, 1), (0, 1), "x"), change((0, 2), (0, 2), "y")],
+        Encoding::Utf8,
+    );
+    assert_eq!(batched.version_before, 1);
+    assert_eq!(batched.version_after, 2);
+    assert_eq!(batched.pre_hash, text_hash("ab"));
+    assert_eq!(batched.resulting_hash, text_hash("axyb"));
+    assert!(batched.complex);
+    assert_eq!(batched.pre_range, None);
+    assert_eq!(batched.inserted, "xy");
+    let mut state = State::Ready;
+    assert_eq!(
+        classify(&mut state, batched, 0, 250),
+        Outcome::Reject { repair: true }
+    );
+    // A rangeless change resolves through its common prefix and suffix.
+    let rangeless = derive_edit(
+        "abcd",
+        2,
+        3,
+        &[Change {
+            start: None,
+            end: None,
+            text: "abxcd".into(),
+        }],
+        Encoding::Utf8,
+    );
+    assert!(!rangeless.complex);
+    assert_eq!(rangeless.pre_range, None);
+    assert_eq!(rangeless.inserted, "x");
+    // It has no submitted position, so it is still refused.
+    assert_eq!(
+        classify(&mut state, rangeless, 0, 250),
+        Outcome::Reject { repair: true }
+    );
+    // A single resolvable range keeps its submitted payload and position.
+    let single = derive_edit(" a", 3, 4, &[change((0, 0), (0, 1), "s")], Encoding::Utf8);
+    assert!(!single.complex);
+    assert_eq!(single.pre_range, Some(((0, 0), (0, 1))));
+    assert_eq!(single.inserted, "s");
+}
+
+#[test]
+fn unrelated_insert_never_pairs_with_a_pending_deletion() {
+    let mut state = State::Ready;
+    let deletion = derive_edit("abc", 1, 2, &[change((0, 1), (0, 2), "")], Encoding::Utf16);
+    assert_eq!(classify(&mut state, deletion, 100, 250), Outcome::Wait);
+    // Version and start agree, but the snapshot text is not the deleted state.
+    let unrelated = derive_edit("abd", 2, 3, &[change((0, 1), (0, 1), "x")], Encoding::Utf16);
+    assert_eq!(unrelated.pre_range.map(|r| r.0), Some((0, 1)));
+    assert_eq!(
+        classify(&mut state, unrelated, 200, 250),
+        Outcome::Reject { repair: true }
+    );
+    let deletion = derive_edit("abc", 3, 4, &[change((0, 1), (0, 2), "")], Encoding::Utf16);
+    assert_eq!(classify(&mut state, deletion, 300, 250), Outcome::Wait);
+    // A related-text insert at another start is not the same deletion.
+    let elsewhere = derive_edit("ac", 4, 5, &[change((0, 0), (0, 0), "x")], Encoding::Utf16);
+    assert_eq!(
+        classify(&mut state, elsewhere, 320, 250),
+        Outcome::Reject { repair: true }
+    );
+}
+
+#[test]
+fn names_printable_keys_and_maps_line_endings() {
+    assert_eq!(key_name(' '), Some("Space".into()));
+    assert_eq!(key_name('+'), Some("Plus".into()));
+    for c in ['a', 'Z', '1', '-', '?', 'é', '😀'] {
+        assert_eq!(key_name(c), Some(c.to_string()));
+    }
+    assert_eq!(key_name('\n'), None);
+    assert_eq!(key_name('\t'), None);
+    assert_eq!(inclusive_lines(2, 4, 0), (2, 3));
+    assert_eq!(inclusive_lines(2, 4, 3), (2, 4));
+    assert_eq!(inclusive_lines(3, 3, 0), (3, 3));
+    let mut state = State::Ready;
+    let space = derive_edit("ab", 1, 2, &[change((0, 1), (0, 1), " ")], Encoding::Utf8);
+    assert_eq!(
+        classify(&mut state, space, 0, 250),
+        Outcome::Accept("Space".into())
+    );
+    let plus = derive_edit("ab", 2, 3, &[change((0, 1), (0, 1), "+")], Encoding::Utf8);
+    assert_eq!(
+        classify(&mut state, plus, 0, 250),
+        Outcome::Accept("Plus".into())
+    );
+}
+
+#[test]
+fn multibyte_crlf_newline_and_col_zero_deletions() {
+    // UTF-16 counts an astral character as two code units.
+    let mut state = State::Ready;
+    let deletion = derive_edit("😀a", 1, 2, &[change((0, 2), (0, 3), "")], Encoding::Utf16);
+    assert_eq!(classify(&mut state, deletion, 0, 250), Outcome::Wait);
+    let insertion = derive_edit("😀", 2, 3, &[change((0, 2), (0, 2), "x")], Encoding::Utf16);
+    assert_eq!(
+        classify(&mut state, insertion, 10, 250),
+        Outcome::Accept("x".into())
+    );
+    // UTF-32 counts scalar values.
+    let mut state = State::Ready;
+    let deletion = derive_edit("😀a", 1, 2, &[change((0, 1), (0, 2), "")], Encoding::Utf32);
+    assert_eq!(classify(&mut state, deletion, 0, 250), Outcome::Wait);
+    let insertion = derive_edit("😀", 2, 3, &[change((0, 1), (0, 1), "x")], Encoding::Utf32);
+    assert_eq!(
+        classify(&mut state, insertion, 10, 250),
+        Outcome::Accept("x".into())
+    );
+    // CRLF text keeps columns inside the line.
+    let mut state = State::Ready;
+    let insertion = derive_edit(
+        "a\r\nb",
+        1,
+        2,
+        &[change((1, 0), (1, 0), "x")],
+        Encoding::Utf8,
+    );
+    assert_eq!(
+        classify(&mut state, insertion, 0, 250),
+        Outcome::Accept("x".into())
+    );
+    // A newline-only range is not a key insertion.
+    let newline = derive_edit("a", 1, 2, &[change((0, 1), (0, 1), "\n")], Encoding::Utf8);
+    assert_eq!(
+        classify(&mut state, newline, 0, 250),
+        Outcome::Reject { repair: true }
+    );
+    // A deletion ending at column 0 ends on the previous line and pairs.
+    let mut state = State::Ready;
+    let deletion = derive_edit("a\nb", 1, 2, &[change((0, 1), (1, 0), "")], Encoding::Utf8);
+    assert_eq!(deletion.pre_range, Some(((0, 1), (1, 0))));
+    assert_eq!(inclusive_lines(0, 1, 0), (0, 0));
+    assert_eq!(classify(&mut state, deletion, 0, 250), Outcome::Wait);
+    let insertion = derive_edit("ab", 2, 3, &[change((0, 1), (0, 1), "x")], Encoding::Utf8);
+    assert_eq!(
+        classify(&mut state, insertion, 10, 250),
+        Outcome::Accept("x".into())
+    );
+}
+
 fn offset_for_test(text: &str, pos: (u32, u32)) -> usize {
     text.split_inclusive('\n')
         .take(pos.0 as usize)

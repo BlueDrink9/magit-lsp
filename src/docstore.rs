@@ -163,7 +163,8 @@ impl DocStore {
     }
 }
 
-fn offset(text: &str, pos: (u32, u32), encoding: Encoding) -> Option<usize> {
+/// Resolve a negotiated-encoding line/column position to a byte offset.
+pub(crate) fn offset(text: &str, pos: (u32, u32), encoding: Encoding) -> Option<usize> {
     let mut line_start = 0;
     for _ in 0..pos.0 {
         let tail = text.get(line_start..)?;

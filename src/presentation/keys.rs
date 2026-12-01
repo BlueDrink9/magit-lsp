@@ -1,5 +1,5 @@
 //! Pure classification of Plain-presentation edits as key input.
-use crate::docstore::{Change, Encoding};
+use crate::docstore::{offset, Change, Encoding};
 use crate::{
     commands::{Command, CommandStatus},
     keymap::Keymap,
@@ -23,6 +23,8 @@ pub struct NetEdit {
     pub inserted: String,
     /// Whether the authoritative tree identifies the edited line as a header.
     pub header: bool,
+    /// Whether the notification is not one resolvable range or rangeless diff.
+    pub complex: bool,
 }
 
 /// State of a plain key edit classifier.
@@ -202,11 +204,14 @@ pub fn derive_edit(
             }
             (None, None) => {
                 result.clone_from(&c.text);
-                complex = true
             }
             _ => complex = true,
         }
     }
+    // Only one submitted change that resolves to a range, or one rangeless
+    // change compared by its common prefix and suffix, is a single net edit.
+    // Batched or malformed change sets are Complex and cannot be a key.
+    let complex = complex || changes.len() != 1;
     // A supported single ranged change is keyed by its submitted payload: a
     // whole-document delta can trim overlapping prefix/suffix text and turn a
     // multi-character replacement into an unintended single key.
@@ -223,36 +228,10 @@ pub fn derive_edit(
         pre_range: range,
         inserted,
         header: false,
+        complex,
     }
 }
 
-fn offset(s: &str, p: (u32, u32), enc: Encoding) -> Option<usize> {
-    let mut line_start = 0;
-    for _ in 0..p.0 {
-        line_start = s[line_start..].find('\n').map(|i| line_start + i + 1)?;
-    }
-    let tail = &s[line_start..];
-    let line = tail.split('\n').next()?;
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let mut units = 0;
-    let mut bytes = 0;
-    for c in line.chars() {
-        if units == p.1 {
-            return Some(line_start + bytes);
-        }
-        let n = match enc {
-            Encoding::Utf8 => c.len_utf8() as u32,
-            Encoding::Utf16 => c.len_utf16() as u32,
-            Encoding::Utf32 => 1,
-        };
-        if units + n > p.1 {
-            return None;
-        }
-        units += n;
-        bytes += c.len_utf8();
-    }
-    (units == p.1).then_some(line_start + bytes)
-}
 fn delta(a: &str, b: &str) -> String {
     let aa: Vec<char> = a.chars().collect();
     let bb: Vec<char> = b.chars().collect();
@@ -297,6 +276,10 @@ pub fn classify(state: &mut State, edit: NetEdit, now_ms: u64, timeout_ms: u64) 
         return Outcome::Reject { repair: true };
     }
     if edit.header {
+        *state = State::Ready;
+        return Outcome::Reject { repair: true };
+    }
+    if edit.complex {
         *state = State::Ready;
         return Outcome::Reject { repair: true };
     }
