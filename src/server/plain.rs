@@ -1159,11 +1159,11 @@ const DRAFT_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// Deadline for the client to answer a Plain commit draft template edit.
 ///
-/// `MAGIT_LSP_DRAFT_DELIVERY_TIMEOUT_MS` overrides the default so tests can
-/// treat an unanswered delivery as failed without a production-length wait.
+/// `MAGIT_LSP_DRAFT_DELIVERY_TIMEOUT_MS` overrides the default in debug and
+/// test builds so tests can treat an unanswered delivery as failed without a
+/// production-length wait; a release build ignores it.
 fn draft_delivery_timeout() -> std::time::Duration {
-    std::env::var("MAGIT_LSP_DRAFT_DELIVERY_TIMEOUT_MS")
-        .ok()
+    crate::cli::test_only_env("MAGIT_LSP_DRAFT_DELIVERY_TIMEOUT_MS")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(std::time::Duration::from_millis)
         .unwrap_or(DRAFT_DELIVERY_TIMEOUT)
@@ -1171,11 +1171,11 @@ fn draft_delivery_timeout() -> std::time::Duration {
 
 /// Deadline for the client to open a Plain commit draft.
 ///
-/// `MAGIT_LSP_DRAFT_OPEN_TIMEOUT_MS` overrides the default so tests can expire a
-/// run deterministically without a production-length wait.
+/// `MAGIT_LSP_DRAFT_OPEN_TIMEOUT_MS` overrides the default in debug and test
+/// builds so tests can expire a run deterministically without a
+/// production-length wait; a release build ignores it.
 fn draft_open_timeout() -> std::time::Duration {
-    std::env::var("MAGIT_LSP_DRAFT_OPEN_TIMEOUT_MS")
-        .ok()
+    crate::cli::test_only_env("MAGIT_LSP_DRAFT_OPEN_TIMEOUT_MS")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(std::time::Duration::from_millis)
         .unwrap_or(DRAFT_OPEN_TIMEOUT)

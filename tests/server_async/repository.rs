@@ -1152,6 +1152,10 @@ fn server_rejects_unsupported_presentation_modes() {
 #[test]
 fn view_open_pushes_a_keymap_and_view_key_round_trips_over_stdio() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
@@ -1615,6 +1619,10 @@ fn a_config_reload_repushes_the_view_keymap() {
 #[test]
 fn discard_prompt_cancellation_changed_content_and_closed_view_never_mutate() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     for mode in ["cancel", "changed", "closed"] {
         let (tmp, _repo) = RepoFixture::new()
             .commit("init", [("f.txt", TEN_LINES)])
