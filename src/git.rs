@@ -367,6 +367,17 @@ pub struct RefEntry {
     pub oid: String,
 }
 
+/// One HEAD reflog entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflogEntry {
+    /// Object ID of the commit the entry records.
+    pub oid: String,
+    /// Reflog selector, e.g. `HEAD@{0}`; a display label, not an identity.
+    pub selector: String,
+    /// Subject of the operation the reflog entry records.
+    pub subject: String,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -2845,6 +2856,39 @@ impl GitRepo {
                     full_name,
                     name,
                     oid,
+                })
+            })
+            .collect())
+    }
+
+    /// Every HEAD reflog entry, newest first.
+    ///
+    /// Each entry carries the full commit object ID so callers open revisions by
+    /// identity; the selector is only a display label.
+    pub fn reflog_entries(&self) -> Result<Vec<ReflogEntry>> {
+        let output = match self.run(&["reflog", "--format=%H%x00%gD%x00%gs"]) {
+            Ok(output) => output,
+            Err(error) => {
+                // An unborn repository has no HEAD and so no reflog; it lists no
+                // entries instead of surfacing Git's "no commits yet" failure.
+                if !self.head_present()? {
+                    return Ok(Vec::new());
+                }
+                return Err(error);
+            }
+        };
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let oid = fields.next()?.trim().to_string();
+                let selector = fields.next()?.trim().to_string();
+                let subject = fields.next()?.trim().to_string();
+                Some(ReflogEntry {
+                    oid,
+                    selector,
+                    subject,
                 })
             })
             .collect())

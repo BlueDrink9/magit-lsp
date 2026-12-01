@@ -35,6 +35,7 @@ pub mod rebase_plan;
 pub mod rebase_sequence_editor;
 pub mod rebase_todo;
 pub mod rebase_todo_view;
+pub mod reflog_view;
 pub mod refs_view;
 pub mod revision_data;
 pub mod revision_view;

@@ -3290,6 +3290,9 @@ fn create_view(
         ViewKind::Other(name) if name == "refs" => Ok(Box::new(crate::refs_view::RefsView::new(
             GitRepo::open(repo_path)?,
         )?)),
+        ViewKind::Other(name) if name == "reflog" => Ok(Box::new(
+            crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)?,
+        )),
         ViewKind::Other(name) if name == "revision" => {
             let oid = args
                 .and_then(|args| args.get("oid"))
