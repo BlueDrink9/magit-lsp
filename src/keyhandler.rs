@@ -13,7 +13,11 @@ use crate::Result;
 pub enum MenuResolution {
     /// The pending steps changed; re-render and push the live key set.
     Pending,
-    /// Nothing happened, e.g. `Backspace` with no pending step.
+    /// The resolver changed nothing.
+    ///
+    /// `Backspace` with no pending step lands here; the session then reopens
+    /// the menu a submenu replaced (`Session::menu_back`), or does nothing when
+    /// no parent is retained.
     Ignored,
     /// A complete item key was typed; run that item.
     Complete(String),
@@ -35,7 +39,9 @@ pub enum MenuResolution {
 /// profile's dispatch menu). Menus capture every key, so an unbound one is
 /// swallowed rather than passed back to the editor. A non-matching key keeps
 /// `pending`, so the user can correct it with `Backspace` instead of starting
-/// over. `Escape`, `ctrl+c` and `q` always close.
+/// over; with nothing pending, `Backspace` resolves as ignored and the session
+/// reopens the menu a submenu replaced (`Session::menu_back`). `Escape`,
+/// `ctrl+c` and `q` always close.
 pub fn resolve_menu(pending: &mut Vec<String>, key: &str, keys: &[String]) -> MenuResolution {
     if matches!(key, "Escape" | "ctrl+c" | "q") {
         pending.clear();
