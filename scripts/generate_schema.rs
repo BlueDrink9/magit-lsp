@@ -25,7 +25,9 @@ use schemars::generate::SchemaSettings;
 use schemars::JsonSchema;
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// Wire direction a payload schema describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,34 +558,197 @@ pub fn render(artifact: &Artifact) -> String {
     out
 }
 
+/// One generated client file with formatter-canonical bytes.
+struct FormattedClientFile {
+    /// Repository-relative output path.
+    path: &'static str,
+    /// Formatter-canonical file text.
+    text: String,
+}
+
+/// Repository root of the generator, independent of the output root.
+///
+/// Schema fixtures write into a temporary directory, so tool and config
+/// resolution must not follow the output root.
+fn repository_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Pipe `raw` through StyLua from `PATH`, failing readably instead of
+/// falling back to unformatted text.
+fn run_stylua(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result<String> {
+    let config = repo_root.join(".stylua.toml");
+    let mut child = Command::new("stylua")
+        .args([
+            "--config-path",
+            &config.to_string_lossy(),
+            "--stdin-filepath",
+            output_path,
+            "-",
+        ])
+        .current_dir(repo_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("cannot run stylua from PATH (install StyLua 2.6.0): {error}"),
+            )
+        })?;
+    child
+        .stdin
+        .take()
+        .expect("stylua stdin is piped")
+        .write_all(raw.as_bytes())?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "stylua failed for {output_path}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("stylua emitted non-UTF-8 bytes for {output_path}: {error}"),
+        )
+    })
+}
+
+/// Pipe `raw` through the repo-locked Prettier, failing readably instead of
+/// falling back to unformatted text.
+fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result<String> {
+    let tool = repo_root.join("clients/vscode/node_modules/.bin/prettier");
+    let config = repo_root.join(".prettierrc.json");
+    let mut child = Command::new(&tool)
+        .args([
+            "--config",
+            &config.to_string_lossy(),
+            "--stdin-filepath",
+            output_path,
+        ])
+        .current_dir(repo_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot run {} (install locked VSCode dependencies with `make vscode-deps`): {error}",
+                    tool.display()
+                ),
+            )
+        })?;
+    child
+        .stdin
+        .take()
+        .expect("prettier stdin is piped")
+        .write_all(raw.as_bytes())?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "prettier failed for {output_path}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("prettier emitted non-UTF-8 bytes for {output_path}: {error}"),
+        )
+    })
+}
+
+/// Format the four generated client sources through their owning formatters.
+///
+/// Raw schema/type renderers stay pure; this pass canonicalizes their text so
+/// committed bytes match what the formatters would produce. The two Lua files
+/// go through StyLua from `PATH`, the two JS/TS files through the repo-locked
+/// Prettier. Repository config and the output pathname travel explicitly in
+/// stdin/filepath mode, resolved from the generator's repository root rather
+/// than the output root.
+fn formatted_client_files() -> std::io::Result<Vec<FormattedClientFile>> {
+    let repo_root = repository_root();
+    let annotations = schema_luals::protocol_annotations()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let declarations = schema_typescript::protocol_declarations()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let lists = client_list_files();
+    let lua_shared = lists
+        .iter()
+        .find(|file| file.path == LUA_SHARED_PATH)
+        .expect("client lists include the Lua shared module");
+    let vscode_shared = lists
+        .iter()
+        .find(|file| file.path == VSCODE_SHARED_PATH)
+        .expect("client lists include the VSCode shared module");
+    let raw = [
+        (annotations.path, annotations.text, false),
+        (lua_shared.path, lua_shared.text.clone(), false),
+        (declarations.path, declarations.text, true),
+        (vscode_shared.path, vscode_shared.text.clone(), true),
+    ];
+    let mut out = Vec::with_capacity(raw.len());
+    for (path, text, is_web) in raw {
+        let formatted = if is_web {
+            run_prettier(&repo_root, path, &text)?
+        } else {
+            run_stylua(&repo_root, path, &text)?
+        };
+        out.push(FormattedClientFile {
+            path,
+            text: formatted,
+        });
+    }
+    Ok(out)
+}
+
 /// Write every artifact under `root/docs/schema` plus the generated client
 /// declarations and LuaLS annotations.
 pub fn write_all(root: &Path) -> std::io::Result<()> {
+    let clients = formatted_client_files()?;
+    let declarations = clients
+        .iter()
+        .find(|file| file.path == schema_typescript::DECLARATION_PATH)
+        .expect("formatted clients include the TypeScript declarations");
+    let annotations = clients
+        .iter()
+        .find(|file| file.path == schema_luals::ANNOTATION_PATH)
+        .expect("formatted clients include the LuaLS annotations");
     let dir = root.join("docs/schema");
     fs::create_dir_all(&dir)?;
     for artifact in committed_artifacts() {
         fs::write(dir.join(artifact.file), render(&artifact))?;
     }
-    let declarations = schema_typescript::protocol_declarations()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     let path = root.join(declarations.path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, declarations.text)?;
-    let annotations = schema_luals::protocol_annotations()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    fs::write(path, &declarations.text)?;
     let path = root.join(annotations.path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, annotations.text)?;
-    for file in client_list_files() {
+    fs::write(path, &annotations.text)?;
+    for file in clients
+        .iter()
+        .filter(|file| file.path == LUA_SHARED_PATH || file.path == VSCODE_SHARED_PATH)
+    {
         let path = root.join(file.path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, file.text)?;
+        fs::write(path, &file.text)?;
     }
     schema_markdown::write(root)?;
     Ok(())
@@ -593,6 +758,7 @@ pub fn write_all(root: &Path) -> std::io::Result<()> {
 ///
 /// Returns one relative path per stale or missing file.
 pub fn stale_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let clients = formatted_client_files()?;
     let dir = root.join("docs/schema");
     let mut stale = Vec::new();
     for artifact in committed_artifacts() {
@@ -603,21 +769,7 @@ pub fn stale_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
             stale.push(PathBuf::from("docs/schema").join(artifact.file));
         }
     }
-    let declarations = schema_typescript::protocol_declarations()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let path = root.join(declarations.path);
-    let committed = fs::read_to_string(&path).unwrap_or_default();
-    if committed != declarations.text {
-        stale.push(PathBuf::from(declarations.path));
-    }
-    let annotations = schema_luals::protocol_annotations()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let path = root.join(annotations.path);
-    let committed = fs::read_to_string(&path).unwrap_or_default();
-    if committed != annotations.text {
-        stale.push(PathBuf::from(annotations.path));
-    }
-    for file in client_list_files() {
+    for file in &clients {
         let path = root.join(file.path);
         let committed = fs::read_to_string(&path).unwrap_or_default();
         if committed != file.text {

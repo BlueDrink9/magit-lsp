@@ -58,8 +58,11 @@ Four generated client references are also excluded by exact path, in every
 source-formatting mode and in the hook: `clients/neovim/lua/magit-lsp/types.lua`,
 `clients/neovim/lua/magit-lsp/shared.lua`, `clients/vscode/types/protocol.d.ts` and
 `clients/vscode/types/shared-lists.js`. `scripts/generate_schema.rs` owns their
-bytes and `make schema-check` compares fresh generator output with them exactly,
-so formatting them would only make the generator look stale. Handwritten Lua,
+bytes: generation requires StyLua 2.6.0 on `PATH` and the locked Prettier from
+`make vscode-deps`, and the generator formats each file at creation through its
+owning formatter before comparing or writing, so `make schema-check` compares
+formatter-canonical output with them exactly. The exclusion stays temporary
+until its retirement follow-up lands. Handwritten Lua,
 TypeScript and JavaScript files in the same directories stay eligible, and the
 generated references remain covered by schema freshness, linting and type
 checking. Correct staleness by regenerating through the schema target; never
