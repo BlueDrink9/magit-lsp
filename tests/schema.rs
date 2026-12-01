@@ -1115,11 +1115,24 @@ fn typescript_declarations_preserve_directional_contracts() {
 
     let prompt = namespace_block(&text, "ViewPromptRespondParams");
     assert!(prompt.contains("    value?: PromptValue | null;\n"));
+    // Layout-agnostic: the canonical formatter rewraps the union, so assert
+    // each arm inside the PromptValue block instead of pinning line breaks.
+    let value_start = prompt
+        .find("export type PromptValue =")
+        .expect("PromptValue declaration");
+    let after = &prompt[value_start..];
+    let value_end = after.find("};").expect("PromptValue block end") + "};".len();
+    let value_block = &after[..value_end];
     assert!(
-        prompt
-            .contains("  export type PromptValue = boolean\n  | string\n  | PromptChoiceAnswer\n"),
+        value_block.contains('|'),
         "untagged unions stay unions: {prompt}"
     );
+    for arm in ["boolean", "string", "PromptChoiceAnswer", "ids: string[]"] {
+        assert!(
+            value_block.contains(arm),
+            "untagged unions stay unions, missing arm {arm}: {prompt}"
+        );
+    }
 
     let open = namespace_block(&text, "ViewOpenParams");
     assert!(
