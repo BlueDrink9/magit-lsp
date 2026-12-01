@@ -53,17 +53,20 @@ expect screen contains "current: unset"
 keys: C-u "side work" Enter
 wait
 sh: test "$(git config branch.feature.description)" = "side work"
-# Rebase round-trip on the side branch through `R`.
+# Rebase round-trip on the side branch through `R`: on a local branch
+# repeated activation cycles the closed choice set instead of prompting.
+sh: git checkout -q feature
+wait screen contains "feature"
+sh: sleep 3
 keys: b
 wait
 keys: R
-wait prompt
-keys: C-u feature Enter
-wait prompt
-expect screen contains "rebase for feature (current: unset)"
-keys: C-u true Enter
 wait
+expect screen contains "Set rebase for feature to true"
 sh: test "$(git config branch.feature.rebase)" = true
+# Cycling closes the menu; the next row reopens it.
+wait
+expect windows.floating == 0
 # Push-remote round-trip on the side branch through `p`.
 keys: b
 wait
@@ -104,17 +107,35 @@ wait screen contains "main"
 # Settle the checkout's watcher bursts (250ms debounce plus index-lock
 # retries) before opening the menu: a late refresh would stale the origin.
 sh: sleep 3
-# Clear every value again through the same per-setting rows.
+# Clear every value again through the same per-setting rows. Clearing the
+# rebase row cycles forward from `true` back to `inherit` (unset).
+sh: git checkout -q feature
+wait screen contains "feature"
+sh: sleep 3
 keys: b
 wait
 keys: R
-wait prompt
-keys: C-u feature Enter
-wait prompt
-expect screen contains "rebase for feature (current: true)"
-keys: C-u unset Enter
 wait
+expect screen contains "Set rebase for feature to false"
+keys: b
+wait
+keys: R
+wait
+expect screen contains "Set rebase for feature to merges"
+keys: b
+wait
+keys: R
+wait
+expect screen contains "Set rebase for feature to interactive"
+keys: b
+wait
+keys: R
+wait
+expect screen contains "Cleared rebase for feature (now inherits pull.rebase)"
 sh: test -z "$(git config --local --get branch.feature.rebase 2>/dev/null || true)"
+sh: git checkout -q main
+wait screen contains "main"
+sh: sleep 3
 keys: b
 wait
 keys: p
@@ -145,3 +166,76 @@ expect screen contains "current: side work"
 keys: C-u unset Enter
 wait
 sh: test -z "$(git config --local --get branch.feature.description 2>/dev/null || true)" && test "$(git symbolic-ref --short HEAD)" = main && test -z "$(git config --local --get-regexp 'branch\.main\.' 2>/dev/null || true)"
+# Cycle coverage: repeated `R` steps through the closed choice set on the
+# current branch, persisting each step and returning to inherited display.
+sh: git checkout -q feature && git config pull.rebase merges
+wait screen contains "feature"
+# Settle the checkout's watcher bursts before opening the menu: a late
+# refresh would stale the origin.
+sh: sleep 3
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: unset) inherits pull.rebase=merges"
+# The 80-column float truncates the row after `[true|fa`; assert the
+# visible choice-list head and the unselected treatment of `true`.
+expect screen contains "inherits pull.rebase=merges [true"
+expect style "[true" plain
+keys: R
+wait
+expect screen contains "Set rebase for feature to true"
+sh: test "$(git config branch.feature.rebase)" = true
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: true)"
+expect screen contains "[true|false|merges"
+expect style "[true" bold
+expect style "|false|" plain
+sh: test "$(git config branch.feature.rebase)" = true
+keys: R
+wait
+expect screen contains "Set rebase for feature to false"
+sh: test "$(git config branch.feature.rebase)" = false
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: false)"
+expect screen contains "[true|false|merges"
+expect style "|false|" bold
+expect style "|merges|" plain
+sh: test "$(git config branch.feature.rebase)" = false
+keys: R
+wait
+expect screen contains "Set rebase for feature to merges"
+sh: test "$(git config branch.feature.rebase)" = merges
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: merges)"
+expect screen contains "[true|false|merges"
+expect style "|merges|" bold
+expect style "|interactive|" plain
+sh: test "$(git config branch.feature.rebase)" = merges
+keys: R
+wait
+expect screen contains "Set rebase for feature to interactive"
+sh: test "$(git config branch.feature.rebase)" = interactive
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: interactive)"
+expect screen contains "[true|false|merges"
+expect style "interactive" bold
+expect style "[true" plain
+sh: test "$(git config branch.feature.rebase)" = interactive
+keys: R
+wait
+expect screen contains "Cleared rebase for feature (now inherits pull.rebase)"
+sh: test -z "$(git config --local --get branch.feature.rebase 2>/dev/null || true)"
+keys: b
+wait
+expect screen contains "Set the rebase policy (feature: unset) inherits pull.rebase=merges"
+expect screen contains "inherits pull.rebase=merges [true"
+expect style "[true" plain
+sh: test -z "$(git config --local --get branch.feature.rebase 2>/dev/null || true)"
+keys: q
+wait
+expect windows.floating == 0
+sh: git config --unset pull.rebase && git checkout -q main
+wait screen contains "main"
