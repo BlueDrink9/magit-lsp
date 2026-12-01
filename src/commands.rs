@@ -808,7 +808,7 @@ pub fn resume_prompt(
             }
             let repo = GitRepo::open(ctx.repo_path)?;
             if repo.is_local_branch(&label) {
-                return checkout_action(
+                return report_git_result(
                     ctx,
                     repo.checkout_branch(&label),
                     format!("Checked out branch {label}"),
@@ -823,7 +823,7 @@ pub fn resume_prompt(
                 ));
                 return Ok(CommandOutcome::default());
             }
-            checkout_action(
+            report_git_result(
                 ctx,
                 repo.checkout_detached(&label),
                 format!("Checked out {label} (detached HEAD)"),
@@ -853,12 +853,12 @@ pub fn resume_prompt(
             }
             let repo = GitRepo::open(ctx.repo_path)?;
             match repo.checkout_remote_ref(&remote_ref) {
-                Ok(local) => checkout_action(
+                Ok(local) => report_git_result(
                     ctx,
                     Ok(()),
                     format!("Checked out {local} tracking {remote_ref}"),
                 ),
-                Err(err) => checkout_action(ctx, Err(err), String::new()),
+                Err(err) => report_git_result(ctx, Err(err), String::new()),
             }
         }
         PromptAction::BranchSpinoff => spin_answered(ctx, answer, SpinMode::Spinoff),
@@ -2614,37 +2614,25 @@ fn rebase_action(
     })
 }
 
-/// Run a branch operation, reporting Git failures as a readable message.
+/// Run a branch operation, reporting the Git result as a readable message.
 fn branch_action(
     ctx: &mut CommandCtx<'_>,
     action: impl FnOnce(&GitRepo) -> Result<()>,
     success: String,
 ) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
-    match action(&repo) {
-        Ok(()) => ctx.info(success),
-        Err(err) => ctx.effects.push(Effect::Message {
-            level: MessageLevel::Warn,
-            text: err.to_string(),
-            hint: None,
-            detail: None,
-        }),
-    }
-    Ok(CommandOutcome {
-        refresh: true,
-        ..Default::default()
-    })
+    let result = action(&repo);
+    report_git_result(ctx, result, success)
 }
 
-/// Report a completed checkout, or its Git failure, as a readable message.
-fn checkout_action(
+/// Report a completed Git operation, or its failure, as a readable message.
+fn report_git_result(
     ctx: &mut CommandCtx<'_>,
     result: Result<()>,
     success: String,
 ) -> Result<CommandOutcome> {
     match result {
-        Ok(()) if !success.is_empty() => ctx.info(success),
-        Ok(()) => {}
+        Ok(()) => ctx.info(success),
         Err(err) => ctx.effects.push(Effect::Message {
             level: MessageLevel::Warn,
             text: err.to_string(),
