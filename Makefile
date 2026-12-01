@@ -314,17 +314,27 @@ vscode-deps:
 vscode-deps-refresh:
 	$(call run,vscode-deps-refresh,pnpm --dir clients/vscode install --no-frozen-lockfile --store-dir "$${PNPM_STORE_PATH:-$${XDG_CACHE_HOME:-$$HOME/.cache}/magit-lsp/pnpm-store}")
 
+# The X-server route a display-gated e2e target can use. `direct` when the
+# caller already exports DISPLAY, otherwise the launcher that supplies one:
+# `xvfb-run` when it is on PATH, else `nix develop .#vscode` (which also brings
+# the editor and node), else `none`. Resolved once at parse time.
+VSCODE_DISPLAY_ROUTE := $(shell if [ -n "$$DISPLAY" ]; then echo direct; elif command -v xvfb-run >/dev/null 2>&1; then echo xvfb-run; elif command -v nix >/dev/null 2>&1; then echo nix; else echo none; fi)
+
 # Fast check before the native VSCode targets: names what is missing instead of
 # failing deep inside a run. The launcher needs DISPLAY and an editor binary:
 # MAGIT_VSCODE_BIN when set in local.mk, otherwise codium or code on PATH.
+# A target that sets VSCODE_DISPLAY_SELF_PROVISION may take both from
+# VSCODE_DISPLAY_ROUTE instead (the nix route provides the editor too).
 .PHONY: vscode-prereqs
 vscode-prereqs:
 	missing=""; \
-	[ -n "$$DISPLAY" ] || missing="$$missing DISPLAY(set it or run under Xvfb)"; \
+	if [ -n "$$DISPLAY" ]; then :; \
+	elif [ -n "$(VSCODE_DISPLAY_SELF_PROVISION)" ] && [ "$(VSCODE_DISPLAY_ROUTE)" != none ]; then :; \
+	else missing="$$missing DISPLAY(set it or run under Xvfb)"; fi; \
 	if [ -n "$(MAGIT_VSCODE_BIN)" ]; then \
 	  [ -x "$(MAGIT_VSCODE_BIN)" ] || missing="$$missing MAGIT_VSCODE_BIN=$(MAGIT_VSCODE_BIN)(not executable; fix local.mk)"; \
 	elif ! command -v codium >/dev/null 2>&1 && ! command -v code >/dev/null 2>&1; then \
-	  missing="$$missing codium-or-code(set MAGIT_VSCODE_BIN in local.mk)"; \
+	  [ -n "$(VSCODE_DISPLAY_SELF_PROVISION)" ] && [ "$(VSCODE_DISPLAY_ROUTE)" = nix ] || missing="$$missing codium-or-code(set MAGIT_VSCODE_BIN in local.mk)"; \
 	fi; \
 	[ -z "$$missing" ] || { printf 'MISSING:%s\n' "$$missing"; exit 1; }
 
@@ -441,10 +451,14 @@ vscode-download-startup: vscode-prereqs build vscode-deps
 
 # Native VSIX install smoke: install the packaged archive into an isolated
 # profile, launch with no development path, and prove the installed extension
-# activates and starts its managed seeded-cache server offline.
+# activates and starts its managed seeded-cache server offline. The smoke
+# provisions its own X server (and, on the nix route, the .#vscode shell) when
+# DISPLAY is unset, so a plain shell can run it; only this command is wrapped,
+# never the package/build/deps prereqs.
 .PHONY: vscode-vsix-install
+vscode-vsix-install: VSCODE_DISPLAY_SELF_PROVISION := 1
 vscode-vsix-install: vscode-prereqs vscode-package build vscode-deps
-	$(call run,vscode-vsix-install,MAGIT_VSCODE_VSIX_INSTALL_ONLY=1 node clients/vscode/test/e2e/run.mjs)
+	$(call run,vscode-vsix-install,if [ "$(VSCODE_DISPLAY_ROUTE)" = xvfb-run ]; then set -- xvfb-run -a; elif [ "$(VSCODE_DISPLAY_ROUTE)" = nix ]; then set -- nix develop .#vscode -c xvfb-run -a; elif [ "$(VSCODE_DISPLAY_ROUTE)" != direct ]; then printf 'MISSING:%s\n' ' DISPLAY(set it or run under Xvfb)'; exit 1; fi; "$$@" env MAGIT_VSCODE_VSIX_INSTALL_ONLY=1 node clients/vscode/test/e2e/run.mjs)
 
 # Hosted artifact consumer: validate explicit candidate inputs before launching
 # the installed-VSIX smoke; deliberately has no build, package or deps target.
