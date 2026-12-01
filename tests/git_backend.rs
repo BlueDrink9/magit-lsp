@@ -513,6 +513,86 @@ fn branch_and_repository_configuration_round_trips_locally() {
 }
 
 #[test]
+fn branch_rebase_values_cover_the_git_documented_set() {
+    use magit_lsp::git::RebaseValue;
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    git(tmp.path(), &["branch", "feature"]);
+    // Every documented choice round-trips through local Git config with its
+    // canonical spelling, including the non-boolean ones.
+    for (stored, expected) in [
+        ("true", RebaseValue::True),
+        ("yes", RebaseValue::True),
+        ("false", RebaseValue::False),
+        ("merges", RebaseValue::Merges),
+        ("m", RebaseValue::Merges),
+        ("interactive", RebaseValue::Interactive),
+        ("i", RebaseValue::Interactive),
+    ] {
+        repo.set_branch_rebase_value("feature", Some(expected))
+            .expect("set rebase value");
+        assert_eq!(
+            repo.branch_rebase_value("feature")
+                .expect("read rebase value"),
+            Some(expected)
+        );
+        let _ = git(tmp.path(), &["config", "branch.feature.rebase", stored]);
+        assert_eq!(
+            repo.branch_rebase_value("feature")
+                .expect("read stored spelling"),
+            Some(expected),
+            "{stored} parses to the same choice"
+        );
+    }
+    assert_eq!(
+        git(tmp.path(), &["config", "branch.feature.rebase"]).trim(),
+        "i"
+    );
+    repo.set_branch_rebase_value("feature", Some(RebaseValue::Interactive))
+        .expect("canonicalize shorthand");
+    assert_eq!(
+        git(tmp.path(), &["config", "branch.feature.rebase"]).trim(),
+        "interactive"
+    );
+    // Outside the documented set is an error, never a silent coercion.
+    let _ = git(tmp.path(), &["config", "branch.feature.rebase", "maybe"]);
+    assert!(
+        repo.branch_rebase_value("feature").is_err(),
+        "invalid values stay errors"
+    );
+    repo.set_branch_rebase_value("feature", None)
+        .expect("clear rebase value");
+    assert_eq!(
+        repo.branch_rebase_value("feature")
+            .expect("read cleared rebase value"),
+        None
+    );
+    assert_eq!(
+        repo.pull_rebase_value().expect("read unset pull.rebase"),
+        None
+    );
+    repo.set_pull_rebase_value(Some(RebaseValue::Merges))
+        .expect("set pull.rebase");
+    assert_eq!(
+        repo.pull_rebase_value().expect("read pull.rebase"),
+        Some(RebaseValue::Merges)
+    );
+    // Cycling steps through the closed set and back to inherit.
+    let mut current = None;
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        current = RebaseValue::next_after(current);
+        seen.push(current.map(RebaseValue::as_str).unwrap_or("unset"));
+    }
+    assert_eq!(seen, ["true", "false", "merges", "interactive", "unset"]);
+    assert_eq!(
+        RebaseValue::next_after(Some(RebaseValue::Interactive)),
+        None
+    );
+}
+
+#[test]
 fn branch_description_and_effective_push_remote_round_trip() {
     let (tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])

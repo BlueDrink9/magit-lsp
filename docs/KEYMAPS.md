@@ -158,7 +158,7 @@ both profiles.
 | `k` | Delete a branch, leaving Git's refusal of the checked-out branch as a message |
 | `d` | Set a branch description: prompt for the branch, then for its text; the text prompt previews the stored description (or `unset`), and typing `unset` clears it |
 | `u` | Set the upstream: prompt for the branch, then for the upstream ref; previews the current upstream (or `unset`), and `unset` clears it |
-| `R` | Set the rebase policy: prompt for the branch, then for `true`/`false`; previews the explicit `branch.<name>.rebase` (or `unset`), and `unset` clears it |
+| `R` | Set the rebase policy: on a local branch, repeated activation cycles `true`/`false`/`merges`/`interactive`/`inherit`, persisting each step; with no local branch, prompt for the branch, then for a value. Previews the explicit `branch.<name>.rebase` (or `unset`), and cycling back to `inherit` clears it |
 | `p` | Set the push remote: prompt for the branch, then for an existing remote; previews the explicit `branch.<name>.pushRemote` (or `unset`), and `unset` clears it |
 | `C` | Configure branch settings: choose upstream, rebase, or pushRemote and an explicit local branch; or configure repository pull.rebase/push.default. Current values are shown; type `unset` to clear. Does not check out a branch |
 | `x` | Reset a branch to a revision: prompt for the branch, then the target revision; a non-current branch is force-moved, while the current branch is hard-reset, confirming when the working tree is dirty |
@@ -174,7 +174,9 @@ so uncommitted state is never mixed with the moved-out changes.
 The Configuration section (`d`, `u`, `R`, `p`) shows each row's explicit
 repository-local value for the current local branch, or `unset` when absent.
 The rebase row shows only `branch.<name>.rebase` (inherited `pull.rebase` is
-not merged in) and the push-remote row shows only
+not merged in) alongside every choice with the current one marked; when
+unset it names the inherited `pull.rebase` value distinctly. The
+push-remote row shows only
 `branch.<name>.pushRemote` (the `remote.pushDefault` /
 `branch.<name>.remote` fallback is not merged in). A value Git fails to read
 renders as `unreadable`, never as `unset`. With no local branch checked out

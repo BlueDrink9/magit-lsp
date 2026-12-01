@@ -25,6 +25,38 @@ fn show(explicit: Result<Option<String>, crate::Error>) -> String {
     }
 }
 
+/// Every rebase choice shown inline in the row; `inherit` is the unset
+/// step (the branch then follows `pull.rebase`). The renderer marks the
+/// current choice with a highlighted span and mutes the rest, so the
+/// selection never lives in the text itself.
+fn rebase_choices() -> String {
+    ["true", "false", "merges", "interactive", "inherit"].join("|")
+}
+
+/// Render the rebase row: the explicit `--local` value (or `unset`) plus
+/// every choice inline with the current one marked. An unset branch
+/// inherits `pull.rebase`, named distinctly from explicit values; an
+/// invalid stored value renders `unreadable`, never `unset`.
+fn rebase_row(base: &str, repo: &GitRepo, branch: &str) -> String {
+    match repo.branch_rebase_value(branch) {
+        Ok(Some(value)) => {
+            format!("{base} ({branch}: {value}) [{}]", rebase_choices())
+        }
+        Ok(None) => {
+            let inherited = match repo.pull_rebase_value() {
+                Ok(Some(value)) => value.to_string(),
+                Ok(None) => "unset".to_string(),
+                Err(_) => "unreadable".to_string(),
+            };
+            format!(
+                "{base} ({branch}: unset) inherits pull.rebase={inherited} [{}]",
+                rebase_choices()
+            )
+        }
+        Err(_) => format!("{base} ({branch}: unreadable) [{}]", rebase_choices()),
+    }
+}
+
 /// Render the Configuration rows with the current branch's values.
 ///
 /// Each row shows its explicit `--local` value (or `unset`) for the current
@@ -32,7 +64,8 @@ fn show(explicit: Result<Option<String>, crate::Error>) -> String {
 /// the follow-up picker labels doing so. Display follows the recorded
 /// precedence rules: the rebase row shows only the explicit
 /// `branch.<name>.rebase` (inheritance from `pull.rebase` is not merged in)
-/// and the push-remote row shows only the explicit
+/// alongside every choice with the current one marked, and names the
+/// inherited `pull.rebase` distinctly when unset; the push-remote row shows only the explicit
 /// `branch.<name>.pushRemote` (the `remote.pushDefault` /
 /// `branch.<name>.remote` fallback is not merged in). With no current local
 /// branch (detached HEAD or unborn branch) the rows name no branch and carry
@@ -57,10 +90,13 @@ pub fn annotate(menu: &mut Menu, repo: &GitRepo) {
                 *label = format!("{base} (no local branch)");
                 continue;
             };
+            if key == "R" {
+                *label = rebase_row(base, repo, branch);
+                continue;
+            }
             let value = match key.as_str() {
                 "d" => show(repo.branch_description(branch)),
                 "u" => show(repo.branch_upstream(branch)),
-                "R" => show(repo.branch_rebase(branch).map(|v| v.map(|v| v.to_string()))),
                 "p" => show(repo.branch_push_remote(branch)),
                 _ => continue,
             };

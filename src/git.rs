@@ -62,6 +62,59 @@ impl PushDefault {
     }
 }
 
+/// A validated `branch.<name>.rebase` / `pull.rebase` value: Git's booleans
+/// plus `merges` (or `m`) and `interactive` (or `i`). Absence is `None` at
+/// the call site and means unset: the branch inherits `pull.rebase`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RebaseValue {
+    True,
+    False,
+    Merges,
+    Interactive,
+}
+
+impl RebaseValue {
+    /// Parse one stored or typed value, accepting Git's boolean spellings
+    /// plus the `merges` / `interactive` shorthands (case-insensitive).
+    /// Returns `None` for anything outside the Git-documented set.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => Some(Self::True),
+            "false" | "no" | "off" | "0" => Some(Self::False),
+            "merges" | "m" => Some(Self::Merges),
+            "interactive" | "i" => Some(Self::Interactive),
+            _ => None,
+        }
+    }
+    /// The canonical spelling persisted to Git config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::True => "true",
+            Self::False => "false",
+            Self::Merges => "merges",
+            Self::Interactive => "interactive",
+        }
+    }
+    /// The next step when cycling: unset, true, false, merges, interactive,
+    /// then back to unset (inherit). An unrecognized stored value restarts
+    /// the cycle at true rather than silently keeping or clearing it.
+    pub fn next_after(current: Option<Self>) -> Option<Self> {
+        match current {
+            None => Some(Self::True),
+            Some(Self::True) => Some(Self::False),
+            Some(Self::False) => Some(Self::Merges),
+            Some(Self::Merges) => Some(Self::Interactive),
+            Some(Self::Interactive) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for RebaseValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 const RECOMMENDED_GIT_VERSION: &str = include_str!("../RECOMMENDED_GIT_VERSION");
 
 fn validate_repo_path(path: &Path) -> Result<()> {
@@ -1400,6 +1453,10 @@ impl GitRepo {
     /// repository-local `pull.rebase` at rebase time, so menus show the
     /// explicit value or `unset` here and never merge the inherited value
     /// into this row.
+    ///
+    /// Only boolean spellings survive this read: `merges` and `interactive`
+    /// are valid Git values (see [`Self::branch_rebase_value`]) that this
+    /// boolean view reports as an error, never as `true` or `false`.
     pub fn branch_rebase(&self, branch: &str) -> Result<Option<bool>> {
         self.branch_bool_config(branch, "rebase")
     }
@@ -1410,6 +1467,24 @@ impl GitRepo {
             "rebase",
             value.map(|v| if v { "true" } else { "false" }),
         )
+    }
+    /// Read a branch's rebase policy over the full Git value set: booleans
+    /// plus `merges` (or `m`) and `interactive` (or `i`). `None` means unset
+    /// (the branch inherits `pull.rebase`); anything else is an error so
+    /// callers never render it as `unset` or coerce it to a boolean.
+    pub fn branch_rebase_value(&self, branch: &str) -> Result<Option<RebaseValue>> {
+        self.branch_string_config(branch, "rebase")?
+            .map(|value| {
+                RebaseValue::parse(&value).ok_or_else(|| {
+                    Error::new(format!("Invalid branch.{branch}.rebase value: {value}"))
+                })
+            })
+            .transpose()
+    }
+    /// Set or clear a branch's rebase policy, persisting the canonical
+    /// spelling (`true`, `false`, `merges` or `interactive`).
+    pub fn set_branch_rebase_value(&self, branch: &str, value: Option<RebaseValue>) -> Result<()> {
+        self.set_branch_value(branch, "rebase", value.map(RebaseValue::as_str))
     }
     /// Read branch-specific push remote, or `None` when unset.
     ///
@@ -1495,6 +1570,9 @@ impl GitRepo {
     }
 
     /// Read repository-local pull.rebase, or `None` when unset.
+    ///
+    /// Only boolean spellings survive this read; use
+    /// [`Self::pull_rebase_value`] for the full Git value set.
     pub fn pull_rebase(&self) -> Result<Option<bool>> {
         self.repo_bool_config("pull.rebase")
     }
@@ -1504,6 +1582,21 @@ impl GitRepo {
             "pull.rebase",
             value.map(|v| if v { "true" } else { "false" }),
         )
+    }
+    /// Read repository-local pull.rebase over the full Git value set
+    /// (booleans plus `merges` and `interactive`), or `None` when unset.
+    pub fn pull_rebase_value(&self) -> Result<Option<RebaseValue>> {
+        self.repo_string_config("pull.rebase")?
+            .map(|value| {
+                RebaseValue::parse(&value)
+                    .ok_or_else(|| Error::new(format!("Invalid pull.rebase value: {value}")))
+            })
+            .transpose()
+    }
+    /// Set or clear repository-local pull.rebase, persisting the canonical
+    /// spelling of the full Git value set.
+    pub fn set_pull_rebase_value(&self, value: Option<RebaseValue>) -> Result<()> {
+        self.set_repo_value("pull.rebase", value.map(RebaseValue::as_str))
     }
     /// Read repository-local push.default, or `None` when unset.
     pub fn push_default(&self) -> Result<Option<PushDefault>> {

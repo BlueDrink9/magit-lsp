@@ -2275,7 +2275,7 @@ fn branch_configuration_workflow_targets_selected_branch_and_repository() {
     assert!(
         message_texts(&invalid_value.effects)
             .iter()
-            .any(|text| text.contains("Expected true, false, or unset")),
+            .any(|text| text.contains("Expected true, false, merges, interactive, or unset")),
         "{:?}",
         invalid_value.effects
     );
@@ -2484,12 +2484,15 @@ fn branch_configuration_menu_rows_set_clear_and_rerender_values() {
     tmp.git(&["checkout", "feature"]);
     assert!(setting_row(&mut test, "u").contains("(feature: main)"));
 
-    let _ = set_branch_setting(
-        &mut test,
-        "branch.configure-rebase",
-        "feature",
-        "true",
-        "unset",
+    // `R` cycles the closed choice set instead of prompting while on a
+    // local branch: unset -> true persists immediately.
+    let Execution::Done(cycled) = invoke(&mut test, "branch.configure-rebase") else {
+        panic!("rebase must cycle without prompting on a local branch");
+    };
+    assert!(
+        message_texts(&cycled.effects).contains(&"Set rebase for feature to true"),
+        "{:?}",
+        cycled.effects
     );
     assert_eq!(tmp.git(&["config", "branch.feature.rebase"]).trim(), "true");
     assert!(setting_row(&mut test, "R").contains("(feature: true)"));
@@ -2588,13 +2591,31 @@ fn branch_configuration_menu_rows_set_clear_and_rerender_values() {
     );
     assert!(setting_row(&mut test, "d").contains("(feature: unset)"));
 
-    // Clearing through the per-setting rows persists as well.
-    let _ = set_branch_setting(
-        &mut test,
-        "branch.configure-rebase",
-        "feature",
-        "unset",
-        "true",
+    // Clearing through cycling persists as well: true -> false -> merges ->
+    // interactive -> unset removes the key.
+    for expected in ["false", "merges", "interactive"] {
+        let Execution::Done(cycled) = invoke(&mut test, "branch.configure-rebase") else {
+            panic!("rebase must keep cycling without prompting");
+        };
+        assert_eq!(
+            tmp.git(&["config", "branch.feature.rebase"]).trim(),
+            expected
+        );
+        assert!(
+            message_texts(&cycled.effects)
+                .contains(&format!("Set rebase for feature to {expected}").as_str()),
+            "{:?}",
+            cycled.effects
+        );
+    }
+    let Execution::Done(cleared) = invoke(&mut test, "branch.configure-rebase") else {
+        panic!("rebase must cycle back to unset");
+    };
+    assert!(
+        message_texts(&cleared.effects)
+            .contains(&"Cleared rebase for feature (now inherits pull.rebase)"),
+        "{:?}",
+        cleared.effects
     );
     assert!(
         !tmp.git(&["config", "--local", "--list"])
@@ -2608,18 +2629,9 @@ fn branch_configuration_menu_rows_set_clear_and_rerender_values() {
     tmp.git(&["config", "branch.feature.rebase", "maybe"]);
     assert!(setting_row(&mut test, "R").contains("unreadable"));
     assert!(!setting_row(&mut test, "R").contains("unset"));
-    let Execution::Prompt(branch_prompt) = invoke(&mut test, "branch.configure-rebase") else {
-        panic!("rebase must ask for a branch");
-    };
-    let Execution::Done(guarded) = test
-        .session
-        .resume_prompt(
-            &branch_prompt.prompt_id,
-            Some(PromptValue::Text("feature".into())),
-        )
-        .unwrap()
-    else {
-        panic!("an unreadable value must end the flow");
+    // Cycling refuses to touch it: no prompt, a message, and no write.
+    let Execution::Done(guarded) = invoke(&mut test, "branch.configure-rebase") else {
+        panic!("an unreadable value must end the flow without prompting");
     };
     assert!(
         !message_texts(&guarded.effects).is_empty(),
@@ -2631,6 +2643,253 @@ fn branch_configuration_menu_rows_set_clear_and_rerender_values() {
         "maybe"
     );
     assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
+fn branch_rebase_activation_cycles_the_closed_choice_set_and_persists() {
+    use magit_lsp::protocol::ViewInvokeParams;
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["checkout", "feature"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let invoke = |test: &mut TestSession| {
+        test.session
+            .start_invoke(&ViewInvokeParams {
+                view_id: test.view_id().to_string(),
+                command: "branch.configure-rebase".into(),
+                version: Some(test.version()),
+                cursor: None,
+                selection: None,
+                args: None,
+            })
+            .unwrap()
+    };
+    // unset -> true -> false -> merges -> interactive -> unset, with every
+    // step persisted to local Git config.
+    for expected in ["true", "false", "merges", "interactive"] {
+        let Execution::Done(done) = invoke(&mut test) else {
+            panic!("rebase activation must cycle without prompting");
+        };
+        assert!(
+            !test.session.has_pending_prompt(),
+            "cycling never prompts on a local branch"
+        );
+        assert_eq!(
+            tmp.git(&["config", "--local", "branch.feature.rebase"])
+                .trim(),
+            expected
+        );
+        assert!(
+            message_texts(&done.effects)
+                .contains(&format!("Set rebase for feature to {expected}").as_str()),
+            "{:?}",
+            done.effects
+        );
+    }
+    let Execution::Done(done) = invoke(&mut test) else {
+        panic!("rebase activation must cycle back to unset");
+    };
+    assert!(
+        message_texts(&done.effects)
+            .contains(&"Cleared rebase for feature (now inherits pull.rebase)"),
+        "{:?}",
+        done.effects
+    );
+    assert!(
+        !tmp.git(&["config", "--local", "--list"])
+            .lines()
+            .any(|line| line.starts_with("branch.feature.rebase=")),
+        "cycling back to inherit clears the key"
+    );
+}
+
+#[test]
+fn branch_rebase_cycle_asks_for_a_branch_without_a_local_branch() {
+    use magit_lsp::protocol::ViewInvokeParams;
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .detached()
+        .build();
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let Execution::Prompt(prompt) = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: "branch.configure-rebase".into(),
+            version: Some(test.version()),
+            cursor: None,
+            selection: None,
+            args: None,
+        })
+        .unwrap()
+    else {
+        panic!("rebase without a local branch must ask for a branch");
+    };
+    assert!(
+        prompt.title.contains("Configure branch"),
+        "{}",
+        prompt.title
+    );
+    assert!(
+        !tmp.git(&["config", "--local", "--list"])
+            .lines()
+            .any(|line| line.starts_with("branch.")),
+        "asking writes nothing on its own"
+    );
+}
+
+#[test]
+fn branch_rebase_preserves_valid_non_bool_values() {
+    use magit_lsp::protocol::{PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["checkout", "feature"]);
+    // `merges` is a documented Git value: rendering must show it as-is and
+    // never coerce it to a boolean or clear it.
+    tmp.git(&["config", "branch.feature.rebase", "merges"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let label = menu.item("R").expect("rebase row").label().to_string();
+    assert!(label.contains("(feature: merges)"), "{label}");
+    assert!(!label.contains("unreadable"), "{label}");
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+    test.focus("v1");
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.rebase"]).trim(),
+        "merges"
+    );
+    // The shorthand spellings are accepted through the value prompt and
+    // persist canonically.
+    let Execution::Prompt(setting_prompt) = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: "branch.configure".into(),
+            version: Some(test.version()),
+            cursor: None,
+            selection: None,
+            args: None,
+        })
+        .unwrap()
+    else {
+        panic!("expected configuration prompt");
+    };
+    let Execution::Prompt(branch_name) = test
+        .session
+        .resume_prompt(
+            &setting_prompt.prompt_id,
+            Some(PromptValue::Text("rebase".into())),
+        )
+        .unwrap()
+    else {
+        panic!("expected branch prompt");
+    };
+    let Execution::Prompt(value_prompt) = test
+        .session
+        .resume_prompt(
+            &branch_name.prompt_id,
+            Some(PromptValue::Text("feature".into())),
+        )
+        .unwrap()
+    else {
+        panic!("expected value prompt");
+    };
+    assert!(
+        value_prompt.title.contains("current: merges"),
+        "{}",
+        value_prompt.title
+    );
+    let Execution::Done(_) = test
+        .session
+        .resume_prompt(&value_prompt.prompt_id, Some(PromptValue::Text("i".into())))
+        .unwrap()
+    else {
+        panic!("expected the value to apply");
+    };
+    assert_eq!(
+        tmp.git(&["config", "branch.feature.rebase"]).trim(),
+        "interactive"
+    );
+}
+
+#[test]
+fn branch_configuration_cycling_audit_keeps_open_ended_prompts_textual() {
+    use magit_lsp::protocol::{PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    // Only the rebase row cycles; every other configuration prompt still
+    // asks for a text value (`pull.rebase` and `push.default` are closed
+    // sets that qualify for a later cycling pass).
+    for command in [
+        "branch.configure-upstream",
+        "branch.configure-pushremote",
+        "branch.configure-description",
+    ] {
+        let execution = test
+            .session
+            .start_invoke(&ViewInvokeParams {
+                view_id: test.view_id().to_string(),
+                command: command.into(),
+                version: Some(test.version()),
+                cursor: None,
+                selection: None,
+                args: None,
+            })
+            .unwrap();
+        let Execution::Prompt(prompt) = execution else {
+            panic!("{command} must keep its text prompt");
+        };
+        let _ = test.session.resume_prompt(&prompt.prompt_id, None).unwrap();
+    }
+    for setting_name in ["pull.rebase", "push.default"] {
+        let Execution::Prompt(setting) = test
+            .session
+            .start_invoke(&ViewInvokeParams {
+                view_id: test.view_id().to_string(),
+                command: "branch.configure".into(),
+                version: Some(test.version()),
+                cursor: None,
+                selection: None,
+                args: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected configuration prompt");
+        };
+        let Execution::Prompt(value) = test
+            .session
+            .resume_prompt(
+                &setting.prompt_id,
+                Some(PromptValue::Text(setting_name.into())),
+            )
+            .unwrap()
+        else {
+            panic!("{setting_name} must keep its text prompt");
+        };
+        assert!(value.title.contains("unset to clear"), "{}", value.title);
+        let _ = test.session.resume_prompt(&value.prompt_id, None).unwrap();
+    }
 }
 
 #[test]

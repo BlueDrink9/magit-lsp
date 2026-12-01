@@ -610,7 +610,66 @@ impl<'a> Builder<'a> {
             tokens.push((key_start, key.len(), key_token(item), attributes));
         }
         tokens.push((label_start, label.len(), label_token(item), attributes));
+        if let Some(choice_tokens) = self.choice_tokens(item, label, label_start, attributes) {
+            tokens.pop();
+            tokens.extend(choice_tokens);
+        }
         tokens
+    }
+
+    /// Per-choice spans for the branch rebase row, or `None` for every other
+    /// item. The row lists its closed choices trailing the label in
+    /// brackets (`[true|false|merges|interactive|inherit]`); the choice
+    /// matching the explicit `(branch: value)` prefix keeps the label role
+    /// while the rest is muted, so the highlight is a server-owned span
+    /// rather than label text. `unset` selects `inherit`; a value outside
+    /// the set selects nothing.
+    fn choice_tokens(
+        &self,
+        item: &Item,
+        label: &str,
+        label_start: usize,
+        attributes: Attributes,
+    ) -> Option<Vec<MenuSpan>> {
+        if self.menu.id != "branch" || item.key() != "R" {
+            return None;
+        }
+        let open = label.rfind('[')?;
+        let close = label.rfind(']')?;
+        if close < open || close != label.len() - 1 {
+            return None;
+        }
+        let choices: Vec<&str> = label[open + 1..close].split('|').collect();
+        if choices.len() < 2 {
+            return None;
+        }
+        let selected = label[..open]
+            .rsplit(": ")
+            .next()?
+            .split(')')
+            .next()
+            .filter(|value| !value.is_empty())
+            .map(|value| if value == "unset" { "inherit" } else { value });
+        let mut tokens = Vec::new();
+        tokens.push((label_start, open, label_token(item), attributes));
+        let mut start = label_start + open;
+        tokens.push((start, 1, "muted", attributes));
+        start += 1;
+        for (index, choice) in choices.iter().enumerate() {
+            let role = if selected == Some(*choice) {
+                label_token(item)
+            } else {
+                "muted"
+            };
+            tokens.push((start, choice.len(), role, attributes));
+            start += choice.len();
+            if index + 1 < choices.len() {
+                tokens.push((start, 1, "muted", attributes));
+                start += 1;
+            }
+        }
+        tokens.push((start, 1, "muted", attributes));
+        Some(tokens)
     }
 
     /// The preview line follows the arguments it describes.

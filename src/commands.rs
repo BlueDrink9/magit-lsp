@@ -7,7 +7,7 @@
 use crate::dispatch;
 use crate::editor::{self, Reply};
 use crate::errors;
-use crate::git::{GitLogOptions, GitRepo};
+use crate::git::{GitLogOptions, GitRepo, RebaseValue};
 use crate::keymap::Keymap;
 use crate::log_view::CommitSelection;
 use crate::menu::Menu;
@@ -1013,9 +1013,7 @@ pub fn resume_prompt(
                 })
             } else {
                 let value = if setting == "pull.rebase" {
-                    repo.pull_rebase()?
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unset".into())
+                    rebase_display(repo.pull_rebase_value())
                 } else {
                     repo.push_default()?
                         .map(|v| format!("{v:?}").to_ascii_lowercase())
@@ -1054,7 +1052,7 @@ pub fn resume_prompt(
             let current = match setting.as_str() {
                 "upstream" => repo.branch_upstream(&branch),
                 "rebase" => repo
-                    .branch_rebase(&branch)
+                    .branch_rebase_value(&branch)
                     .map(|v| v.map(|v| v.to_string())),
                 _ => repo.branch_push_remote(&branch),
             };
@@ -1103,8 +1101,8 @@ pub fn resume_prompt(
                         branch,
                         (!clear && !value.is_empty()).then_some(value),
                     ),
-                    ("rebase", Some(branch)) => parse_config_bool(value, clear)
-                        .and_then(|v| repo.set_branch_rebase(branch, v)),
+                    ("rebase", Some(branch)) => parse_rebase_value(value, clear)
+                        .and_then(|v| repo.set_branch_rebase_value(branch, v)),
                     ("pushremote", Some(branch)) => {
                         if !clear && !repo.verify_remote(value) {
                             return Err(crate::Error::new(format!(
@@ -1117,7 +1115,7 @@ pub fn resume_prompt(
                         )
                     }
                     ("pull.rebase", None) => {
-                        parse_config_bool(value, clear).and_then(|v| repo.set_pull_rebase(v))
+                        parse_rebase_value(value, clear).and_then(|v| repo.set_pull_rebase_value(v))
                     }
                     ("push.default", None) => {
                         let parsed = if clear {
@@ -3447,8 +3445,64 @@ fn branch_configure_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome>
 }
 
 /// Prompt for the branch whose rebase policy to set, then for its value.
+///
+/// With a current local branch this cycles the closed choice set instead:
+/// repeated `R` activation steps through true, false, merges, interactive
+/// and back to unset (inherit), persisting each step to local Git config.
+/// With no current local branch (detached or unborn) it asks for a branch
+/// explicitly and writes nothing on its own.
+///
+/// Cycling audit (UI-CONFIG-CYCLE Part 1): only this row cycles.
+/// `pull.rebase` shares the same closed value set and `push.default` is a
+/// five-value closed set (`nothing|current|upstream|simple|matching`), so
+/// both qualify for cycling in Part 2; `upstream` (an arbitrary ref),
+/// `pushRemote` (a remote name or URL) and `description` (free prose) are
+/// open-ended and keep text set/clear prompts.
 fn branch_configure_rebase(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if let Some(branch) = repo
+        .current_branch()
+        .filter(|branch| repo.is_local_branch(branch))
+    {
+        return cycle_branch_rebase(ctx, &repo, &branch);
+    }
     branch_configure_setting(ctx, "rebase")
+}
+
+/// Advance one local branch's rebase policy one step through the closed
+/// choice set and persist it. An unreadable stored value ends the flow with
+/// a message and no write, mirroring the value prompt's guard.
+fn cycle_branch_rebase(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    branch: &str,
+) -> Result<CommandOutcome> {
+    let current = match repo.branch_rebase_value(branch) {
+        Ok(value) => value,
+        Err(err) => {
+            report_config_error(ctx, &err);
+            return Ok(CommandOutcome {
+                refresh: true,
+                ..Default::default()
+            });
+        }
+    };
+    let next = RebaseValue::next_after(current);
+    if let Err(err) = repo.set_branch_rebase_value(branch, next) {
+        report_config_error(ctx, &err);
+        return Ok(CommandOutcome {
+            refresh: true,
+            ..Default::default()
+        });
+    }
+    ctx.info(match next {
+        Some(value) => format!("Set rebase for {branch} to {value}"),
+        None => format!("Cleared rebase for {branch} (now inherits pull.rebase)"),
+    });
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
 }
 
 /// Prompt for the branch whose push remote to set, then for its value.
@@ -3464,14 +3518,12 @@ fn branch_configure(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         .current_branch()
         .filter(|branch| repo.is_local_branch(branch))
     {
-        Some(branch) => rows.push(format!("{branch}: upstream={}, rebase={}, pushRemote={}", repo.branch_upstream(&branch)?.unwrap_or_else(|| "unset".into()), repo.branch_rebase(&branch)?.map(|v| v.to_string()).unwrap_or_else(|| "unset".into()), repo.branch_push_remote(&branch)?.unwrap_or_else(|| "unset".into()))),
+        Some(branch) => rows.push(format!("{branch}: upstream={}, rebase={}, pushRemote={}", repo.branch_upstream(&branch)?.unwrap_or_else(|| "unset".into()), rebase_display(repo.branch_rebase_value(&branch)), repo.branch_push_remote(&branch)?.unwrap_or_else(|| "unset".into()))),
         None => rows.push("No current local branch (detached or unborn); choose a branch setting and name a local branch explicitly".into()),
     }
     rows.push(format!(
         "Repository: pull.rebase={}, push.default={}",
-        repo.pull_rebase()?
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "unset".into()),
+        rebase_display(repo.pull_rebase_value()),
         repo.push_default()?
             .map(|v| format!("{v:?}").to_ascii_lowercase())
             .unwrap_or_else(|| "unset".into())
@@ -3488,6 +3540,17 @@ fn branch_configure(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
+/// Show one validated rebase value, `unset` when absent, or `unreadable`
+/// when Git stored something outside the documented set (or failed to
+/// answer); invalid values are never rendered as `unset`.
+fn rebase_display(explicit: Result<Option<RebaseValue>>) -> String {
+    match explicit {
+        Ok(Some(value)) => value.to_string(),
+        Ok(None) => "unset".to_string(),
+        Err(_) => "unreadable".to_string(),
+    }
+}
+
 /// Report a failed Git read or write with its user-facing Git text.
 fn report_git_error(ctx: &mut CommandCtx<'_>, err: &crate::Error) {
     match Effect::from_error(err) {
@@ -3501,16 +3564,20 @@ fn report_config_error(ctx: &mut CommandCtx<'_>, err: &crate::Error) {
     report_git_error(ctx, err);
 }
 
-/// Parse a configuration boolean or clear it with `unset`.
-fn parse_config_bool(value: &str, clear: bool) -> Result<Option<bool>> {
+/// Parse a rebase configuration value over the full Git value set, or clear
+/// it with `unset`.
+fn parse_rebase_value(value: &str, clear: bool) -> Result<Option<RebaseValue>> {
     if clear {
         return Ok(None);
     }
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" | "1" => Ok(Some(true)),
-        "false" | "no" | "off" | "0" => Ok(Some(false)),
-        _ => Err(crate::Error::new("Expected true, false, or unset")),
-    }
+    RebaseValue::parse(value).map_or_else(
+        || {
+            Err(crate::Error::new(
+                "Expected true, false, merges, interactive, or unset",
+            ))
+        },
+        |parsed| Ok(Some(parsed)),
+    )
 }
 
 fn log_load_more(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {

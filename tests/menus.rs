@@ -8,7 +8,7 @@ use common::*;
 use magit_lsp::commands::{registry, CommandStatus, Scope};
 use magit_lsp::config::Profile;
 use magit_lsp::menu::{Item, Menu, MenuStatus};
-use magit_lsp::view::{Placement, ViewKind, Viewport};
+use magit_lsp::view::{Placement, ViewDescriptor, ViewKind, Viewport};
 
 fn actions(menu: &Menu) -> Vec<&Item> {
     menu.groups
@@ -871,4 +871,99 @@ fn branch_menu_shows_a_separate_configuration_section_with_current_values() {
     test.session_mut()
         .close(&descriptor.id)
         .expect("close menu");
+}
+
+#[test]
+fn branch_menu_rebase_row_shows_inline_choices_and_inheritance() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "feature"]);
+    tmp.git(&["checkout", "feature"]);
+    tmp.git(&["config", "pull.rebase", "merges"]);
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+
+    let row_label = |test: &mut TestSession, descriptor: &ViewDescriptor| -> String {
+        let menu = test.menu(&descriptor.id).expect("branch menu");
+        menu.item("R").expect("rebase row").label().to_string()
+    };
+
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    // Unset names the inherited repository value distinctly from an
+    // explicit value, with the inherit choice selected.
+    let label = row_label(&mut test, &descriptor);
+    assert!(label.contains("(feature: unset)"), "{label}");
+    assert!(label.contains("inherits pull.rebase=merges"), "{label}");
+    assert!(
+        label.contains("[true|false|merges|interactive|inherit]"),
+        "{label}"
+    );
+    assert!(!label.contains('*'), "{label}");
+    assert_choice_roles(&mut test, &descriptor, "inherit");
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+
+    // An explicit value is shown with its own choice selected, and the row
+    // text renders in the menu with per-choice server-owned spans.
+    tmp.git(&["config", "branch.feature.rebase", "true"]);
+    test.focus("v1");
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let label = menu.item("R").expect("rebase row").label().to_string();
+    assert!(label.contains("(feature: true)"), "{label}");
+    assert!(
+        label.contains("[true|false|merges|interactive|inherit]"),
+        "{label}"
+    );
+    assert!(!label.contains("inherits"), "{label}");
+    assert!(!label.contains('*'), "{label}");
+    assert_choice_roles(&mut test, &descriptor, "true");
+    test.session_mut()
+        .close(&descriptor.id)
+        .expect("close menu");
+}
+
+/// The rebase row's rendered line carries one span per inline choice: the
+/// selected choice keeps the highlighted label role while every other
+/// choice is grayed, with no marker text leaking into the visible line.
+fn assert_choice_roles(test: &mut TestSession, descriptor: &ViewDescriptor, selected: &str) {
+    let menu = test.menu(&descriptor.id).expect("branch menu");
+    let label = menu.item("R").expect("rebase row").label().to_string();
+    let tree = menu.render(WIDE_VIEWPORT);
+    let line = tree
+        .lines
+        .iter()
+        .position(|line| line.contains(&label))
+        .expect("rebase row renders");
+    let text = &tree.lines[line];
+    assert!(!text.contains('*'), "markers leak into {text:?}");
+    let open = text.find('[').expect("choices render");
+    let segment = &text[open..];
+    for choice in ["true", "false", "merges", "interactive", "inherit"] {
+        let start = open
+            + segment
+                .find(choice)
+                .unwrap_or_else(|| panic!("{choice} renders in {text:?}"));
+        let token = tree
+            .tokens
+            .iter()
+            .find(|token| {
+                token.line == line && token.start == start && token.length == choice.len()
+            })
+            .unwrap_or_else(|| panic!("{choice} has no exact span in {text:?}"));
+        assert_eq!(
+            token.token_type,
+            if choice == selected {
+                "heading"
+            } else {
+                "muted"
+            },
+            "{choice} role in {text:?}"
+        );
+    }
 }
