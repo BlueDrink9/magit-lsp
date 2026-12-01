@@ -13,7 +13,7 @@ const {
   pollServerProcesses,
   formatFailure,
 } = require("./ps-match");
-const { EXTENSION_ID } = require("./download-startup.js");
+const { EXTENSION_ID, EXTENSION_STORAGE_ID } = require("./download-startup.js");
 
 /** Requests this test records as evidence; notifications are not captured. */
 const WATCHED = new Set([
@@ -565,7 +565,7 @@ async function run() {
       );
       assert.equal(
         path.basename(cacheRoot),
-        EXTENSION_ID,
+        EXTENSION_STORAGE_ID,
         "the cache root is the extension global storage directory",
       );
       assert.equal(
@@ -608,7 +608,7 @@ async function run() {
             serverSettingValue: vscode.workspace.getConfiguration("magit-lsp").get("server.path"),
             expectedExecutable: expected,
             cacheRoot,
-            cacheLocation: `isolated profile User/globalStorage/${EXTENSION_ID}`,
+            cacheLocation: `isolated profile User/globalStorage/${EXTENSION_STORAGE_ID}`,
             cacheManifest: {
               version: manifest.version,
               asset: manifest.asset,

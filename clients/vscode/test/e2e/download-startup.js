@@ -24,6 +24,10 @@ const ASSET = "x86_64-unknown-linux-gnu";
 // tests cannot drift from the metadata that VSCode uses to identify the VSIX.
 const { publisher, name } = require("../../package.json");
 const EXTENSION_ID = `${publisher}.${name}`;
+// VS Code lowercases the publisher when creating the on-disk globalStorage
+// directory, so storage paths use the lowercased identity while lookups keep
+// the canonical mixed-case ID.
+const EXTENSION_STORAGE_ID = EXTENSION_ID.toLowerCase();
 
 /**
  * Hex SHA-256 of bytes.
@@ -156,7 +160,7 @@ async function prepareDownloadCache({
     payload = releasePayload(binary);
     runtime = { platform: "linux", arch: "x64", glibc: "2.36" };
   }
-  const cacheRoot = path.join(directory, "user", "User", "globalStorage", EXTENSION_ID);
+  const cacheRoot = path.join(directory, "user", "User", "globalStorage", EXTENSION_STORAGE_ID);
   const { resolveServer } = require("../../lib/server-download.js");
   const resolved = await resolveServer({
     version: payload.version,
@@ -192,3 +196,4 @@ async function prepareDownloadCache({
 exports.prepareDownloadCache = prepareDownloadCache;
 exports.releasePayload = releasePayload;
 exports.EXTENSION_ID = EXTENSION_ID;
+exports.EXTENSION_STORAGE_ID = EXTENSION_STORAGE_ID;

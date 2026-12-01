@@ -168,6 +168,11 @@ test("E2E extension identity follows the canonical package manifest", () => {
     canonicalId,
     "the cache-root constant equals the canonical publisher.name",
   );
+  assert.equal(
+    require("./e2e/download-startup.js").EXTENSION_STORAGE_ID,
+    canonicalId.toLowerCase(),
+    "the storage identity is the lowercased canonical ID",
+  );
   for (const [name, source] of [
     ["suite.js", suite],
     ["download-startup.js", cache],
@@ -185,16 +190,20 @@ test("E2E extension identity follows the canonical package manifest", () => {
   }
   assert.match(
     suite,
-    /basename\(cacheRoot\),\s*\n\s*EXTENSION_ID,/,
-    "cache basename assertion uses the canonical ID",
+    /basename\(cacheRoot\),\s*\n\s*EXTENSION_STORAGE_ID,/,
+    "cache basename assertion uses the storage ID",
   );
   assert(
-    suite.includes("globalStorage/${EXTENSION_ID}"),
-    "cacheLocation evidence uses the canonical ID",
+    suite.includes("globalStorage/${EXTENSION_STORAGE_ID}"),
+    "cacheLocation evidence uses the storage ID",
   );
   assert(
-    cache.includes('path.join(directory, "user", "User", "globalStorage", EXTENSION_ID)'),
-    "the seeded cache root is the profile globalStorage directory for the canonical ID",
+    cache.includes('path.join(directory, "user", "User", "globalStorage", EXTENSION_STORAGE_ID)'),
+    "the seeded cache root is the profile globalStorage directory for the storage ID",
+  );
+  assert(
+    cache.includes("EXTENSION_STORAGE_ID = EXTENSION_ID.toLowerCase()"),
+    "the storage identity lowercases the canonical ID",
   );
 
   // The installed-VSIX path still loads the installed copy and records its id.
