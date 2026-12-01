@@ -2035,7 +2035,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 
 ### Feature — Phase 11: Read views
 
-- [ ] **T048 — view-data.**
+- [x] **T048 — view-data.**
+  - **Done:** `bbc0099` (server-owned `RevisionData` + `revision_detail` behind the Git boundary; per-file diffs reuse `patch::FileDiff`; `RevisionDataCache` mirrors `LogView` page caching; merge revisions diffed first-parent).
+  - **Verified:** `make test-rust FILTER="--test log_view"` → ok (7 passed).
 - [ ] **T049 — revision-view.**
 - [ ] **T050 — diff-view.**
 - [ ] **T051 — picker-inspect.**
