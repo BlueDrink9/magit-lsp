@@ -15,7 +15,7 @@ table is [`src/semantic_roles.json`](../src/semantic_roles.json).
 
 | Role | Where it appears | Neovim group | VS Code scope |
 | --- | --- | --- | --- |
-| `heading` | Section and menu titles | `Title` | `entity.name.section` |
+| `heading` | Section, menu and log titles | `Title` | `entity.name.section` |
 | `muted` | Counts, metadata and disabled menu rows | `Comment` | `comment` |
 | `added` | Added lines and content | `Added` | `markup.inserted` |
 | `removed` | Removed lines and content | `Removed` | `markup.deleted` |

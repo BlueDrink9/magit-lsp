@@ -100,10 +100,31 @@ fn log_view_semantic_response_emits_identifiers_and_refs() {
     );
     assert!(text[ref_token.start..ref_token.start + ref_token.length].starts_with(" ("));
 
+    // The header title must carry a `heading` span at the row start, and the
+    // span must survive the real semantic encoding unchanged.
+    let header = &tree.lines[0];
+    let heading = tree
+        .tokens
+        .iter()
+        .find(|token| token.line == 0 && token.token_type == "heading")
+        .expect("log header heading span");
+    assert_eq!(
+        (heading.start, heading.length),
+        (0, header.len()),
+        "heading span must cover the title: {header:?}"
+    );
+
     // The same spans must survive semantic encoding: `encode_lines` drops
     // unknown or overlapping tokens, so decode the real response and require
     // both spans back at the identical positions.
     let decoded = response_tokens(tree);
+    assert!(
+        decoded.iter().any(|candidate| candidate.line == 0
+            && candidate.start == 0
+            && candidate.length == utf16_len(header)
+            && candidate.token_type == "heading"),
+        "encoded response drops the heading span: {decoded:?}"
+    );
     for token in [hash_token, ref_token] {
         let start = utf16_len(&text[..token.start]);
         let length = utf16_len(&text[token.start..token.start + token.length]);

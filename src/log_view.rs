@@ -234,6 +234,13 @@ fn render(
         None,
         0,
     ));
+    tree.tokens.push(Token {
+        line: 0,
+        start: 0,
+        length: heading.len(),
+        token_type: "heading".into(),
+        modifiers: Vec::new(),
+    });
     if let Some(selection) = selection {
         let text = format!(
             "{}{}",
@@ -365,12 +372,19 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
     tree.nodes.push(commit_node);
     // The rendered prefix has a separator between the mark and the hash.
     let hash_start = c.graph_prefix.len() + mark.len() + 1;
+    // A marked row in a multi-selection is the active log selection, so every
+    // token on it carries the `selected` modifier; unmarked rows stay plain.
+    let row_modifiers = if show_marks && marked {
+        vec!["selected".to_string()]
+    } else {
+        Vec::new()
+    };
     tree.tokens.push(Token {
         line: n,
         start: hash_start,
         length: 8.min(c.oid.len()),
         token_type: "identifier".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers.clone(),
     });
     tree.links.push(Link {
         line: n,
@@ -397,7 +411,7 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
             start,
             length: decorations.len(),
             token_type: "ref".into(),
-            modifiers: Vec::new(),
+            modifiers: row_modifiers.clone(),
         });
     }
     let author_start = prefix.len() + c.subject.len() + 2;
@@ -407,14 +421,14 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
         start: author_start,
         length: c.author.len(),
         token_type: "muted".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers.clone(),
     });
     tree.tokens.push(Token {
         line: n,
         start: date_start,
         length: c.date.len(),
         token_type: "muted".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers,
     });
 }
 /// A commit node: [`Node::new`] plus the full commit identity for selection.
