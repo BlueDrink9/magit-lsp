@@ -4,13 +4,14 @@
 use magit_lsp_test_support as common;
 
 use common::stdio::*;
+use common::sync_wait::{promise_never, watcher_off};
 use common::*;
 use magit_lsp::config::Profile;
 use magit_lsp::protocol::{Cursor, Effect, Selection};
 use magit_lsp::tree::NodeKind;
 use magit_lsp::view::ViewMode;
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn message(effect: &Effect) -> &str {
     match effect {
@@ -492,25 +493,49 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
         .build();
-    let mut server = TestServer::spawn(&[(magit_lsp::logging::LEVEL_ENV, "warn")]);
+    // Named profiles state the pins: the watcher is off for the whole run and the
+    // open promise is out of reach, so the deferred background fetch always
+    // installs the expanded render instead of racing a fixed window.
+    let profile = promise_never();
+    let args: Vec<&str> = profile.args.iter().map(String::as_str).collect();
+    let mut env: Vec<(String, String)> = watcher_off().env.clone();
+    env.extend(profile.env.iter().cloned());
+    env.push((
+        magit_lsp::logging::LEVEL_ENV.to_string(),
+        "warn".to_string(),
+    ));
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut server = TestServer::spawn_with_args(&args, &env);
+    server.recv_timeout = Duration::from_secs(60);
     server.initialize(json!({"experimental":{"magit":{"v":1,"keys":"static","modifiers":"full","layout":["main"],"effects":[],"prompts":[]}}}));
     server.send(json!({"jsonrpc":"2.0","id":2,"method":"view/open","params":{"kind":"status","args":{"repo_path":tmp.path().to_string_lossy()},"viewport":{"cols":80,"rows":24}}}));
     let opened = server.response_with_id(2);
     let view_id = opened["result"]["id"].as_str().unwrap().to_string();
-    server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/resync","params":{"viewId":view_id}}));
-    let mut version = server.response_with_id(3)["result"]["version"]
-        .as_u64()
-        .unwrap();
-    // Quiesce on the fully-expanded render so a deferred background publish
-    // lands before the loop instead of mid-loop.
-    // Settle so a deferred background publish lands before the loop
-    // instead of mid-loop.
-    server.drain_notifications();
-    server
-        .send(json!({"jsonrpc":"2.0","id":200,"method":"view/resync","params":{"viewId":view_id}}));
-    version = server.response_with_id(200)["result"]["version"]
-        .as_u64()
-        .unwrap();
+    // Positive event, never a quiet window: resync until the server-owned text
+    // carries the expanded hunk row the deferred fetch installs. The deadline is
+    // only a generous hang guard with elapsed-ms diagnostics. Negative control:
+    // if the deferred fetch never installs, this guard fires instead of a lucky
+    // quiet window passing the loop.
+    let started = Instant::now();
+    let mut version = loop {
+        server.send(
+            json!({"jsonrpc":"2.0","id":200,"method":"view/resync","params":{"viewId":view_id}}),
+        );
+        let resync = server.response_with_id(200);
+        let version = resync["result"]["version"].as_u64().unwrap();
+        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
+        if lines.iter().any(|line| line.contains("M f.txt")) {
+            break version;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the deferred expanded render was never observed (waited {} ms)",
+            started.elapsed().as_millis()
+        );
+    };
 
     for (id, method, params) in [
         (

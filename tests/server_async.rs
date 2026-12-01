@@ -11,6 +11,7 @@ use repository::keymap_keys;
 #[cfg(unix)]
 use common::fake_git::GatedGit;
 use common::stdio::*;
+use common::sync_wait::promise_never;
 use common::*;
 use magit_lsp::status_view::StatusView;
 use magit_lsp::view::{Ctx, View, Viewport};
@@ -382,9 +383,9 @@ fn status_open_config_open_streams_to_the_complete_buffer() {
     assert!(server.finish(Duration::from_secs(10)).success());
 }
 
-/// A3: a large `--open-promise-ms` keeps the auto fast path inside the promise,
-/// so the expanded render installs. The zero case is covered by the text-mode
-/// test, whose `@@` assertion can then never observe hunks.
+/// A3: the named `promise_never` profile keeps the auto fast path inside its
+/// promise, so the expanded render installs. The zero case is covered by the
+/// text-mode test, whose `@@` assertion can then never observe hunks.
 #[test]
 fn status_open_large_promise_observes_expanded_install() {
     magit_lsp_test_support::cargo_server_binary!();
@@ -393,9 +394,11 @@ fn status_open_large_promise_observes_expanded_install() {
         .modify_standard()
         .build();
     write(&tmp.path().join("untracked.txt"), "untracked\n");
-    let mut server = TestServer::spawn_with_args(&["--open-promise-ms", "30000"], &[]);
+    // The profile's 600 000 ms promise outlives any test run, so the fast path is
+    // unreachable rather than merely unlikely on a host whose Git call is slow.
+    let mut server = promise_never().spawn();
     server.initialize_rich(json!({}));
-    server.recv_timeout = Duration::from_secs(3);
+    server.recv_timeout = Duration::from_secs(60);
     server.send(open_view_message(2, &repo_param(tmp.path())));
     let opened = server.response_with_id(2);
     let view = opened["result"]["id"]
@@ -404,32 +407,38 @@ fn status_open_large_promise_observes_expanded_install() {
         .to_string();
     let _ = server.recv();
     assert_eq!(server.recv()["method"], "view/keymap");
-    server.recv_timeout = Duration::from_secs(10);
 
     let mut authoritative = StatusView::open(tmp.path().to_str().unwrap()).unwrap();
     let expected = authoritative.render(&Ctx {
         viewport: Viewport::default(),
         pending: &[],
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut lines: Vec<String> = Vec::new();
+    // Positive event, never a quiet window: the expanded install is observed in
+    // the server-owned render, and the bound below is only a generous hang guard
+    // with elapsed-ms diagnostics. Negative control: a fetch that never installs
+    // trips this guard instead of passing on a lucky quiet window.
+    let started = Instant::now();
     let mut id = 3;
-    while Instant::now() < deadline {
+    let lines = loop {
         server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
             "params":{"viewId":view}}));
         let resync = server.response_with_id(id);
         id += 1;
-        lines = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
+        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
         if lines == expected.lines {
-            break;
+            break lines;
         }
-        thread::sleep(Duration::from_millis(20));
-    }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the expanded install was never observed (waited {} ms)",
+            started.elapsed().as_millis()
+        );
+    };
     assert_expanded_render(
         &server,
         &lines,
         &expected.lines,
-        "the long promise must install the fully-expanded render",
+        "the promise_never profile must install the fully-expanded render",
     );
     shutdown_and_exit(&mut server);
     assert!(server.finish(Duration::from_secs(10)).success());
@@ -449,15 +458,24 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
     // Park the opening fetch so only a re-armed fetch can expand the sections.
     let gate = GatedGit::arm("diff");
     let gate_env = gate.child_env();
-    let env: Vec<_> = gate_env
+    // The named `promise_never` profile's 600 000 ms window outlives any test run,
+    // so the refresh is always inside its promise premise. Its arguments and
+    // watcher pin are reused rather than hardcoded, and the gate's `PATH` is
+    // appended for this child only.
+    let profile = promise_never();
+    let args: Vec<&str> = profile.args.iter().map(String::as_str).collect();
+    let env: Vec<(String, String)> = gate_env
+        .iter()
+        .cloned()
+        .chain(profile.env.iter().cloned())
+        .collect();
+    let env: Vec<(&str, &str)> = env
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    // Extend the open-promise window so a slow hosted runner still issues the
-    // refresh inside its own promise premise instead of past the deadline.
-    let mut server = TestServer::spawn_with_args(&["--open-promise-ms", "10000"], &env);
+    let mut server = TestServer::spawn_with_args(&args, &env);
     server.initialize_rich(json!({}));
-    server.recv_timeout = Duration::from_secs(3);
+    server.recv_timeout = Duration::from_secs(60);
     server.send(open_view_message(2, &repo_param(tmp.path())));
     let opened = server.response_with_id(2);
     let view = opened["result"]["id"]
@@ -467,7 +485,6 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
     let loading = server.recv();
     let loading_version = loading["params"]["version"].as_u64().unwrap();
     assert_eq!(server.recv()["method"], "view/keymap");
-    server.recv_timeout = Duration::from_secs(10);
     let closed = server.wait_for_view_render_after(&view, loading_version);
     let closed_version = closed["params"]["version"].as_u64().unwrap();
     gate.wait_entered();
@@ -489,20 +506,29 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
         viewport: Viewport::default(),
         pending: &[],
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut lines: Vec<String> = Vec::new();
+    // Positive event, never a quiet window: the re-armed fetch's expanded install
+    // is observed in the server-owned render, and the bound is only a generous
+    // hang guard with elapsed-ms diagnostics. Negative control: if no refresh
+    // re-arms the fetch, the expanded install never arrives and this guard fires;
+    // if the parked gate is never entered (`gate.wait_entered`), its own bound
+    // fires first.
+    let started = Instant::now();
     let mut id = 5;
-    while Instant::now() < deadline {
+    let lines = loop {
         server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
             "params":{"viewId":view}}));
         let resync = server.response_with_id(id);
         id += 1;
-        lines = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
+        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
         if lines == expected.lines {
-            break;
+            break lines;
         }
-        thread::sleep(Duration::from_millis(20));
-    }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the re-armed fetch never installed the expanded render (waited {} ms)",
+            started.elapsed().as_millis()
+        );
+    };
     assert_expanded_render(
         &server,
         &lines,

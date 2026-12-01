@@ -15,6 +15,7 @@
 use fixtures::stdio;
 use magit_lsp_test_support as fixtures;
 use magit_lsp_test_support::fake_editor;
+use magit_lsp_test_support::sync_wait;
 
 use fake_editor::{FakeEditor, Profile};
 use magit_lsp::file_uri::uri_from_path;
@@ -461,12 +462,18 @@ fn wait_for_draft_messages(
     draft_uri: &str,
     seen: &mut Vec<Value>,
 ) {
-    // Slow hosts can stall mid-git-refresh with no frames for many seconds
-    // (hosted: answered outbound/5 then silent past the 10s recv bound), so
-    // widen both the per-recv bound and the overall deadline while waiting.
+    // Both awaited frames are positive events (the template edit and the show),
+    // so the wait never treats a quiet window as a verdict. Slow hosts can stall
+    // mid-git-refresh for many seconds (hosted: answered outbound/5 then silent
+    // past the 10 s recv bound), so the per-recv and overall bounds are generous
+    // hang guards only, with elapsed-ms diagnostics. Negative control: if the
+    // template edit never arrives, this guard fires; if showDocument arrives
+    // before the edit, the caller's applyEdit-before-showDocument assertion
+    // fails instead.
     let previous_timeout = server.recv_timeout;
-    server.recv_timeout = Duration::from_secs(60);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    server.recv_timeout = Duration::from_secs(120);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(120);
     while !seen
         .iter()
         .any(|message| message["method"] == "workspace/applyEdit" && draft_edit(message, draft_uri))
@@ -476,7 +483,10 @@ fn wait_for_draft_messages(
     {
         if Instant::now() >= deadline {
             server.recv_timeout = previous_timeout;
-            panic!("draft delivery timed out: seen {seen:#?}");
+            panic!(
+                "draft delivery timed out (waited {} ms): seen {seen:#?}",
+                started.elapsed().as_millis()
+            );
         }
         pump(server, editor, draft_uri, seen);
     }
@@ -2507,7 +2517,9 @@ fn a_watcher_refresh_inside_a_commit_window_does_not_publish_a_status_edit() {
 
     let gate = StatusGate::new();
     let mut env = gate.child_env();
-    env.push(("MAGIT_LSP_WATCH_DEBOUNCE_MS".to_string(), "0".to_string()));
+    // Named profile: the watcher rescan must fire immediately so this burst is
+    // the one the gate parks, rather than an implicit timing choice.
+    env.extend(sync_wait::watcher_immediate().env);
     let env: Vec<(&str, &str)> = env
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
@@ -2642,7 +2654,9 @@ fn a_settled_watcher_read_inside_a_commit_window_publishes_before_the_outcome() 
         .build();
     let gate = StatusGate::new();
     let mut env = gate.child_env();
-    env.push(("MAGIT_LSP_WATCH_DEBOUNCE_MS".to_string(), "0".to_string()));
+    // Named profile: the watcher rescan must fire immediately so this burst is
+    // the one the gate parks, rather than an implicit timing choice.
+    env.extend(sync_wait::watcher_immediate().env);
     let env: Vec<(&str, &str)> = env
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))

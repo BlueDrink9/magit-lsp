@@ -27,6 +27,7 @@
 mod example_recordings;
 use magit_lsp_test_support as fixtures;
 use magit_lsp_test_support::fake_editor;
+use magit_lsp_test_support::sync_wait;
 
 use fake_editor::{FakeEditor, Profile};
 use fixtures::schema::{read_schema, schema_errors};
@@ -2049,6 +2050,10 @@ fn replay_example_env(
     let binary = env!("CARGO_BIN_EXE_magit-lsp");
 
     let mut server = fixtures::stdio::TestServer::spawn(extra_env);
+    // A slow runner can stall between recorded frames; this is a hang guard, not
+    // a scheduling premise. Strict replay still fails on any divergent or
+    // out-of-order frame, so the bound only decides when to give up waiting.
+    server.recv_timeout = Duration::from_secs(120);
     // Outbound requests observed so far, indexed by their recorded number.
     let mut outbound: Vec<Value> = Vec::new();
     // The deferred status acquisition's progress token, once regeneration has
@@ -4103,11 +4108,16 @@ fn commit_start_publishes_pending_draft_row_before_any_refresh() {
 #[test]
 fn commit_edit_confirm_replays_with_an_eager_watcher() {
     let name = "commit-edit-confirm.jsonl";
-    replay_example_env(
-        name,
-        &example_lines(name),
-        false,
-        &[("MAGIT_LSP_WATCH_DEBOUNCE_MS", "0")],
-    )
-    .expect("the commit example replays strictly with an eager watcher");
+    // Named profile: the recorded interleave needs the eager watcher, so the pin
+    // is stated rather than hardcoded. Strict replay is the negative control:
+    // any extra, missing or reordered frame (including the `Committed:` show)
+    // still fails frame identity.
+    let immediate = sync_wait::watcher_immediate();
+    let env: Vec<(&str, &str)> = immediate
+        .env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    replay_example_env(name, &example_lines(name), false, &env)
+        .expect("the commit example replays strictly with an eager watcher");
 }
