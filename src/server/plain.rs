@@ -345,7 +345,26 @@ pub(super) fn plain_change(
         documents.get_mut(uri).and_then(|entry| {
             let (tree, view_id, generation, scope, menu) = entry.controller.latest_action_meta()?;
             let node = tree.node("plain-keys-policy")?;
-            if snapshot.text.lines().nth(node.start_line) == Some(node.label.as_str()) {
+            // The label's line index describes the displayed text. A ranged
+            // edit elsewhere can shift it (for example a multi-line selection
+            // deletion), so only an edit that actually touches that row can be
+            // a header edit; a rangeless change may have rewritten every row.
+            let line = node.start_line;
+            let header_touched = accepted.as_ref().is_none_or(|change| {
+                change
+                    .changes
+                    .iter()
+                    .any(|change| match (change.start, change.end) {
+                        (Some(start), Some(end)) => {
+                            start.0 as usize <= line && line <= end.0 as usize
+                        }
+                        _ => true,
+                    })
+            });
+            if !header_touched {
+                return None;
+            }
+            if snapshot.text.lines().nth(line) == Some(node.label.as_str()) {
                 return None;
             }
             let (tree, view_id, generation, scope, menu) = (
@@ -626,9 +645,19 @@ fn plain_key_step(
         if !plain_keys_effective(shared, &entry.repo, entry.keys_override).enabled {
             return PlainKeyStep::Continue;
         }
-        let Some((_, view_id, generation, scope, _)) =
-            entry.controller.action_snapshot(&change.pre.text)
-        else {
+        let matched = entry
+            .controller
+            .action_snapshot(&change.pre.text)
+            .or_else(|| match &entry.key_state.classifier {
+                // A paired insertion follows the deletion's text, which is not
+                // the displayed render; resolve it against the deleted span's
+                // own starting text so the selection stays the one shown.
+                State::PendingDeletion { edit, .. } => {
+                    entry.controller.action_snapshot_for_key_hash(edit.pre_hash)
+                }
+                _ => None,
+            });
+        let Some((_, view_id, generation, scope, _)) = matched else {
             return PlainKeyStep::Continue;
         };
         if matches!(scope, "prompt" | "log.select" | "commit-message") {

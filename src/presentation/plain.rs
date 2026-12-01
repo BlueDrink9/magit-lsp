@@ -65,6 +65,7 @@ struct Snapshot {
 #[derive(Clone, Debug)]
 struct ActionSnapshot {
     hash: [u8; 32],
+    key_hash: u64,
     view_id: String,
     generation: u64,
     scope: String,
@@ -269,9 +270,43 @@ impl PlainDocument {
             return None;
         }
         let hash = hash_text(text);
+        self.action_snapshot_matching(|snapshot| snapshot.hash == hash)
+    }
+
+    /// Find the retained action snapshot whose text has stable key hash `hash`.
+    ///
+    /// A pending deletion replaces the displayed text, so its paired insertion
+    /// cannot match by document text; the deletion's starting text is the
+    /// matched render, identified by the classifier's text hash.
+    pub fn action_snapshot_for_key_hash(
+        &self,
+        hash: u64,
+    ) -> Option<(
+        &crate::tree::Tree,
+        &str,
+        u64,
+        &str,
+        Option<&crate::menu::Menu>,
+    )> {
+        if self.format_suspended {
+            return None;
+        }
+        self.action_snapshot_matching(|snapshot| snapshot.key_hash == hash)
+    }
+
+    fn action_snapshot_matching(
+        &self,
+        matches: impl Fn(&ActionSnapshot) -> bool,
+    ) -> Option<(
+        &crate::tree::Tree,
+        &str,
+        u64,
+        &str,
+        Option<&crate::menu::Menu>,
+    )> {
         self.action_snapshots
             .iter()
-            .find(|snapshot| snapshot.hash == hash)
+            .find(|snapshot| matches(snapshot))
             .map(|snapshot| {
                 (
                     &snapshot.tree,
@@ -430,6 +465,7 @@ impl PlainDocument {
             .retain(|snapshot| snapshot.hash != hash);
         self.action_snapshots.push_back(ActionSnapshot {
             hash,
+            key_hash: crate::presentation::keys::text_hash(&text),
             view_id,
             generation,
             scope,

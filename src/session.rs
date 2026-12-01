@@ -1959,6 +1959,13 @@ impl Session {
                             None => crate::presentation::keys::KeyPreflight::Unbound,
                         }
                     }
+                    // Closing the menu changes only view state, so it is a safe
+                    // key; the session pops the view once the key runs.
+                    MenuResolution::Pop => crate::presentation::keys::KeyPreflight::Allowed {
+                        command: None,
+                        key: params.key.clone(),
+                        menu: true,
+                    },
                     _ => crate::presentation::keys::KeyPreflight::Unbound,
                 },
             );
