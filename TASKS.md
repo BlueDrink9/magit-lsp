@@ -2041,12 +2041,14 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
 
 ## Ad hoc
 
-- [ ] **Branch menu — Keep checkout variants visibly grouped on narrow screens.**
+- [x] **Branch menu — Keep checkout variants visibly grouped on narrow screens.**
   - User request (2026-11-21): resolve placement of the ambiguous `c`/`n` (“new branch”) and `w`/`W` (“new worktree”) entries so checkout variants are clearly under the checkout section, including narrow layouts. This is a queued layout/clarity change, not authorization to implement planned branch/worktree operations.
   - VERIFIED inspection: `src/menus/branch.rs:81-127` defines distinct IDs: `c` create-and-checkout, `n` create-only, `w` worktree-checkout, `W` worktree-create; `c` and `n` are implemented (`c` from `995238b`, 2026-11-22); `w`/`W` remain Planned (this inspection predates `c`). Identical terse labels are not aliases. Preserve command IDs, keys, supported behavior and Planned markers.
   - test: permanent menu/layout regression must show the checkout section clearly owns `c` and `w`, while create-only `n` and `W` remain unambiguously separate when rendered in a narrow layout; do not rely on a distant column heading for ownership. Verify the reachable renderer and existing width/layout tests before prescribing a mechanism.
   - test: preserve both profiles' bindings, action statuses and distinct command identities; improve group placement/wording rather than enabling unfinished actions.
   - check: native narrow-screen text/structured evidence demonstrates readable checkout/create grouping without screenshots or image tests; record exact Make targets and evidence. Select existing focused menu and native Make targets after confirming their coverage; split at their verification boundary.
+  - **Done:** `c22ca72` (untitled branch block titled "Checkout new"; `c`→"checkout new branch", `w`→"checkout new worktree" disambiguated; `n`/`W` stay in "Create"; IDs/keys/statuses/bindings unchanged).
+  - **Verified:** `make test-rust FILTER="--test menu"` → `ok`; `make test-rust FILTER="--test keymap"` → `ok` (22 passed); `make ui-file FILE=tests/ui/scenarios/branch-menu-width.scn` → `ok` with Checkout/Checkout-new/Create blocks at 60x24.
 
 - [x] **Gate — Retire async picker fixtures for removed branch options.**
   - Done (Part 2/2): `f83aa14`; full `server_async` suite passed 50 tests (`rust.EoRoAU`), no replacement claim for dormant Pick-specific paths.
