@@ -289,7 +289,7 @@ impl Command {
         !matches!(self.scope, Scope::MenuAction)
             && !matches!(
                 self.id,
-                "rebase.todo-set-action" | "rebase.todo-move-before"
+                "rebase.todo-set-action" | "rebase.todo-move-before" | "commit.absorb-and-rebase"
             )
     }
 
@@ -2117,7 +2117,7 @@ fn build() -> Registry {
         },
         command! {
             id: "commit.absorb-and-rebase",
-            scope: Scope::MenuAction,
+            scope: Scope::Status,
             doc: "Absorb staged changes with git-absorb and rebase",
             status: CommandStatus::Implemented,
             run: commit_absorb_and_rebase,
