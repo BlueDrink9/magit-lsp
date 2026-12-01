@@ -1892,7 +1892,9 @@ User-requested 2026-11-19; work once the Phase 6 push completes. The commits-sec
 - [x] **T035 — key-classifier.** [Scope](./TASKS_PART_SEVEN.md#t035-key-classifier-m).
   - **Done:** `300902c` (extends landed `d58740e`: Complex only for non-single change sets, rangeless resolves-then-refuses, `docstore::offset` reuse; T034-fixture, multibyte, CRLF, col-0 coverage).
   - **Verified:** `make test-rust FILTER="--test plain_keys_input"` → ok (9 passed).
-- [ ] **T036 — key-policy-settings.** [Scope](./TASKS_PART_SEVEN.md#t036-key-policy-settings-m).
+- [x] **T036 — key-policy-settings.** [Scope](./TASKS_PART_SEVEN.md#t036-key-policy-settings-m).
+  - **Done:** `fc00c76` (extends landed policy: `remote.remove`/`notes.remove`/`stash.drop` destructive flags; built-in < user < client < document layer test; arm/menu/prompt regressions; PLAIN_KEYS.md list).
+  - **Verified:** `make test-rust FILTER="--test plain_keys_policy --test plain_keys_arm --test manifest --test parity"` → ok.
 - [ ] **T037 — key-execution.** [Scope](./TASKS_PART_SEVEN.md#t037-key-execution-m).
 - [ ] **T038 — key-safety-e2e.** [Scope](./TASKS_PART_SEVEN.md#t038-key-safety-e2e-m).
 - [ ] **T039 — plain-keys-docs.** [Scope](./TASKS_PART_SEVEN.md#t039-plain-keys-docs-s).
