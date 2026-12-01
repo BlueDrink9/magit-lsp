@@ -128,6 +128,7 @@
               vscodium
             ] ++ lib.optionals stdenv.isLinux [
               xdotool # X11 input for the A06 e2e scenario
+              xvfb xvfb-run # For headless vscode e2e
             ];
           };
         in
