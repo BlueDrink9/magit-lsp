@@ -1889,7 +1889,9 @@ User-requested 2026-11-19; work once the Phase 6 push completes. The commits-sec
 - [x] **T034 — key-edit-shapes.** [Scope](./TASKS_PART_SEVEN.md#t034-key-edit-shapes-s-gate).
   - **Done:** `38ec0c3` (record-only: `captured` provenance metadata on the six-profile inventory, evidence matrix marks all missing actions/shapes reconstructed per editor, no fabricated captures).
   - **Verified:** `make test-rust FILTER="--test plain_harness"` → ok (35 passed).
-- [ ] **T035 — key-classifier.** [Scope](./TASKS_PART_SEVEN.md#t035-key-classifier-m).
+- [x] **T035 — key-classifier.** [Scope](./TASKS_PART_SEVEN.md#t035-key-classifier-m).
+  - **Done:** `300902c` (extends landed `d58740e`: Complex only for non-single change sets, rangeless resolves-then-refuses, `docstore::offset` reuse; T034-fixture, multibyte, CRLF, col-0 coverage).
+  - **Verified:** `make test-rust FILTER="--test plain_keys_input"` → ok (9 passed).
 - [ ] **T036 — key-policy-settings.** [Scope](./TASKS_PART_SEVEN.md#t036-key-policy-settings-m).
 - [ ] **T037 — key-execution.** [Scope](./TASKS_PART_SEVEN.md#t037-key-execution-m).
 - [ ] **T038 — key-safety-e2e.** [Scope](./TASKS_PART_SEVEN.md#t038-key-safety-e2e-m).
