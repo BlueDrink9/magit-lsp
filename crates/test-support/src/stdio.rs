@@ -154,6 +154,9 @@ pub struct TestServer {
     pub notifications: Vec<Value>,
     /// Frames actually written through the JSON transport, in emission order.
     pub sent: Vec<Value>,
+    /// Every frame sent and received in causal order, for the record-then-assert
+    /// checks in [`crate::sync_wait::assert_absent_before_server`].
+    pub transcript: Vec<crate::client_pump::Transcript>,
     /// Maximum wait for each incoming frame.
     pub recv_timeout: Duration,
     /// Automatically answer progress-create requests when explicitly enabled.
@@ -253,6 +256,7 @@ impl TestServer {
             reader: Some(reader),
             notifications: Vec::new(),
             sent: Vec::new(),
+            transcript: Vec::new(),
             recv_timeout: Duration::from_secs(10),
             auto_respond_progress_create: false,
             await_step: None,
@@ -295,6 +299,8 @@ impl TestServer {
     /// Send one framed JSON-RPC message.
     pub fn send(&mut self, message: Value) {
         self.send_raw(&frame(message.clone()));
+        self.transcript
+            .push(crate::client_pump::Transcript::Sent(message.clone()));
         self.sent.push(message);
     }
 
@@ -328,6 +334,8 @@ impl TestServer {
         let message = match self.responses.recv_timeout(self.recv_timeout) {
             Ok(Ok(message)) => {
                 self.record_received(&message);
+                self.transcript
+                    .push(crate::client_pump::Transcript::Received(message.clone()));
                 self.await_step = None;
                 message
             }
@@ -375,6 +383,8 @@ impl TestServer {
         match self.responses.recv_timeout(timeout) {
             Ok(Ok(message)) => {
                 self.record_received(&message);
+                self.transcript
+                    .push(crate::client_pump::Transcript::Received(message.clone()));
                 self.await_step = None;
                 Some(message)
             }
@@ -493,6 +503,8 @@ impl TestServer {
         loop {
             match self.responses.recv_timeout(Duration::from_millis(400)) {
                 Ok(Ok(message)) => {
+                    self.transcript
+                        .push(crate::client_pump::Transcript::Received(message.clone()));
                     self.notifications.push(message.clone());
                     out.push(message);
                 }

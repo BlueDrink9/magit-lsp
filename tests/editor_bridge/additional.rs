@@ -1,4 +1,5 @@
 use super::*;
+use magit_lsp_test_support::client_pump::Transcript;
 
 /// A fixture created below a symbolic parent reports the canonical root, the
 /// same repository identity that discovery and the editor registry compare.
@@ -768,7 +769,19 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repo = json!(tmp.path().to_string_lossy());
-    let mut server = TestServer::spawn(&[]);
+    // Chaos mode delays every Git call in the child by a seeded 0-50 ms, so a
+    // seeded run exercises the orderings this test asserts without adding any
+    // timing premise; an ordinary run installs nothing.
+    let chaos = magit_lsp_test_support::fake_git::ChaosGit::from_env();
+    let chaos_env: Vec<(String, String)> = chaos
+        .as_ref()
+        .map(|chaos| chaos.child_env())
+        .unwrap_or_default();
+    let extra_env: Vec<(&str, &str)> = chaos_env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut server = TestServer::spawn(&extra_env);
     server.recv_timeout = Duration::from_secs(20);
     server.auto_respond_to_progress_create();
     server.initialize(rich_capabilities());
@@ -789,6 +802,7 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
     }
     let edit = edit.unwrap();
     let edit_id = edit["runId"].as_str().unwrap().to_string();
+    let edit_uri = edit["uri"].as_str().unwrap().to_string();
     sync_draft(&mut server, &edit, "Must not commit\n");
     let confirmed = finish_draft(&mut server, 5, &edit);
     assert_eq!(confirmed["result"]["type"], "confirmed", "{confirmed}");
@@ -812,43 +826,37 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
         pids: processes.into_iter().map(|p| p.pid).collect(),
     };
     let child: u32 = read(&child_pid).trim().parse().expect("hook child pid");
-    let token = token.unwrap();
+    let token = token
+        .unwrap()
+        .as_str()
+        .expect("progress token is text")
+        .to_string();
     let cancelled_at = Instant::now();
     server.send(
         json!({"jsonrpc":"2.0","method":"window/workDoneProgress/cancel","params":{"token":token}}),
     );
-    // Hosted runners can stretch scheduling far past the local sub-500 ms path,
-    // so the acknowledgement is polled under a generous deadline. The ordering
-    // contract (acknowledgement before terminal cleanup) is asserted per
-    // message and does not depend on wall-clock timing.
-    let acknowledgement_deadline = Duration::from_secs(10);
-    loop {
-        let Some(message) = server.try_recv_within(Duration::from_millis(20)) else {
-            assert!(
-                cancelled_at.elapsed() < acknowledgement_deadline,
-                "cancellation intent was not acknowledged within {acknowledgement_deadline:?} \
-                 (waited {} ms)",
-                cancelled_at.elapsed().as_millis()
-            );
-            continue;
-        };
-        assert_ne!(
-            message["params"]["value"]["kind"], "end",
-            "acknowledgement must precede terminal cleanup"
+    // The acknowledgement is a positive event in the recorded transcript, so this
+    // wait never learns anything from a quiet window. The ordering contract
+    // (acknowledgement before terminal cleanup) is asserted from the record; the
+    // elapsed bound is only a hang guard with elapsed-ms diagnostics.
+    let hang_guard = Duration::from_secs(60);
+    while !cancel_acknowledged_before_end(&server.transcript, &token) {
+        assert!(
+            cancelled_at.elapsed() < hang_guard,
+            "cancellation was not acknowledged within {hang_guard:?} (waited {} ms)",
+            cancelled_at.elapsed().as_millis()
         );
-        if message["method"] == "$/progress"
-            && message["params"]["token"] == token
-            && message["params"]["value"]["kind"] == "report"
-        {
-            assert_eq!(message["params"]["value"]["message"], "Cancelling…");
-            assert_eq!(message["params"]["value"]["cancellable"], false);
-            break;
-        }
+        server.recv();
     }
-    assert!(
-        cancelled_at.elapsed() < acknowledgement_deadline,
-        "cancellation intent was not promptly acknowledged (waited {} ms)",
-        cancelled_at.elapsed().as_millis()
+    let acknowledgement = match &server.transcript
+        [cancel_ack_index(&server.transcript, &token).expect("acknowledged above")]
+    {
+        Transcript::Received(frame) => frame,
+        Transcript::Sent(_) => unreachable!("acknowledgements are received frames"),
+    };
+    assert_eq!(
+        acknowledgement["params"]["value"]["cancellable"], false,
+        "cancellation acknowledgement must be non-cancellable"
     );
     // Duplicate/foreign requests must not restart cleanup or release the repo.
     server.send(
@@ -863,30 +871,24 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
             .is_some_and(|s| s.contains("Cancelling")),
         "mutation overlapped cleanup: {refused}"
     );
-    // Generous wall-clock margin for the same reason as the acknowledgement
-    // above; refusing rather than queueing behind cleanup is asserted by the
-    // effect text above.
-    let refusal_deadline = Duration::from_secs(10);
+    // Refusing rather than queueing behind cleanup is the effect text above; the
+    // elapsed bound is only a hang guard with diagnostics, never a latency claim.
     assert!(
-        cancelled_at.elapsed() < refusal_deadline,
-        "refusal waited for cleanup (waited {} ms)",
+        cancelled_at.elapsed() < hang_guard,
+        "refusal waited for cleanup: no response within {hang_guard:?} (waited {} ms)",
         cancelled_at.elapsed().as_millis()
     );
     server.recv_timeout = Duration::from_secs(20);
     let mut ends = 0;
     let mut failed = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
     while !failed || ends == 0 {
         assert!(
-            Instant::now() < deadline,
-            "cancellation did not finish promptly"
+            cancelled_at.elapsed() < hang_guard,
+            "cancellation did not finish within {hang_guard:?} (waited {} ms)",
+            cancelled_at.elapsed().as_millis()
         );
         let message = server.recv();
         if message["method"] == "$/progress" && message["params"]["token"] == token {
-            assert_ne!(
-                message["params"]["value"]["kind"], "report",
-                "duplicate cancellation was acknowledged twice"
-            );
             if message["params"]["value"]["kind"] == "end" {
                 ends += 1;
             }
@@ -905,40 +907,58 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
     }
     owned.finished();
     assert_eq!(ends, 1, "progress ends exactly once");
+    // A duplicate cancellation must not be acknowledged twice: after the first
+    // acknowledgement the token may only reach its terminal `end`.
+    let acknowledged_at = cancel_ack_index(&server.transcript, &token).expect("acknowledged");
+    assert!(
+        !server.transcript[acknowledged_at + 1..].iter().any(
+            |entry| matches!(entry, Transcript::Received(frame)
+                if frame["method"] == "$/progress"
+                    && frame["params"]["token"] == json!(token)
+                    && frame["params"]["value"]["kind"] == json!("report"))
+        ),
+        "duplicate cancellation was acknowledged twice"
+    );
     assert!(
         cancelled_at.elapsed() >= Duration::from_secs(2),
         "resistant hook lost its full TERM grace"
     );
-    server.notifications.clear();
+    // A late cancellation must not resurrect an ended token. The resync keeps the
+    // stale-frame path exercised, and the ordered-lane fence turns the old
+    // "nothing arrived in the next 400 ms" into a claim over the complete
+    // pre-fence record: a settled token sending any frame the ordered lane
+    // enqueued after that record is a resurrection.
     server.send(
         json!({"jsonrpc":"2.0","method":"window/workDoneProgress/cancel","params":{"token":token}}),
     );
     server.send(json!({"jsonrpc":"2.0","id":56,"method":"view/resync","params":{"viewId":status}}));
     assert!(server.response_with_id(56).get("error").is_none());
-    server.drain_notifications();
+    let log = sync_wait::assert_absent_before_server(&mut server, |server| {
+        // A confirm for the finished run is rejected on the ordered reader lane
+        // (draft barrier), so its response fences every frame the ordered lane
+        // sent earlier.
+        server.send(json!({"jsonrpc":"2.0","id":57,"method":"workspace/executeCommand","params":{"command":"magit.command","arguments":[{"command":"common.confirm","runId":edit_id,"uri":edit_uri,"version":2,"source":"synchronized"}]}}));
+        57
+    });
+    sync_wait::assert_ends_once(&log);
+    sync_wait::assert_ack_before_end(&log);
     assert!(
-        !server
-            .notifications
-            .iter()
-            .any(|m| m["method"] == "$/progress" && m["params"]["token"] == token),
-        "late cancellation resurrected an ended token"
+        cancel_acknowledged_before_end(&server.transcript, &token),
+        "the cancellation acknowledgement must precede the terminal end"
     );
     assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(tmp.git(&["ls-files", "--stage", "-z"]), staged);
     assert_eq!(tmp.git(&["write-tree"]), tree);
     assert_eq!(read(&tmp.path().join("f.txt")), worktree);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while std::fs::read_to_string(format!("/proc/{child}/stat"))
-        .ok()
-        .and_then(|stat| {
-            stat.rsplit_once(')')
-                .map(|(_, tail)| !matches!(tail.trim_start().chars().next(), Some('Z' | 'X')))
-        })
-        .unwrap_or(false)
-    {
+    // Liveness by `kill(pid, 0)`: ESRCH means the hook descendant is gone, on
+    // every Unix, without the Linux-only /proc stat walk. The deadline is a hang
+    // guard; the assertion is the process death itself.
+    let watched_since = Instant::now();
+    while process_exists(child) {
         assert!(
-            Instant::now() < deadline,
-            "hook descendant survived cancellation"
+            watched_since.elapsed() < Duration::from_secs(10),
+            "hook descendant survived cancellation (waited {} ms)",
+            watched_since.elapsed().as_millis()
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -950,6 +970,134 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
     wait_for_commit(&tmp, "Follow-up commit");
     server.shutdown_and_exit();
     assert!(server.finish(Duration::from_secs(10)).success());
+}
+
+/// The transcript index of `token`'s cancellation acknowledgement.
+///
+/// The server answers a cancellation with a non-cancellable `report` whose
+/// message is `Cancelling…`, so this is a positive event, never a quiet window.
+fn cancel_ack_index(transcript: &[Transcript], token: &str) -> Option<usize> {
+    transcript.iter().position(|entry| {
+        matches!(entry, Transcript::Received(frame)
+            if frame["method"] == "$/progress"
+                && frame["params"]["token"] == json!(token)
+                && frame["params"]["value"]["kind"] == json!("report")
+                && frame["params"]["value"]["message"] == json!("Cancelling…"))
+    })
+}
+
+/// The transcript index of `token`'s terminal `end`.
+fn token_end_index(transcript: &[Transcript], token: &str) -> Option<usize> {
+    transcript.iter().position(|entry| {
+        matches!(entry, Transcript::Received(frame)
+            if frame["method"] == "$/progress"
+                && frame["params"]["token"] == json!(token)
+                && frame["params"]["value"]["kind"] == json!("end"))
+    })
+}
+
+/// Whether `token`'s cancellation was acknowledged before any terminal `end`.
+///
+/// Returns `true` once the acknowledgement is recorded. A record with an `end`
+/// but no acknowledgement, or with the `end` first, breaks the cancel contract
+/// and fails here, so a hand-made bad transcript drives the same verdict the
+/// live test relies on.
+fn cancel_acknowledged_before_end(transcript: &[Transcript], token: &str) -> bool {
+    let ack = cancel_ack_index(transcript, token);
+    if let Some(end) = token_end_index(transcript, token) {
+        let ack = ack.unwrap_or_else(|| {
+            panic!("progress token {token:?} ended before its cancellation was acknowledged")
+        });
+        assert!(
+            ack < end,
+            "progress token {token:?} ended before its cancellation was acknowledged"
+        );
+    }
+    ack.is_some()
+}
+
+/// Whether `pid` still names a live process: `kill(pid, 0)` only checks it.
+fn process_exists(pid: u32) -> bool {
+    // SAFETY: signal 0 is delivered to nobody; it only performs the kernel's
+    // existence/permission check for a signal.
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    // EPERM means the process exists but belongs to someone else.
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Negative controls for the cancel-phase record.
+///
+/// These drive the same predicate and the same shared checkers the live test
+/// uses, so a bad record fails there too instead of depending on a quiet window.
+/// The waits in the live test have no such window: a gate that never releases
+/// the cancellation trips the hang guard, and an `end` that arrives first trips
+/// the ordering predicate exercised here.
+#[test]
+fn r_edit_2_progress_cancel_during_commit_msg_hook_negative_controls() {
+    fn progress(token: &str, kind: &str) -> Transcript {
+        Transcript::Received(json!({"jsonrpc":"2.0","method":"$/progress","params":{
+            "token":token,"value":{"kind":kind}
+        }}))
+    }
+    fn cancel_ack(token: &str) -> Transcript {
+        Transcript::Received(json!({"jsonrpc":"2.0","method":"$/progress","params":{
+            "token":token,"value":{"kind":"report","message":"Cancelling…","cancellable":false}
+        }}))
+    }
+    fn create(id: &str, token: &str) -> Transcript {
+        Transcript::Received(json!({"jsonrpc":"2.0","id":id,
+            "method":"window/workDoneProgress/create","params":{"token":token}}))
+    }
+    fn ack(id: &str) -> Transcript {
+        Transcript::Sent(json!({"jsonrpc":"2.0","id":id,"result":null}))
+    }
+
+    let token = "tok";
+    let reordered_cancel = vec![
+        progress(token, "begin"),
+        progress(token, "end"),
+        cancel_ack(token),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| cancel_acknowledged_before_end(&reordered_cancel, token))
+            .is_err(),
+        "an end before the cancellation acknowledgement must fail the ordering predicate"
+    );
+    let ack_first = vec![
+        progress(token, "begin"),
+        cancel_ack(token),
+        progress(token, "end"),
+    ];
+    assert!(cancel_acknowledged_before_end(&ack_first, token));
+
+    let reordered = vec![
+        create("c", token),
+        progress(token, "begin"),
+        progress(token, "end"),
+        ack("c"),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| sync_wait::assert_ack_before_end(&sync_wait::events(
+            &reordered
+        )))
+        .is_err(),
+        "an end before its create acknowledgement must fail the checker"
+    );
+    let doubled = vec![
+        create("c", token),
+        ack("c"),
+        progress(token, "begin"),
+        progress(token, "end"),
+        progress(token, "end"),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| sync_wait::assert_ends_once(&sync_wait::events(&doubled)))
+            .is_err(),
+        "a doubled end must fail the checker"
+    );
 }
 
 /// An early cancellation survives repository discovery and targets the actual

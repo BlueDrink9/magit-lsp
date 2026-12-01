@@ -344,6 +344,73 @@ pub fn assert_absent_before(
     log
 }
 
+/// Wait for every token's terminal `end` on a raw [`TestServer`], fence the
+/// ordered lane, and return the complete pre-fence record.
+///
+/// This is the raw-transport twin of [`assert_absent_before`], for tests that
+/// drive [`TestServer`] directly because their real editor-helper flow does not
+/// fit the [`ClientPump`] editor model. [`TestServer::transcript`] records every
+/// frame in causal order, so the same terminal wait, ordered-lane fence and
+/// pure checks apply. `fence` must send a request the server handles on its
+/// ordered reader lane (a plain `workspace/executeCommand` arm or a draft
+/// barrier) and return its id; a `view/resync` or `view/invoke` fence is
+/// unsound because those requests run in unordered tasks.
+pub fn assert_absent_before_server(
+    server: &mut TestServer,
+    fence: impl FnOnce(&mut TestServer) -> i64,
+) -> Vec<Event> {
+    // Positive terminal event, never a quiet window: every token already created
+    // has its `end` on the wire. The wait is bounded only as a hang guard, and a
+    // timeout names the tokens still open.
+    const TERMINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+    let started = std::time::Instant::now();
+    let deadline = started + TERMINAL_WAIT;
+    loop {
+        let log = events(&server.transcript);
+        let tokens = created_tokens(&log);
+        let open: Vec<&str> = tokens
+            .iter()
+            .copied()
+            .filter(|token| !phases(&log, token).contains(&Phase::End))
+            .collect();
+        if !tokens.is_empty() && open.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no terminal `end` for progress tokens {open:?} after {TERMINAL_WAIT:?} \
+             (waited {} ms)\nlast sent: {:?}\nserver stderr:\n{}",
+            started.elapsed().as_millis(),
+            server.sent.last(),
+            server.stderr_text(),
+        );
+        server.recv();
+    }
+    let settled: Vec<String> = created_tokens(&events(&server.transcript))
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mark = server.transcript.len();
+
+    let fence_id = fence(server);
+    let _ = server.response_with_id(fence_id);
+
+    let after = events(&server.transcript[mark..]);
+    for event in &after {
+        if let Event::Progress { token, .. } = event {
+            assert!(
+                !settled.contains(token),
+                "progress token {token:?} sent a frame after its terminal end and before the \
+                 ordered-lane fence response: {event:?}"
+            );
+        }
+    }
+
+    let log = events(&server.transcript);
+    assert_complete_record(&log);
+    log
+}
+
 /// A named server spawn recipe for synchronization-sensitive tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnProfile {
