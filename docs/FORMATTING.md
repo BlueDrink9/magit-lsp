@@ -54,15 +54,14 @@ The sweep selects every tracked regular file the dispatcher owns and skips
 `vendor/`, `generated/`, `fixtures/`, `node_modules/` and `target/` trees, text
 fixtures and untracked files.
 
-Four generated client references are also excluded by exact path, in every
-source-formatting mode and in the hook: `clients/neovim/lua/magit-lsp/types.lua`,
+Generated client references (`clients/neovim/lua/magit-lsp/types.lua`,
 `clients/neovim/lua/magit-lsp/shared.lua`, `clients/vscode/types/protocol.d.ts` and
-`clients/vscode/types/shared-lists.js`. `scripts/generate_schema.rs` owns their
-bytes: generation requires StyLua 2.6.0 on `PATH` and the locked Prettier from
+`clients/vscode/types/shared-lists.js`) stay eligible in every source-formatting
+mode and in the hook. `scripts/generate_schema.rs` owns their bytes:
+generation requires StyLua 2.6.0 on `PATH` and the locked Prettier from
 `make vscode-deps`, and the generator formats each file at creation through its
 owning formatter before comparing or writing, so `make schema-check` compares
-formatter-canonical output with them exactly. The exclusion stays temporary
-until its retirement follow-up lands. Handwritten Lua,
+formatter-canonical output with them exactly. Handwritten Lua,
 TypeScript and JavaScript files in the same directories stay eligible, and the
 generated references remain covered by schema freshness, linting and type
 checking. Correct staleness by regenerating through the schema target; never
@@ -74,8 +73,8 @@ make format-all-check FORMATTER=rustfmt      # fail-capable full check
 make format-all FORMATTER=rustfmt            # rewrite clean working copies
 ```
 
-`FORMATTER` is `rustfmt`, `stylua` or `prettier`. At this commit, after the
-generator-owned exclusions, the sweep covers 171 Rust, 30 Lua and 47
+`FORMATTER` is `rustfmt`, `stylua` or `prettier`. At this commit, the sweep
+covers 177 Rust, 36 Lua and 53
 JavaScript/TypeScript files; run `make format-all-list` for the exact current
 list. `format-all` refuses to run
 when any selected file differs from the index, so it never overwrites unrelated
