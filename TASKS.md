@@ -2050,7 +2050,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T052 — refs-view.**
   - **Done:** `00bf03e` (new read-only `Other("refs")` view: Branches/Tags sections via `GitRepo::ref_details`; commit-node rows so Enter reuses the T049 revision path; opened via `view/open`) + `74788f4` (snapshots for the new `refs` scope).
   - **Verified:** `make test-rust FILTER="--test refs_view"` → ok; manifest/keymap suites ok after regen.
-- [ ] **T053 — file-at-revision.**
+- [x] **T053 — file-at-revision.**
+  - **Done:** `dd3287d` (read-only `Other("file-at-revision")` document from Git object store via `rev-parse`/`cat-file`; missing path/revision renders a readable message document, never a protocol error; not registered as editable text).
+  - **Verified:** `make test-rust FILTER="--test file_at_revision"` → ok (3 passed).
 - [ ] **T054 — reflog-view.**
 - [ ] **T055 — line-history-view.**
 - [ ] **T056 — log-links-hover.**
