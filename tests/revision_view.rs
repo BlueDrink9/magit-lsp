@@ -1,0 +1,245 @@
+//! The revision view opened from a plain log.
+
+use magit_lsp_test_support as common;
+
+use common::*;
+use magit_lsp::config::Profile;
+use magit_lsp::git::GitRepo;
+use magit_lsp::protocol::{Cursor, Effect};
+use magit_lsp::revision_view::RevisionView;
+use magit_lsp::view::{View, ViewKind};
+
+fn ctx() -> magit_lsp::view::Ctx<'static> {
+    magit_lsp::view::Ctx {
+        viewport: Default::default(),
+        pending: &[],
+    }
+}
+
+#[test]
+fn plain_log_confirm_opens_the_revision_view_from_the_commit_node() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("fixture base", [("base.txt", "base\n")])
+        .commit(
+            "revision subject\n\nrevision body line",
+            [("base.txt", "base\nchanged\n"), ("new file.txt", "new\n")],
+        )
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    test.press("l");
+    test.press("l");
+    let log_id = test.view_id().to_string();
+    test.ack();
+    let line = test
+        .tree_of(&log_id)
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_deref() == Some(&head))
+        .expect("the log renders the commit node")
+        .start_line;
+    test.set_cursor(Cursor { line, column: 0 });
+    test.press("Enter");
+
+    let revision_id = test.view_id().to_string();
+    assert_ne!(
+        revision_id, log_id,
+        "Enter opens the revision above the log"
+    );
+    let view = test.session().views().get(&revision_id).unwrap();
+    assert_eq!(view.kind(), &ViewKind::Other("revision".into()));
+    assert_eq!(view.descriptor().scope.as_str(), "revision");
+    let text = test.text_of(&revision_id).join("\n");
+    assert!(
+        text.contains("revision body line"),
+        "full message body, not the subject: {text}"
+    );
+    assert!(text.contains("base.txt"), "file list: {text}");
+    assert!(text.contains("new file.txt"), "file list: {text}");
+    assert_eq!(
+        test.session()
+            .views()
+            .get(&log_id)
+            .map(|view| view.kind().clone()),
+        Some(ViewKind::Log),
+        "the originating log stays below the revision view"
+    );
+}
+
+#[test]
+fn select_mode_confirm_still_returns_selected_commits_without_opening_a_revision() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("old commit", [("f.txt", "old\n")])
+        .commit("new commit", [("f.txt", "new\n")])
+        .build();
+    let old = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    test.press("l");
+    test.press("c");
+    let select_id = test.view_id().to_string();
+    test.ack();
+    assert_eq!(
+        test.session()
+            .views()
+            .get(&select_id)
+            .unwrap()
+            .descriptor()
+            .scope
+            .as_str(),
+        "log.select"
+    );
+    let line = test
+        .tree_of(&select_id)
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_deref() == Some(&old))
+        .expect("the picker renders the commit node")
+        .start_line;
+    test.set_cursor(Cursor { line, column: 0 });
+    let result = test.press("Enter");
+
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Clipboard { text } if text == &old)),
+        "select mode still returns the selected commit: {:?}",
+        result.effects
+    );
+    assert!(
+        !result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PushView { descriptor } if descriptor.kind == ViewKind::Other("revision".into()))),
+        "select mode does not open a revision view: {:?}",
+        result.effects
+    );
+    assert!(result.opened.is_empty(), "no nested view is opened");
+}
+
+#[test]
+fn revision_view_renders_cached_message_body_and_file_hunks() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("fixture base", [("base.txt", "base\n")])
+        .commit(
+            "revision subject\n\nrevision body line",
+            [("base.txt", "base\nchanged\n"), ("new file.txt", "new\n")],
+        )
+        .build();
+    let tip = fixture.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let base = fixture.git(&["rev-parse", "HEAD^"]).trim().to_string();
+
+    let mut view =
+        RevisionView::new(GitRepo::open(fixture.path().to_path_buf()).unwrap(), &tip).unwrap();
+    let tree = view.render(&ctx());
+    let text = tree.lines.join("\n");
+    assert!(text.contains("Revision "), "{text}");
+    assert!(
+        text.contains("revision body line"),
+        "message body beyond the subject: {text}"
+    );
+    assert!(
+        text.contains("base.txt") && text.contains("new file.txt"),
+        "{text}"
+    );
+    assert!(text.contains("@@ -1,1 +1,2 @@"), "hunk header: {text}");
+    assert!(
+        text.contains("+changed"),
+        "hunk line content comes from RevisionData: {text}"
+    );
+
+    let data = view.data().expect("detail is cached");
+    for file in &data.files {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|node| node.kind == magit_lsp::tree::NodeKind::File
+                    && node.path.as_deref() == Some(file.path.as_str())),
+            "file node for {}",
+            file.path
+        );
+        for hunk in &file.hunks {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|node| node.kind == magit_lsp::tree::NodeKind::Hunk
+                        && node.hunk_id.as_deref() == Some(hunk.id.as_str())),
+                "hunk node for {}",
+                file.path
+            );
+        }
+    }
+
+    // A fixed object ID always names the same commit: refreshing keeps the
+    // cached revision instead of re-reading a change in the repository.
+    fixture.git(&["commit", "--allow-empty", "-q", "-m", "later commit"]);
+    view.on_refresh().unwrap();
+    assert_eq!(
+        view.data().map(|data| data.oid.as_str()),
+        Some(tip.as_str())
+    );
+    assert_eq!(view.render(&ctx()).lines, tree.lines);
+
+    // A different revision loads that revision's detail through the same cache.
+    let mut earlier =
+        RevisionView::new(GitRepo::open(fixture.path().to_path_buf()).unwrap(), &base).unwrap();
+    let earlier_text = earlier.render(&ctx()).lines.join("\n");
+    assert_eq!(earlier.oid(), base);
+    assert!(earlier_text.contains("fixture base"), "{earlier_text}");
+    assert!(
+        !earlier_text.contains("revision body line"),
+        "{earlier_text}"
+    );
+}
+
+#[test]
+fn quitting_the_revision_view_returns_focus_to_the_log() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .commit("tip subject\n\nbody", [("f.txt", "tip\n")])
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    test.press("l");
+    test.press("l");
+    let log_id = test.view_id().to_string();
+    test.ack();
+    let line = test
+        .tree_of(&log_id)
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_deref() == Some(&head))
+        .unwrap()
+        .start_line;
+    test.set_cursor(Cursor { line, column: 0 });
+    test.press("Enter");
+    let revision_id = test.view_id().to_string();
+    assert_ne!(revision_id, log_id);
+
+    let result = test.press("q");
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &revision_id)),
+        "q pops the revision view: {:?}",
+        result.effects
+    );
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::FocusView { view_id } if view_id == &log_id)),
+        "focus returns to the originating log: {:?}",
+        result.effects
+    );
+    assert_eq!(test.view_id(), log_id);
+    assert!(test.session().views().get(&revision_id).is_none());
+    assert!(test.session().views().get(&log_id).is_some());
+}

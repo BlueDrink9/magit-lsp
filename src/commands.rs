@@ -4291,6 +4291,26 @@ fn confirm(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
             ..Default::default()
         });
     }
+    let cursor_commit = ctx.cursor.and_then(|cursor| {
+        let source = ctx
+            .view
+            .command_source_tree()
+            .cloned()
+            .unwrap_or_else(|| ctx.view.tree().clone());
+        source
+            .line_nodes
+            .get(cursor.line)
+            .and_then(|line| source.node(&line.node))
+            .filter(|node| node.kind == NodeKind::Commit)
+            .and_then(|node| node.commit.clone())
+    });
+    if let Some(oid) = cursor_commit {
+        return Ok(CommandOutcome {
+            open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+            open_args: Some(serde_json::json!({ "oid": oid })),
+            ..Default::default()
+        });
+    }
     if ctx.draft_run_id().is_none() {
         ctx.info("Nothing to confirm");
         return Ok(CommandOutcome::default());

@@ -3257,6 +3257,16 @@ fn create_view(
             }
             Ok(Box::new(MenuView::new(menu)))
         }
+        ViewKind::Other(name) if name == "revision" => {
+            let oid = args
+                .and_then(|args| args.get("oid"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `revision` view requires an `oid` argument."))?;
+            Ok(Box::new(crate::revision_view::RevisionView::new(
+                GitRepo::open(repo_path)?,
+                oid,
+            )?))
+        }
         ViewKind::Other(name) => Err(Error::new(format!(
             "The `{name}` view is not implemented yet."
         ))),
