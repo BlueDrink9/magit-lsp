@@ -92,7 +92,13 @@ end
 function M.setup(opts)
   opts = opts or {}
   M.style = opts.style or "float"
-  view.register_placement("bottom", { place = M.place, fit = M.fit })
+  view.register_placement("bottom", {
+    place = M.place,
+    fit = M.fit,
+    rows = function()
+      return cap()
+    end,
+  })
 end
 
 return M

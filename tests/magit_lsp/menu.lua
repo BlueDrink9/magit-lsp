@@ -84,6 +84,17 @@ return function(T, child, setup_child)
     MiniTest.expect.equality(state.config.height, height)
     MiniTest.expect.equality(state.current, state.win, "the menu is entered")
 
+    -- At 80x24 the expanded menu (27 lines) exceeds available rows, so it
+    -- opens collapsed; `-` expands the arguments before content assertions.
+    MiniTest.expect.equality(has_prefix(state.lines, "  -  "), true, "the collapsed hint")
+    child.type_keys(50, "-")
+    local expanded = vim.wait(5000, function()
+      local lines = menu_lines(state.id)
+      return vim.tbl_contains(lines, " Arguments") and not has_prefix(lines, "  -  ")
+    end, 20)
+    MiniTest.expect.equality(expanded, true, "- expands the arguments")
+    state.lines = menu_lines(state.id)
+
     MiniTest.expect.equality(state.lines[1], " Commit")
     MiniTest.expect.equality(
       vim.tbl_contains(state.lines, " Arguments"),
@@ -129,6 +140,17 @@ return function(T, child, setup_child)
     MiniTest.expect.equality(state.width, 80)
     MiniTest.expect.equality(state.screen_lines, 24)
 
+    -- The log arguments exceed available rows at 80x24, so the menu opens
+    -- collapsed; expand first so the taller-than-float assertions apply.
+    MiniTest.expect.equality(has_prefix(state.lines, "  -  "), true, "the collapsed hint")
+    child.type_keys(50, "-")
+    local expanded = vim.wait(5000, function()
+      return not has_prefix(menu_lines(state.id), "  -  ")
+    end, 20)
+    MiniTest.expect.equality(expanded, true, "- expands the arguments")
+    state = wait_menu()
+    MiniTest.expect.equality(type(state), "table", "the log menu stayed open")
+
     local available = state.screen_lines - state.cmdheight - 1
     MiniTest.expect.equality(state.height, math.min(#state.lines, available))
     MiniTest.expect.equality(
@@ -163,6 +185,94 @@ return function(T, child, setup_child)
       end, 20),
       true,
       "Escape closed the log menu"
+    )
+  end
+
+  --- The rows the client last reported for menu `id`, or nil when unknown.
+  local function menu_viewport_rows(id)
+    return child.lua_get(string.format(
+      [[(function()
+      local record = require('magit-lsp.view').views[%q]
+      return record and record.rows or nil
+    end)()]],
+      id
+    ))
+  end
+
+  T["a bottom menu reports editor-available rows and keeps Arguments expanded"] = function()
+    setup_child()
+    child.lua("vim.o.columns = 100; vim.o.lines = 60")
+    child.type_keys(50, "c")
+    local state = wait_menu()
+    MiniTest.expect.equality(type(state), "table", "the commit menu opened")
+
+    local expected = state.screen_lines - state.cmdheight - 1
+    local settled = vim.wait(5000, function()
+      return menu_viewport_rows(state.id) == expected
+    end, 20)
+    MiniTest.expect.equality(settled, true, "the menu reports editor-available rows")
+    MiniTest.expect.equality(menu_viewport_rows(state.id), expected)
+
+    local lines = menu_lines(state.id)
+    MiniTest.expect.equality(
+      vim.tbl_contains(lines, " Arguments"),
+      true,
+      "Arguments stays expanded"
+    )
+    MiniTest.expect.equality(has_prefix(lines, "  -  "), false, "no collapsed hint line")
+
+    child.type_keys(50, "<Esc>")
+    MiniTest.expect.equality(
+      vim.wait(5000, function()
+        return menu_closed(state.id)
+      end, 20),
+      true,
+      "Escape closed the menu"
+    )
+  end
+
+  T["a short menu opens collapsed and - expansion persists after idle"] = function()
+    setup_child()
+    child.lua("vim.o.columns = 100; vim.o.lines = 20")
+    child.type_keys(50, "c")
+    local state = wait_menu()
+    MiniTest.expect.equality(type(state), "table", "the commit menu opened")
+
+    local expected = state.screen_lines - state.cmdheight - 1
+    local settled = vim.wait(5000, function()
+      return menu_viewport_rows(state.id) == expected
+    end, 20)
+    MiniTest.expect.equality(settled, true, "the menu reports editor-available rows")
+    MiniTest.expect.equality(menu_viewport_rows(state.id), expected)
+
+    local collapsed = vim.wait(5000, function()
+      return has_prefix(menu_lines(state.id), "  -  ")
+    end, 20)
+    MiniTest.expect.equality(collapsed, true, "the short menu opens collapsed")
+
+    child.type_keys(50, "-")
+    local expanded = vim.wait(5000, function()
+      local lines = menu_lines(state.id)
+      return vim.tbl_contains(lines, " Arguments") and not has_prefix(lines, "  -  ")
+    end, 20)
+    MiniTest.expect.equality(expanded, true, "- expands the arguments")
+    MiniTest.expect.equality(menu_viewport_rows(state.id), expected, "rows stay editor-available")
+
+    -- Let any WinResized-triggered view/resize round-trip settle, then check
+    -- the server did not re-collapse the expansion.
+    child.lua("vim.wait(800, function() return false end, 20)")
+    local lines = menu_lines(state.id)
+    MiniTest.expect.equality(vim.tbl_contains(lines, " Arguments"), true, "args still visible")
+    MiniTest.expect.equality(has_prefix(lines, "  -  "), false, "no re-collapse after idle")
+    MiniTest.expect.equality(menu_viewport_rows(state.id), expected, "rows still editor-available")
+
+    child.type_keys(50, "<Esc>")
+    MiniTest.expect.equality(
+      vim.wait(5000, function()
+        return menu_closed(state.id)
+      end, 20),
+      true,
+      "Escape closed the menu"
     )
   end
 

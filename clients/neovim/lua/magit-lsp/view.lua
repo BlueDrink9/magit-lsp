@@ -51,7 +51,7 @@ end
 
 --- Register one descriptor placement.
 ---@param name string `main`, `side`, `bottom`, `float` or a document placement
----@param spec table { place: fun(view, opts): integer, fit: fun(view)|nil }
+---@param spec table { place: fun(view, opts): integer, fit: fun(view)|nil, rows: fun(view, integer): integer|nil }
 function M.register_placement(name, spec)
   M.placements[name] = spec
 end
@@ -1121,6 +1121,9 @@ function M.resize(id)
   end
   local cols = vim.api.nvim_win_get_width(win)
   local rows = vim.api.nvim_win_get_height(win)
+  if placement and placement.rows then
+    rows = placement.rows(view, rows)
+  end
   if view.cols == cols and view.rows == rows then
     return
   end
