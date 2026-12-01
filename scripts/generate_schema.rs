@@ -10,7 +10,6 @@ pub mod schema_markdown;
 pub mod schema_typescript;
 
 use lsp_types::request::Request;
-use magit_lsp::presentation::{OPTIONAL_EFFECTS, OPTIONAL_PROMPT_KINDS};
 use magit_lsp::protocol::{
     ViewCloseParams, ViewCloseRequest, ViewEffectsParams, ViewInvokeParams, ViewInvokeRequest,
     ViewInvokeResponse, ViewKeyParams, ViewKeyRequest, ViewKeymapParams, ViewOpenParams,
@@ -21,6 +20,7 @@ use magit_lsp::protocol::{
     VIEW_RENDERED, VIEW_RESIZE,
 };
 use magit_lsp::view::ViewDescriptor;
+use magit_lsp::wire::{OPTIONAL_EFFECTS, OPTIONAL_PROMPT_KINDS};
 use schemars::generate::SchemaSettings;
 use schemars::JsonSchema;
 use serde_json::Value;

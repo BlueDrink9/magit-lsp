@@ -11,6 +11,7 @@ pub mod plain;
 pub mod prompt;
 pub mod resolve;
 pub use custom::{CustomRender, PromptSupport, Ui};
+pub use magit_lsp_wire::{OPTIONAL_EFFECTS, OPTIONAL_PROMPT_KINDS};
 
 /// Presentation selected by `capabilities.experimental.magit` during initialize.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,19 +255,6 @@ fn deserialize_layout<'de, D: serde::Deserializer<'de>>(
 ) -> Result<BTreeSet<String>, D::Error> {
     deserialize_names(d, LAYOUT_PLACEMENTS, true)
 }
-/// Optional effects a client may declare in `capabilities.experimental.magit`.
-///
-/// Also exported by `scripts/generate_schema.rs` as the committed
-/// `docs/schema/shared-lists.json` artifact, so this array is the single source
-/// of truth for the wire names.
-pub const OPTIONAL_EFFECTS: &[&str] = &["visitFile", "clipboard", "editDocument"];
-/// Optional prompt kinds a client may declare in `capabilities.experimental.magit`.
-///
-/// Also exported by `scripts/generate_schema.rs` as the committed
-/// `docs/schema/shared-lists.json` artifact, so this array is the single source
-/// of truth for the wire names.
-pub const OPTIONAL_PROMPT_KINDS: &[&str] = &["confirm", "text", "choice", "multiChoice", "secret"];
-
 fn deserialize_effects<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<BTreeSet<String>, D::Error> {

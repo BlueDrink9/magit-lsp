@@ -552,6 +552,7 @@ dependencies = [
  "magit-lsp-patch",
  "magit-lsp-quirks",
  "magit-lsp-test-support",
+ "magit-lsp-wire",
  "normpath",
  "notify",
  "percent-encoding",
@@ -596,6 +597,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "magit-lsp-wire"
+version = "0.2.0"
 
 [[package]]
 name = "matchers"

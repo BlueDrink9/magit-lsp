@@ -28,6 +28,7 @@ pub mod presentation;
 pub mod process_log;
 pub mod protocol;
 pub use magit_lsp_quirks as quirks;
+pub use magit_lsp_wire as wire;
 pub mod rebase_plan;
 pub mod rebase_sequence_editor;
 pub mod rebase_todo;

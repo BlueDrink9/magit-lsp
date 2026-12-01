@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/patch", "crates/quirks", "crates/test-support"]
-default-members = [".", "crates/patch", "crates/quirks", "crates/test-support"]
+members = ["crates/patch", "crates/quirks", "crates/test-support", "crates/wire"]
+default-members = [".", "crates/patch", "crates/quirks", "crates/test-support", "crates/wire"]
 
 [package]
 name = "magit-lsp"
@@ -27,6 +27,7 @@ lsp-server = "0.10"
 lsp-types = "0.97"
 magit-lsp-patch = { path = "crates/patch" }
 magit-lsp-quirks = { path = "crates/quirks" }
+magit-lsp-wire = { path = "crates/wire" }
 normpath = "1.5"
 notify = "8.2"
 percent-encoding = "2"

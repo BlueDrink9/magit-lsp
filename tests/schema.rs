@@ -15,7 +15,6 @@ use generate_schema::{Direction, MethodKind, Payload};
 use magit_lsp::keymap::{Binding, EditorMode};
 use magit_lsp::menu::{Args, Group, Item, Menu, MenuStatus, Reader};
 use magit_lsp::presentation::{negotiate, PlainCapabilities, Presentation};
-use magit_lsp::presentation::{OPTIONAL_EFFECTS, OPTIONAL_PROMPT_KINDS};
 use magit_lsp::protocol::{
     EditDocumentMode, Effect, MessageLevel, ViewCloseParams, ViewCloseRequest, ViewEffectsParams,
     ViewInvokeParams, ViewInvokeRequest, ViewInvokeResponse, ViewKeyParams, ViewKeyRequest,
@@ -27,6 +26,7 @@ use magit_lsp::protocol::{
 };
 use magit_lsp::quirks;
 use magit_lsp::view::{Placement, Scope, ViewDescriptor, ViewKind, ViewMode, Viewport};
+use magit_lsp::wire::{OPTIONAL_EFFECTS, OPTIONAL_PROMPT_KINDS};
 
 fn property_names(value: &Value) -> Vec<String> {
     value["properties"]
