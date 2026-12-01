@@ -18,6 +18,7 @@ pub mod instant_rebase;
 pub mod keyhandler;
 pub mod keymap;
 pub mod keys;
+pub mod line_history_view;
 pub mod log_view;
 pub mod logging;
 pub mod manifest;

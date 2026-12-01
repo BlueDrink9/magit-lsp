@@ -3293,6 +3293,28 @@ fn create_view(
         ViewKind::Other(name) if name == "reflog" => Ok(Box::new(
             crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)?,
         )),
+        ViewKind::Other(name) if name == "line-history" => {
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `line-history` view requires a `path` argument."))?;
+            let start = args
+                .and_then(|args| args.get("start"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    Error::new("The `line-history` view requires a `start` argument.")
+                })?;
+            let end = args
+                .and_then(|args| args.get("end"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::new("The `line-history` view requires an `end` argument."))?;
+            Ok(Box::new(crate::line_history_view::LineHistoryView::new(
+                GitRepo::open(repo_path)?,
+                path,
+                start,
+                end,
+            )?))
+        }
         ViewKind::Other(name) if name == "revision" => {
             let oid = args
                 .and_then(|args| args.get("oid"))

@@ -367,6 +367,15 @@ pub struct RefEntry {
     pub oid: String,
 }
 
+/// One commit that touched a file's line range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineHistoryEntry {
+    /// Object ID of the commit that touched the range.
+    pub oid: String,
+    /// Subject line of the commit.
+    pub subject: String,
+}
+
 /// One HEAD reflog entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -2890,6 +2899,29 @@ impl GitRepo {
                     selector,
                     subject,
                 })
+            })
+            .collect())
+    }
+
+    /// Commits that touched `start..=end` of `path`, newest first.
+    ///
+    /// A range Git cannot walk - an unborn branch, a path absent from history or
+    /// a line past the file end - has no history to report, so it yields an
+    /// empty list and the view renders its message row rather than an error.
+    pub fn line_history(&self, path: &str, start: u64, end: u64) -> Result<Vec<LineHistoryEntry>> {
+        let range = format!("{start},{end}:{path}");
+        let output = match self.run(&["log", "-s", "--format=%H%x00%s", "-L", &range]) {
+            Ok(output) => output,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let oid = fields.next()?.trim().to_string();
+                let subject = fields.next()?.trim().to_string();
+                Some(LineHistoryEntry { oid, subject })
             })
             .collect())
     }
