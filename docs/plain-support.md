@@ -244,6 +244,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `revert.changes` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `revert.commit` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `select.enter-rev` | select | Implemented | — | — | Available | Available | Available | — |
+| `select.inspect` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.toggle-mark` | select | Implemented | — | — | Available | Available | Available | — |
 | `stash.apply` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
