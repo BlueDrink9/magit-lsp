@@ -403,6 +403,10 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Bugfix
 
+- [x] **UI-COMPACT-SCENARIO-EXPECTATIONS — Update native scenarios for collapsed menu arguments.** Full `make test` at `3f93f27` fails five 80x24 scenarios because the first bare `-` now expands collapsed Arguments instead of starting a prefix, and `log-view` waits on text already present in the enriched status header (`build/test-logs/ui-test.7LSggf`). Update only the affected scenario expectations: `chord-prefix` expands before its pending-prefix assertion, `flag-colours`/`latency-menu-open`/`commit-head-operations` expand before their `- <arg>` sequences, and `log-view` waits for a log-only subject before snapshotting. Preserve every assertion and do not change product behavior. test: the five `make ui-file` targets pass. check: full `make test` is green afterward.
+  - Done: `4e2b66d`
+  - Verified: five focused `make ui-file` targets passed at `4e2b66d` (chord-prefix, flag-colours, latency-menu-open, commit-head-operations, log-view).
+
 - [x] **HELIX-HEADER-EXPECTATION — Accept the enriched status header in the Helix config check.** `make helix-config-check` at `968f7bb` stops at `scripts/test_helix_config.py:508` because the readiness predicate still requires literal `Head: main`, while the server now renders `Head: <short-hash> main <subject>` (`build/test-logs/helix-config-check.3Qzq0f`). Update only the readiness predicate to assert the enriched header shape and preserve the existing file/count checks; then run the target through the native menu assertions. test: `make helix-config-check` green.
   - Done: `88b5d7b`
   - Verified: `make helix-config-check` @ `88b5d7b` → exit 0; the enriched header readiness check and native stage/commit-menu/commit/draft-abort/Git-state assertions all passed (`build/ui/helix-config-check/report.json`).
