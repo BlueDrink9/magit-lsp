@@ -1901,7 +1901,9 @@ User-requested 2026-11-19; work once the Phase 6 push completes. The commits-sec
 - [x] **T038 — key-safety-e2e.** [Scope](./TASKS_PART_SEVEN.md#t038-key-safety-e2e-m).
   - **Done:** `d4d571b` (randomized safety property; 8 e2e regressions; 4 native scenarios + recovered; Helix manual checklist).
   - **Verified:** `make test-rust FILTER="--test plain_keys_safety --test plain_keys_e2e"` → ok; `make ui-file FILE='tests/ui/scenarios/plain-keys-*.scn'` → ok.
-- [ ] **T039 — plain-keys-docs.** [Scope](./TASKS_PART_SEVEN.md#t039-plain-keys-docs-s).
+- [x] **T039 — plain-keys-docs.** [Scope](./TASKS_PART_SEVEN.md#t039-plain-keys-docs-s).
+  - **Done:** `93849fd` (CLIENT_SPEC `### Plain keys` + README optional/off-by-default/experimental limits note; only batched-changes fixture natively captured, rest reconstructed).
+  - **Verified:** `make docs-check` → `ok: docs-check`.
   - Recovered subset only — none of T034–T039 is ticked; the wider hunk, visual, unstage, navigation, property and client matrix remains incomplete: edit shapes/profiles `be6fe14` and classifier `d58740e`; key policy `6874e3b`/`8ba94e3`/`30f942f`/`39f0e9c` with adaptations `705d1f7`/`586b3c7` and recorder `9519f52`; execution `0d3c82f` (4 Rust tests pass); native Plain run `1d1039a` proves the default-off footer/toggle plus exact-file stage and repair; documentation `c04ac6d` states the experimental, limited scope.
 
 ### Feature — Phase 10: Small features
