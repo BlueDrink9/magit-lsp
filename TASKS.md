@@ -369,7 +369,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - Done: bc743e4
   - Verified: `make test` @ `83649eb` → build, rust, lua, vscode, keybindings and ui-test all `ok:`; the five follow-up scenario expectations landed at `4e2b66d`.
 
-- [ ] **BUG-HELP-REVERT-DASH — Make revert (-) reachable from the ? menu.** User report (unverified): the help menu's revert `-` binding is consumed as an argument prefix. Establish key-dispatch precedence so `?` then `-` reaches revert while argument prefixes still work in menus that own them; do not globally disable argument handling. test: focused key/menu and conformance regression asserts the actual help-to-revert route and a working argument-prefix route. check: native text/structured evidence confirms revert is reachable without accidental mutation.
+- [x] **BUG-HELP-REVERT-DASH — Make revert (-) reachable from the ? menu.** User report (unverified): the help menu's revert `-` binding is consumed as an argument prefix. Establish key-dispatch precedence so `?` then `-` reaches revert while argument prefixes still work in menus that own them; do not globally disable argument handling. test: focused key/menu and conformance regression asserts the actual help-to-revert route and a working argument-prefix route. check: native text/structured evidence confirms revert is reachable without accidental mutation.
+  - Done: c0a91f5
+  - Verified: `make test-rust FILTER="--test keys_protocol --test menu --test menus"` @ `a99003f` → `ok: rust`; `make ui-file FILE=/tmp/dispatch-dash.scn` (temp, uncommitted) → `ok: ui-file`, revert view rendered and `git status --porcelain` identical before/after.
 
 - [x] **NVIM-CMD-CWD-NATIVE — Verify bare :Magit reopens from cwd.** Extend the command scenario so its substantive reopen uses bare `:Magit`, retaining the fresh-file render and Git-state assertions. test: `make ui-file FILE=tests/ui/scenarios/magit-command.scn` passes with no explicit-root workaround.
   - Done: `3003604`.
