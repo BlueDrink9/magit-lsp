@@ -1757,6 +1757,25 @@ impl Session {
             });
             let node = source.and_then(|tree| tree.node(&offered.node_id));
             if valid {
+                // Mirrors the requires-ack policy in `run_versioned_command`:
+                // ack-gated commands never rebind to a different render.
+                let requires_ack = request.command == "select.toggle-mark"
+                    || (request.command == "common.confirm" && view.commit_selection().is_some());
+                if rederived && requires_ack && view.acked_version().is_some() {
+                    return Ok(InvokeResult {
+                        effects: vec![Effect::message(
+                            MessageLevel::Warn,
+                            crate::errors::STALE_OFFER,
+                        )],
+                        render: Some(
+                            self.views
+                                .get_mut(&target.view_id)
+                                .expect("target view was checked above")
+                                .refresh_and_render(None)?,
+                        ),
+                        ..InvokeResult::empty()
+                    });
+                }
                 if rederived {
                     // Coordinates were re-derived against the current tree, so
                     // bind the command to it rather than the vanished render.
