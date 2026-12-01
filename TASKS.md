@@ -2025,7 +2025,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T045 — theming-docs.**
   - **Done:** `87efcc2` (new `docs/THEMING.md`: 11 shipped roles + modifiers, Neovim/VS Code overrides; wired into `DOC_FILES` + README).
   - **Verified:** `make docs-check` → ok.
-- [ ] **T046 — forking-docs.**
+- [x] **T046 — forking-docs.**
+  - **Done:** `d133746` (new `docs/FORKING.md`: VCS boundary seams, reuse-vs-add, no-break constraints; README link; `DOC_FILES`).
+  - **Verified:** `make docs-check` → `ok: docs-check`.
 - [ ] **T047 — config-location-edit.**
 
 ### Feature — Phase 11: Read views
