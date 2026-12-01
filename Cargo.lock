@@ -601,6 +601,12 @@ dependencies = [
 [[package]]
 name = "magit-lsp-wire"
 version = "0.2.0"
+dependencies = [
+ "lsp-types",
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "matchers"

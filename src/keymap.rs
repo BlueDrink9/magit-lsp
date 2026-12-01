@@ -10,51 +10,10 @@
 use crate::commands::{self, Command, CommandStatus};
 use crate::config::{BindingSpec, Config, ConfigError, Origin, Profile, ScopeKeys};
 use crate::keys::{Key, KeyChord, KeyStep};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// The editor mode a binding is active in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum EditorMode {
-    Normal,
-    Visual,
-}
-
-impl EditorMode {
-    /// The wire name used in `view/keymap`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EditorMode::Normal => "normal",
-            EditorMode::Visual => "visual",
-        }
-    }
-
-    /// Parse a mode name from configuration.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "normal" => Ok(EditorMode::Normal),
-            "visual" => Ok(EditorMode::Visual),
-            other => Err(format!("unknown editor mode: {other}")),
-        }
-    }
-}
-
-/// One resolved binding: a command, its keys and where it applies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Binding {
-    /// Registry command id, e.g. `status.stage`.
-    pub command: String,
-    /// Alternative key chords, canonical strings.
-    pub keys: Vec<String>,
-    /// Editor modes the binding is active in.
-    pub modes: Vec<EditorMode>,
-    /// Short label for menus and help.
-    pub label: String,
-    /// `implemented`, `planned` or `unavailable`.
-    pub status: String,
-}
+pub use crate::wire::protocol::{Binding, EditorMode};
 
 /// The effective keymap for one view scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -4,6 +4,8 @@
 //! accepted in `capabilities.experimental.magit` and exported as the
 //! committed `docs/schema/shared-lists.json` artifact.
 
+pub mod protocol;
+
 /// Optional effects a client may declare in `capabilities.experimental.magit`.
 ///
 /// Also exported by `scripts/generate_schema.rs` as the committed
