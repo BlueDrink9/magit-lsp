@@ -2053,7 +2053,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T053 — file-at-revision.**
   - **Done:** `dd3287d` (read-only `Other("file-at-revision")` document from Git object store via `rev-parse`/`cat-file`; missing path/revision renders a readable message document, never a protocol error; not registered as editable text).
   - **Verified:** `make test-rust FILTER="--test file_at_revision"` → ok (3 passed).
-- [ ] **T054 — reflog-view.**
+- [x] **T054 — reflog-view.**
+  - **Done:** `ca24dd9` (read-only `Other("reflog")` view: one commit row per entry newest-first with `HEAD@{n}` selectors; Enter reuses the T049 revision path; q pops; expired/unborn renders a "No reflog entries" row; reuses the `refs` keymap scope, no new scope).
+  - **Verified:** `make test-rust FILTER="--test reflog_view"` → ok (5 passed).
 - [ ] **T055 — line-history-view.**
 - [ ] **T056 — log-links-hover.**
 - [ ] **T057 — log-semantic-styling.**
