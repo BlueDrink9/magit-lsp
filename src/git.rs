@@ -327,6 +327,20 @@ pub struct StashEntry {
     pub message: String,
 }
 
+/// One display-only commit row in a status commit-list section.
+///
+/// The identity is the full commit object ID, never the row position, so a
+/// refresh that inserts or drops commits keeps every surviving row stable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusCommit {
+    /// Full object ID; the stable node identity.
+    pub oid: String,
+    /// Abbreviated commit hash as displayed.
+    pub short: String,
+    /// Subject line of the commit.
+    pub subject: String,
+}
+
 /// Abbreviated-commit summary of one status header ref (`Head:`, `Merge:`,
 /// `Push:`): the ref name as displayed, the full commit it resolves to, and
 /// the abbreviated hash plus subject Git reports for that commit.
@@ -375,6 +389,14 @@ pub struct Status {
     /// Stash entries, oldest last as `git stash list` reports them.
     #[serde(default)]
     pub stashes: Vec<StashEntry>,
+    /// Commits `HEAD` has that its upstream lacks, newest first; empty when
+    /// there is no upstream, no commit or a detached HEAD.
+    #[serde(default)]
+    pub unpushed: Vec<StatusCommit>,
+    /// A short recent-commit list for `HEAD`, newest first; empty in a
+    /// repository with no commits.
+    #[serde(default)]
+    pub recent: Vec<StatusCommit>,
 }
 
 impl Status {
@@ -634,6 +656,8 @@ impl Status {
             unstaged: Vec::new(),
             untracked: Vec::new(),
             stashes: Vec::new(),
+            unpushed: Vec::new(),
+            recent: Vec::new(),
         }
     }
 }
@@ -1234,6 +1258,59 @@ impl GitRepo {
             .ok()
             .flatten();
         status.push = push.and_then(|name| self.ref_summary(&name, &name));
+    }
+
+    /// Number of recent commits the status view lists.
+    const RECENT_LIMIT: usize = 10;
+
+    /// Fill the display-only commit lists of a freshly parsed status.
+    ///
+    /// These are best-effort reads: the unpushed list needs a branch with an
+    /// upstream, and the recent list needs a commit, so an unborn, detached or
+    /// untracked repository simply keeps the empty list its section labels.
+    fn read_commit_sections(&self, status: &mut Status) {
+        if status.head.is_some() && status.branch != "HEAD" {
+            if let Some(upstream) = &status.upstream {
+                status.unpushed = self
+                    .commit_rows(&format!("{upstream}..HEAD"), None)
+                    .unwrap_or_default();
+            }
+        }
+        if status.head.is_some() {
+            status.recent = self
+                .commit_rows("HEAD", Some(Self::RECENT_LIMIT))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Read abbreviated commit rows for `revision`, newest first.
+    fn commit_rows(&self, revision: &str, limit: Option<usize>) -> Result<Vec<StatusCommit>> {
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            "--no-color".to_string(),
+            "--format=%h%x00%H%x00%s".to_string(),
+        ];
+        if let Some(limit) = limit {
+            args.push("-n".to_string());
+            args.push(limit.to_string());
+        }
+        args.push("--end-of-options".to_string());
+        args.push(revision.to_string());
+        let raw = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(raw
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let short = fields.next()?.to_string();
+                let oid = fields.next()?.to_string();
+                let subject = fields.next().unwrap_or_default().to_string();
+                Some(StatusCommit {
+                    oid,
+                    short,
+                    subject,
+                })
+            })
+            .collect())
     }
 
     /// Most recent commit shared by `left` and `right`, or `None` when Git
@@ -2698,6 +2775,7 @@ impl GitRepo {
         let mut status = self.parse_status(&raw, repo_path, presentation_files)?;
         self.resolve_header_refs(&mut status);
         status.stashes = self.list_stashes()?;
+        self.read_commit_sections(&mut status);
         // HEAD presence answers the same for every entry of this read, and the
         // porcelain branch header already carries it, so no per-file
         // `rev-parse --verify HEAD` spawn is needed.

@@ -3,7 +3,9 @@
 //! The text format is the one the Neovim client has always shown, so clients
 //! only replace buffer lines and never compose the view themselves.
 
-use crate::git::{FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status};
+use crate::git::{
+    FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status, StatusCommit,
+};
 use crate::patch::Hunk;
 use crate::tree::{
     last_nonblank, LineNode, Link, Node, NodeKind, Symbol, Token, Tree, Visibility, VisibilityState,
@@ -183,14 +185,21 @@ impl RenameMaps {
     }
 }
 
-/// The opening visibility: every file section starts closed.
+/// The opening visibility: every section with a body starts closed.
 ///
 /// The states are recorded explicitly rather than left implicit, because an
 /// unknown node is expanded: without them a refresh that adds a section would
 /// render it expanded.
 fn default_visibility() -> Visibility {
     let mut visibility = Visibility::new();
-    for section in ["staged", "unstaged", "untracked", "stash"] {
+    for section in [
+        "staged",
+        "unstaged",
+        "untracked",
+        "stash",
+        "unpushed",
+        "recent",
+    ] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
     // The rebase section has no files to load, so it opens with the view.
@@ -624,7 +633,14 @@ impl StatusView {
         } else {
             VisibilityState::Collapsed
         };
-        for section in ["staged", "unstaged", "untracked", "stash"] {
+        for section in [
+            "staged",
+            "unstaged",
+            "untracked",
+            "stash",
+            "unpushed",
+            "recent",
+        ] {
             self.visibility
                 .set(format!("section:{section}"), section_state);
         }
@@ -1405,6 +1421,36 @@ where
             self.message();
         }
         self.stash_section(&status.stashes);
+        self.commit_section(
+            "unpushed",
+            &Self::unpushed_heading(status),
+            &status.unpushed,
+        );
+        self.commit_section("recent", &Self::recent_heading(status), &status.recent);
+    }
+
+    /// Heading for the unpushed section: the upstream it compares against, or a
+    /// labeled fallback naming why no comparison exists. It never invents a
+    /// ref for a repository with no upstream, a detached HEAD or no commits.
+    fn unpushed_heading(status: &Status) -> String {
+        if status.head.is_none() {
+            "Unpushed (unborn branch)".to_string()
+        } else if status.branch == "HEAD" {
+            "Unpushed (detached HEAD)".to_string()
+        } else if let Some(upstream) = &status.upstream {
+            format!("Unpushed to {upstream} ({})", status.unpushed.len())
+        } else {
+            "Unpushed (no upstream)".to_string()
+        }
+    }
+
+    /// Heading for the recent-commits section, labeled when HEAD has no commits.
+    fn recent_heading(status: &Status) -> String {
+        if status.head.is_none() {
+            "Recent commits (no commits)".to_string()
+        } else {
+            format!("Recent commits ({})", status.recent.len())
+        }
     }
 
     fn header(&mut self, status: &Status) {
@@ -1537,6 +1583,70 @@ where
         // No mutation identity or link: stash rows are display-only until the
         // apply/pop/drop mutations arrive, so file actions refuse them.
         self.tree.nodes.push(file_node);
+        entry_id
+    }
+
+    fn commit_section(&mut self, key: &str, heading: &str, commits: &[StatusCommit]) {
+        let section_id = format!("section:{key}");
+
+        self.tree.lines.push(String::new());
+        self.tree
+            .line_nodes
+            .push(LineNode::new(&section_id, NodeKind::Blank));
+
+        let line = self.tree.lines.len();
+        self.tree.lines.push(heading.to_string());
+
+        let mut entry = LineNode::new(&section_id, NodeKind::Section);
+        entry.section = Some(key.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut section = Node::new(&section_id, NodeKind::Section, heading, line);
+        section.section = Some(key.to_string());
+        self.tree.nodes.push(section);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: heading.len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        if self.visibility.is_expanded(&section_id) {
+            let children = commits
+                .iter()
+                .map(|commit| self.commit_row(key, commit))
+                .collect::<Vec<_>>();
+            self.tree.nodes[index].children = children;
+        }
+    }
+
+    fn commit_row(&mut self, section: &str, commit: &StatusCommit) -> String {
+        // The identity is the commit object, never the row position, so a
+        // refresh that inserts or drops commits keeps every surviving row.
+        let entry_id = format!("{section}/{}", commit.oid);
+        let line = self.tree.lines.len();
+        let text = format!("  {} {}", commit.short, commit.subject);
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&entry_id, NodeKind::Message);
+        entry.section = Some(section.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let mut node = Node::new(&entry_id, NodeKind::Message, text, line);
+        node.section = Some(section.to_string());
+        // Display-only until commit navigation arrives: no mutation identity or
+        // link, so file and hunk actions refuse these rows.
+        self.tree.nodes.push(node);
+        self.tree.tokens.push(Token {
+            line,
+            start: 2,
+            length: commit.short.len(),
+            token_type: "identifier".to_string(),
+            modifiers: Vec::new(),
+        });
         entry_id
     }
 

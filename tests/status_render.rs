@@ -53,6 +53,10 @@ Untracked files (1)
   ? new.txt
 
 Stashes (0)
+
+Unpushed (unborn branch)
+
+Recent commits (no commits)
 ";
 
 fn old_parser_status() -> Status {
@@ -85,6 +89,8 @@ fn old_parser_status() -> Status {
             mutation_identity: None,
         }],
         stashes: Vec::new(),
+        unpushed: Vec::new(),
+        recent: Vec::new(),
     }
 }
 
@@ -197,7 +203,12 @@ fn snapshot_shows_staged_unstaged_untracked_and_a_rename() {
         Untracked files (1)
           ? new.txt
 
-        Stashes (0)"#]]
+        Stashes (0)
+
+        Unpushed (no upstream)
+
+        Recent commits (1)
+          694c754 init"#]]
     .assert_eq(&text);
 }
 
@@ -377,6 +388,10 @@ fn deferred_install_renders_only_head_and_closed_section_headers() {
             "Untracked files (1)",
             "",
             "Stashes (0)",
+            "",
+            "Unpushed (no upstream)",
+            "",
+            "Recent commits (1)",
         ]
     );
     assert_eq!(
@@ -421,6 +436,10 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         "Untracked files (1)",
         "",
         "Stashes (0)",
+        "",
+        "Unpushed (no upstream)",
+        "",
+        "Recent commits (1)",
     ];
 
     let mut expanded =
@@ -661,6 +680,10 @@ fn refresh_keeps_the_opened_and_closed_section_state() {
 fn a_clean_tree_renders_a_non_blank_working_tree_clean_message() {
     let (tmp, repo) = init_repo();
     let tree = status_view::build(&repo.status().expect("status"));
+    let short = tmp
+        .git(&["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
     assert_eq!(tree.lines[0], head_line(&tmp, "main", "init"));
     assert_eq!(
         tree.lines[1..],
@@ -675,6 +698,11 @@ fn a_clean_tree_renders_a_non_blank_working_tree_clean_message() {
             "Working tree clean",
             "",
             "Stashes (0)",
+            "",
+            "Unpushed (no upstream)",
+            "",
+            "Recent commits (1)",
+            &format!("  {short} init"),
         ]
     );
 }
@@ -838,7 +866,9 @@ fn document_symbols_nest_sections_files_and_hunks() {
             "Staged changes",
             "Unstaged changes",
             "Untracked files",
-            "Stashes"
+            "Stashes",
+            "Unpushed (unborn branch)",
+            "Recent commits (no commits)"
         ]
     );
     assert!(symbols
@@ -1059,6 +1089,8 @@ fn status_render_orders_stash_between_untracked_and_rebase() {
             "section:unstaged",
             "section:untracked",
             "section:stash",
+            "section:unpushed",
+            "section:recent",
             "section:rebase",
         ]
     );
@@ -1116,8 +1148,128 @@ fn empty_stash_list_renders_a_folded_zero_count_stash_header() {
             "section:unstaged",
             "section:untracked",
             "section:stash",
+            "section:unpushed",
+            "section:recent",
         ]
     );
+}
+
+/// A1: an upstream that lacks commits renders an `Unpushed to <upstream>`
+/// section listing exactly those commits, newest first, keyed by object ID.
+#[test]
+fn unpushed_section_lists_commits_the_upstream_lacks() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .commit("third", [("h.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "other", "HEAD~2"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+
+    let status = repo.status().expect("status");
+    assert_eq!(status.upstream.as_deref(), Some("other"));
+    let tree = status_view::build(&status);
+
+    let heading = line_of(&tree, "Unpushed to other (2)");
+    assert_eq!(tree.line_nodes[heading].kind, NodeKind::Section);
+    assert_eq!(tree.line_nodes[heading].node, "section:unpushed");
+
+    let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
+    assert_eq!(
+        tree.lines[heading + 1],
+        format!("  {} third", short("HEAD"))
+    );
+    assert_eq!(
+        tree.lines[heading + 2],
+        format!("  {} second", short("HEAD~1"))
+    );
+    let oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        tree.line_nodes[heading + 1].node,
+        format!("unpushed/{oid}"),
+        "the row identity is the commit, not its position"
+    );
+}
+
+/// A2: the recent section lists HEAD's newest commits below the header.
+#[test]
+fn recent_section_lists_a_short_commit_history() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    let tree = status_view::build(&repo.status().expect("status"));
+    let heading = line_of(&tree, "Recent commits (2)");
+    assert_eq!(tree.line_nodes[heading].node, "section:recent");
+
+    let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
+    assert_eq!(
+        tree.lines[heading + 1],
+        format!("  {} second", short("HEAD"))
+    );
+    assert_eq!(
+        tree.lines[heading + 2],
+        format!("  {} init", short("HEAD~1"))
+    );
+}
+
+/// A3: no-upstream, detached and unborn repositories render labeled fallbacks
+/// with no invented ref and no commit rows.
+#[test]
+fn commit_sections_label_repositories_without_a_comparison() {
+    let no_upstream =
+        |repo: &magit_lsp::git::GitRepo| status_view::build(&repo.status().expect("status"));
+
+    let (_tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let tree = no_upstream(&repo);
+    assert!(
+        tree.lines
+            .iter()
+            .any(|line| line == "Unpushed (no upstream)"),
+        "no-upstream fallback: {:?}",
+        tree.lines
+    );
+    assert!(tree
+        .lines
+        .iter()
+        .all(|line| !line.starts_with("Unpushed to ")));
+
+    let (_tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .detached()
+        .build();
+    let tree = no_upstream(&repo);
+    assert!(
+        tree.lines
+            .iter()
+            .any(|line| line == "Unpushed (detached HEAD)"),
+        "detached fallback: {:?}",
+        tree.lines
+    );
+    assert!(tree
+        .nodes
+        .iter()
+        .all(|node| !node.id.starts_with("unpushed/")));
+
+    let (_tmp, repo) = init_unborn_repo();
+    let tree = no_upstream(&repo);
+    assert!(
+        tree.lines
+            .iter()
+            .any(|line| line == "Unpushed (unborn branch)"),
+        "unborn fallback: {:?}",
+        tree.lines
+    );
+    assert!(tree
+        .lines
+        .iter()
+        .any(|line| line == "Recent commits (no commits)"));
+    assert!(tree
+        .nodes
+        .iter()
+        .all(|node| !node.id.starts_with("unpushed/") && !node.id.starts_with("recent/")));
 }
 
 /// UI-STATUS-KEY-HINTS A1: the status buffer opens with a context-sensitive
