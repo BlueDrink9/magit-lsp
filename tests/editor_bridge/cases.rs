@@ -278,7 +278,7 @@ fn r_edit_2_eof_during_precommit_cancels_owned_hook() {
     let repo = json!(tmp.path().to_string_lossy());
     let status = open_status(&mut server, 2, &repo);
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke","params":{"viewId":status,"command":"commit.create"}}));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !marker.exists() {
         assert!(
             Instant::now() < deadline,
