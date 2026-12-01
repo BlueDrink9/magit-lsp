@@ -250,6 +250,72 @@ fn header_omits_merge_and_push_without_tracking_config() {
     assert!(detached.push.is_none());
 }
 
+/// Hosted release P1 A1: an unset `git config --get` key is an expected miss,
+/// not a failed invocation, so it stays out of the process log, while a real
+/// failing Git invocation is still recorded.
+#[test]
+fn unset_config_probes_stay_out_of_the_process_log() {
+    use magit_lsp::runner;
+
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let root = tmp.path().to_string_lossy().into_owned();
+    let base = runner::global_log()
+        .iter()
+        .last()
+        .map_or(0, |record| record.id);
+    // Other tests run in sibling threads and share the global ring: keep only
+    // this repository's new records.
+    let ours = || -> Vec<runner::ProcessRecord> {
+        runner::global_log()
+            .iter()
+            .into_iter()
+            .filter(|record| record.id > base && record.cwd == root)
+            .collect()
+    };
+
+    // Nothing configures push.default, remote.pushDefault or
+    // branch.main.remote, so header resolution asks Git for each and every
+    // `git config --local --get` exits 1 meaning "unset".
+    let status = repo.status().expect("status");
+    assert!(status.push.is_none(), "no invented push: {:?}", status.push);
+    let records = ours();
+    assert!(
+        records
+            .iter()
+            .any(|record| record.args.iter().any(|arg| arg == "show-ref")),
+        "header resolution probed the branch config: {records:?}"
+    );
+    let misses = records
+        .iter()
+        .filter(|record| record.exit_code != 0)
+        .collect::<Vec<_>>();
+    assert!(
+        misses.is_empty(),
+        "expected config misses reached the process log: {misses:?}"
+    );
+
+    // A real failure (an absent branch, not a missing config key) still lands
+    // in the log with its exit code.
+    repo.branch_upstream("absent-branch")
+        .expect_err("an absent branch is a real Git failure");
+    let failures = ours()
+        .into_iter()
+        .filter(|record| record.exit_code != 0)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        failures.len(),
+        1,
+        "the real failure is recorded: {failures:?}"
+    );
+    assert!(
+        failures[0].args.iter().any(|arg| arg == "show-ref"),
+        "the recorded failure is the branch probe: {:?}",
+        failures[0].args
+    );
+}
+
 #[test]
 fn unborn_head_reports_the_configured_branch() {
     let (_tmp, repo) = init_unborn_repo();

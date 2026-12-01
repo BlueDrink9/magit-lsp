@@ -1540,16 +1540,8 @@ impl GitRepo {
     /// never misrender it as `unset`.
     fn branch_string_config(&self, branch: &str, key: &str) -> Result<Option<String>> {
         let branch = self.existing_local_branch(branch)?;
-        match self.run(&[
-            "config",
-            "--local",
-            "--get",
-            &format!("branch.{branch}.{key}"),
-        ]) {
-            Ok(value) => Ok(Some(value.trim().to_owned())),
-            Err(error) if is_missing_config_key(&error) => Ok(None),
-            Err(error) => Err(error),
-        }
+        let key = format!("branch.{branch}.{key}");
+        Ok(self.config_get(&key)?.map(|value| value.trim().to_owned()))
     }
     fn set_branch_value(&self, branch: &str, key: &str, value: Option<&str>) -> Result<()> {
         let branch = self.existing_local_branch(branch)?;
@@ -1614,12 +1606,33 @@ impl GitRepo {
     pub fn set_push_default(&self, value: Option<PushDefault>) -> Result<()> {
         self.set_repo_value("push.default", value.map(PushDefault::as_str))
     }
-    fn repo_string_config(&self, key: &str) -> Result<Option<String>> {
-        match self.run(&["config", "--local", "--get", key]) {
-            Ok(value) => Ok(Some(value.trim().to_owned())),
-            Err(error) if is_missing_config_key(&error) => Ok(None),
-            Err(error) => Err(error),
+    /// Read one repository-local configuration value. `git config --get` exits
+    /// 1 when the key is unset, which is the expected "not configured" answer
+    /// rather than a failed invocation: the miss keeps its `git_call` trace but
+    /// stays out of the process log, so only real Git failures are recorded.
+    fn config_get(&self, key: &str) -> Result<Option<String>> {
+        let args = ["config", "--local", "--get", key];
+        let started = Instant::now();
+        tracing::debug!(cwd = %self.root.display(), args = ?args, "git");
+        let mut command = git_command(&self.root, &args, Stdio::null(), &[]);
+        let out = runner::run_owned(&mut command, None)
+            .map_err(|e| Error::new(format!("failed to run git: {e}")))?;
+        if out.status.is_some_and(|status| status.code() == Some(1)) {
+            trace_finished(&args, 1, started.elapsed());
+            tracing::debug!(cwd = %self.root.display(), args = ?args, "git config key unset");
+            return Ok(None);
         }
+        Ok(Some(Self::finish_command(
+            &self.root,
+            &args,
+            &[],
+            started,
+            out,
+        )?))
+    }
+
+    fn repo_string_config(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.config_get(key)?.map(|value| value.trim().to_owned()))
     }
     fn repo_bool_config(&self, key: &str) -> Result<Option<bool>> {
         let Some(value) = self.repo_string_config(key)? else {
@@ -3455,6 +3468,18 @@ impl GitRepo {
         let mut command = git_command(cwd, args, Stdio::null(), env);
         let out = runner::run_owned(&mut command, None)
             .map_err(|e| Error::new(format!("failed to run git: {e}")))?;
+        Self::finish_command(cwd, args, env, started, out)
+    }
+
+    /// Turn one finished `git` invocation into its stdout, recording it in the
+    /// process log and reporting any failure as an `Error`.
+    fn finish_command(
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        started: Instant,
+        out: runner::OwnedOutput,
+    ) -> Result<String> {
         let Some(status) = out.status else {
             return Err(Error::new(
                 "git command was cancelled; process reap is incomplete",
@@ -3484,13 +3509,6 @@ impl GitRepo {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
-}
-
-fn is_missing_config_key(error: &crate::Error) -> bool {
-    error
-        .git
-        .as_ref()
-        .is_some_and(|failure| failure.exit_code == 1)
 }
 
 fn is_missing_config_clear(error: &crate::Error) -> bool {
@@ -3808,14 +3826,7 @@ fn log_finished(
     let exit_code = exit_code_of(status);
     let elapsed_ms = elapsed.as_millis();
     let record_id = runner::global_log().record(cwd, args, exit_code, elapsed, stdout, stderr);
-    runner::trace_current(
-        "git_call",
-        serde_json::json!({
-            "cmd": format!("git {}", args.join(" ")),
-            "duration_ms": u64::try_from(elapsed_ms).unwrap_or(u64::MAX),
-            "exit_code": exit_code,
-        }),
-    );
+    trace_finished(args, exit_code, elapsed);
     if status.success() {
         tracing::debug!(cwd = %cwd.display(), args = ?args, exit_code, elapsed_ms, record_id, "git ok");
     } else {
@@ -3829,6 +3840,19 @@ fn log_finished(
             "git failed"
         );
     }
+}
+
+/// Trace one finished Git invocation for the current key trace, whose detail
+/// describes the same command outcome the process log records.
+fn trace_finished(args: &[&str], exit_code: i32, elapsed: std::time::Duration) {
+    runner::trace_current(
+        "git_call",
+        serde_json::json!({
+            "cmd": format!("git {}", args.join(" ")),
+            "duration_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "exit_code": exit_code,
+        }),
+    );
 }
 
 fn decode_todo_commit_batch(output: &str, expected: usize) -> Result<Vec<Result<String>>> {
