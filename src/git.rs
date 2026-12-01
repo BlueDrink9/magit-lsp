@@ -356,6 +356,17 @@ pub struct RefSummary {
     pub subject: String,
 }
 
+/// One Git ref with the commit it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefEntry {
+    /// Full ref name, e.g. `refs/heads/main`.
+    pub full_name: String,
+    /// Short display name, e.g. `main` or `origin/main`.
+    pub name: String,
+    /// Object ID of the commit the ref points at.
+    pub oid: String,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -2763,6 +2774,35 @@ impl GitRepo {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(str::to_string)
+            .collect())
+    }
+
+    /// Every local branch, remote-tracking branch and tag with its commit.
+    ///
+    /// An annotated tag resolves through its peeled object, so `oid` always
+    /// names a commit the revision view can load.
+    pub fn ref_details(&self) -> Result<Vec<RefEntry>> {
+        let output = self.run(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(refname:short)%00%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])?;
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let full_name = fields.next()?.trim().to_string();
+                let name = fields.next()?.trim().to_string();
+                let oid = fields.next()?.trim().to_string();
+                Some(RefEntry {
+                    full_name,
+                    name,
+                    oid,
+                })
+            })
             .collect())
     }
 

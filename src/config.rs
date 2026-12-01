@@ -29,6 +29,7 @@ pub const VIEW_SCOPES: &[&str] = &[
     "log.select",
     "revision",
     "diff",
+    "refs",
     "select",
     "menu",
     "rebase-todo",
