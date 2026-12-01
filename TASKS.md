@@ -2044,7 +2044,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T050 — diff-view.**
   - **Done:** `89f0f72` (new `DiffView` on T048 structures via `view/open` with `{from,to,operator}`; `...` selects merge-base; no menu/registry churn) + `cb51d2f` (snapshots for the new `diff` scope).
   - **Verified:** `make test-rust FILTER="--test diff_view"` → ok (3 passed).
-- [ ] **T051 — picker-inspect.**
+- [x] **T051 — picker-inspect.**
+  - **Done:** `11d6b64` (new unbound `select.inspect` opens the cursor commit in the T049 revision view above the picker without consuming the selection; `q` returns via pop/focus; no `o`/new key bound) + `2a70cdb` (regenerated `plain-support` row).
+  - **Verified:** `make test-rust FILTER="--test revision_view"` → ok (6 passed); `make test-rust FILTER="--test commands"` → ok.
 - [ ] **T052 — refs-view.**
 - [ ] **T053 — file-at-revision.**
 - [ ] **T054 — reflog-view.**
