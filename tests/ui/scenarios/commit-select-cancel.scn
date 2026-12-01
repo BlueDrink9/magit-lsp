@@ -13,6 +13,11 @@ wait
 expect screen contains "Unstaged changes"
 expect view_stack.count == 1
 snapshot: caller-restored
+keys: j
+wait
+expect cursor on "Head:"
+expect screen contains "Unstaged changes"
+expect view_stack.count == 1
 sh: test "$(nvim --headless --server "$MAGIT_LSP_UI_SOCKET" --remote-expr "getreg('\"')")" = sentinel
 sh: test "$(git rev-parse HEAD)" = "$(cat .git/select-head)"
 sh: test -z "$(git status --porcelain)"
