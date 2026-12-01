@@ -279,7 +279,15 @@ fn repository_session(shared: &Shared, repo: &str) -> SessionHandle {
     .then(|| shared.draft_owner.as_ref().clone());
     let candidate = Arc::new(Mutex::new(Session::new_with_draft_owner(repo, draft_owner)));
     let mut sessions = shared.sessions.lock().unwrap_or_else(|p| p.into_inner());
-    sessions.entry(repo.to_owned()).or_insert(candidate).clone()
+    let handle = sessions.entry(repo.to_owned()).or_insert(candidate).clone();
+    drop(sessions);
+    // Apply the configured window to fresh and reused sessions alike, before
+    // the opening below inherits it and before any refresh re-arms against it.
+    handle
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .set_open_promise(shared.open_promise);
+    handle
 }
 
 /// Re-render the views that show pending drafts for `repo` and return the renders.

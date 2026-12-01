@@ -62,6 +62,12 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
                 .clone()
         }
     };
+    // Apply the configured window to fresh and reused sessions alike, before
+    // the opening below inherits it and before any refresh re-arms against it.
+    handle
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .set_open_promise(shared.open_promise);
     let session_start = std::time::Instant::now();
     let is_status = matches!(&p.kind, ViewKind::Status);
     // The opening discovery already resolved the repository identities, so the

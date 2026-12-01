@@ -301,6 +301,8 @@ pub struct OpenView {
     /// When the deferred opening's original promise started, so a refresh can
     /// renew it only while that promise is still open.
     open_promise_start: Option<std::time::Instant>,
+    /// The configured open-promise window this view re-arms refreshes against.
+    open_promise: std::time::Duration,
 }
 
 #[derive(Clone)]
@@ -496,7 +498,7 @@ impl OpenView {
         if !fetch.unbounded()
             && !self
                 .open_promise_start
-                .is_some_and(|start| crate::status_view::open_within_promise(start, now))
+                .is_some_and(|start| crate::status_view::open_within(self.open_promise, start, now))
         {
             return;
         }
@@ -705,6 +707,7 @@ fn initialize_open_view(
         draft_owner,
         pending_timed_fetch: None,
         open_promise_start: None,
+        open_promise: crate::status_view::OPEN_PROMISE,
     };
     (descriptor, render, open_view)
 }
@@ -789,6 +792,8 @@ pub struct Session {
     pending_selections: BTreeMap<String, PendingSelection>,
     published: PublishedViews,
     draft_owner: Option<String>,
+    /// The configured open-promise window newly opened views inherit.
+    open_promise: std::time::Duration,
 }
 
 struct PendingPrompt {
@@ -1205,6 +1210,7 @@ impl Session {
             pending_selections: BTreeMap::new(),
             published: PublishedViews::default(),
             draft_owner: None,
+            open_promise: crate::status_view::OPEN_PROMISE,
         }
     }
 
@@ -1218,6 +1224,17 @@ impl Session {
     /// Apply the connection's negotiated rich feature set to all session transitions.
     pub fn set_rich_capabilities(&mut self, caps: Option<crate::presentation::RichCapabilities>) {
         self.rich_capabilities = caps;
+    }
+
+    /// Apply the configured open-promise window to this session and all its views.
+    ///
+    /// Newly opened views inherit the last applied window; existing views are
+    /// updated in place so a refresh re-arms against the configured deadline.
+    pub fn set_open_promise(&mut self, promise: std::time::Duration) {
+        self.open_promise = promise;
+        for view in self.views.iter_mut() {
+            view.open_promise = promise;
+        }
     }
 
     fn placement(&self, placement: Placement) -> Placement {
@@ -1470,6 +1487,7 @@ impl Session {
             self.status_key_hints,
         );
         open_view.published = self.published.clone();
+        open_view.open_promise = self.open_promise;
         self.views.push(open_view);
         self.publish();
         Ok((descriptor, render))
@@ -2883,6 +2901,7 @@ impl Session {
             self.status_key_hints,
         );
         open_view.published = self.published.clone();
+        open_view.open_promise = self.open_promise;
         self.views.push(open_view);
         Ok((descriptor, render))
     }
