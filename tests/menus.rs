@@ -967,3 +967,82 @@ fn assert_choice_roles(test: &mut TestSession, descriptor: &ViewDescriptor, sele
         );
     }
 }
+
+/// UI-COMPACT-ARGUMENTS: the collapse → `-` expand → argument-select route
+/// through the session harness. A rebase menu taller than its viewport
+/// opens collapsed, `-` expands it, and `-s`/`=x` then select arguments.
+#[test]
+fn collapsed_rebase_menu_expands_and_selects_arguments() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+
+    let (descriptor, _render) = test.open_view(
+        "m1",
+        ViewKind::Menu("menu.rebase".to_string()),
+        Placement::Bottom,
+        Viewport { cols: 80, rows: 10 },
+    );
+    assert!(
+        test.text_of(&descriptor.id)
+            .iter()
+            .any(|line| line.contains("arguments hidden (press -)")),
+        "the rebase menu opens collapsed: {:?}",
+        test.text_of(&descriptor.id)
+    );
+
+    // Ample rows expand the menu without any key press; shrinking back
+    // down collapses it again. The resize path is covered while the menu
+    // is collapsed: an expanded tree never depends on rows.
+    let render = test
+        .resize(Viewport { cols: 80, rows: 40 })
+        .expect("a resize that fits re-renders");
+    assert!(
+        render
+            .text
+            .unwrap_or_default()
+            .iter()
+            .any(|line| line == " Arguments"),
+        "the resized menu shows its arguments"
+    );
+    let render = test
+        .resize(Viewport { cols: 80, rows: 10 })
+        .expect("a resize that overflows re-renders");
+    assert!(
+        render
+            .text
+            .unwrap_or_default()
+            .iter()
+            .any(|line| line.contains("arguments hidden (press -)")),
+        "shrinking collapses the menu again"
+    );
+
+    test.press("-");
+    assert!(
+        test.text_of(&descriptor.id)
+            .iter()
+            .any(|line| line == " Arguments"),
+        "bare `-` expands the arguments: {:?}",
+        test.text_of(&descriptor.id)
+    );
+
+    test.press("-");
+    test.press("s");
+    test.ui().reply_text(Some("echo hi".to_string()));
+    test.press("=");
+    test.press_ui("x");
+    let menu = test.menu(&descriptor.id).expect("the rebase model");
+    match menu.item("-s") {
+        Some(Item::Switch { on: true, .. }) => {}
+        other => panic!("expected the signoff switch on, got {other:?}"),
+    }
+    match menu.item("=x") {
+        Some(Item::Option {
+            value: Some(value), ..
+        }) => assert_eq!(value, "echo hi"),
+        other => panic!("expected the set exec option, got {other:?}"),
+    }
+    assert_eq!(menu.preview(), "git rebase --exec=echo hi --signoff");
+}

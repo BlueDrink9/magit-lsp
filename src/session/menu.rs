@@ -23,6 +23,28 @@ impl Session {
         cursor_moved: bool,
         ui: &dyn PromptUi,
     ) -> Result<InvokeResult> {
+        let expand = {
+            let view = self
+                .views
+                .get_mut(&params.view_id)
+                .ok_or_else(|| Error::new(format!("unknown view: {}", params.view_id)))?;
+            if cursor_moved {
+                view.menu_pending.clear();
+            }
+            // A bare `-` on a collapsed menu expands its arguments and is
+            // consumed: it never toggles anything and never reaches the
+            // resolver. Cursor movement clears pending but never the
+            // collapsed flag, so the expansion stays available.
+            if params.key == "-" && view.menu_pending.is_empty() && view.menu_args_collapsed {
+                view.menu_args_collapsed = false;
+                true
+            } else {
+                false
+            }
+        };
+        if expand {
+            return self.menu_rerender(&params.view_id, params.cursor);
+        }
         let resolution = {
             let view = self
                 .views

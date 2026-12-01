@@ -281,14 +281,36 @@ fn plain_menu_switches_use_retained_targets_and_restore_caller() {
         .position(|line| line.contains("f.txt") || line.contains("ONE"))
         .unwrap();
     let log_menu = offered(&code_actions(&mut server, &uri, status_row, 31), "open.log");
-    let opened_log = execute(&mut server, &mut editor, log_menu, 32);
+    let opened_log = execute(&mut server, &mut editor, log_menu.clone(), 32);
     assert!(
         opened_log["error"].is_null(),
         "open log failed: {opened_log}"
     );
+    // The log menu is taller than the 24-row viewport, so it opens with
+    // its arguments collapsed; `-` expands them before the switch lines
+    // below are asserted.
+    let log_offered = code_actions(&mut server, &uri, 0, 33);
+    let log_view = log_offered[0]["command"]["arguments"][0]["target"]["viewId"].clone();
+    let log_generation = log_offered[0]["command"]["arguments"][0]["viewGeneration"].clone();
+    server.send(json!({"jsonrpc":"2.0","id":320,"method":"view/key","params":{"viewId":log_view,"version":log_generation,"key":"-","editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    loop {
+        let message = server.recv();
+        if message["method"] == "workspace/applyEdit" {
+            for frame in editor.dispatch(&message) {
+                server.send(frame);
+            }
+        } else if message["id"] == json!(320) {
+            assert!(
+                message["error"].is_null(),
+                "expand log menu failed: {message}"
+            );
+            break;
+        }
+    }
     let menu_text = editor.text(&uri).to_owned();
     assert!(!menu_text.ends_with('\n'));
-    let log_actions = code_actions(&mut server, &uri, 0, 33);
+    // The expansion bumped the menu generation, so refetch the toggle.
+    let log_actions = code_actions(&mut server, &uri, 0, 333);
     let log_switch = log_actions
         .iter()
         .find(|action| {

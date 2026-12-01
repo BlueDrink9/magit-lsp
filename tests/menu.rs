@@ -239,6 +239,160 @@ fn the_commit_menu_reflows_its_action_columns() {
 }
 
 #[test]
+fn rebase_arguments_collapse_below_their_full_height() {
+    let menu = menus::named("rebase").expect("rebase menu");
+    let full = menu.render(Viewport {
+        cols: 80,
+        rows: 500,
+    });
+    let height = full.lines.len();
+    assert!(height > 24, "the rebase menu overflows the default rows");
+
+    // Ample rows render exactly the full menu: no hint, every argument.
+    let ample = menu.render(Viewport {
+        cols: 80,
+        rows: height as u32,
+    });
+    assert_eq!(ample.lines, full.lines);
+    assert!(
+        ample.lines.iter().any(|line| line == " Arguments"),
+        "the full menu keeps its Arguments section"
+    );
+
+    // One row short of the full height collapses only the Arguments
+    // section into its one-line `-` hint.
+    let small = menu.render(Viewport {
+        cols: 80,
+        rows: height as u32 - 1,
+    });
+    let arg_count: usize = menu
+        .groups
+        .iter()
+        .filter(|group| group.title == "Arguments")
+        .map(|group| group.items.len())
+        .sum();
+    assert!(
+        small
+            .lines
+            .iter()
+            .any(|line| line == &format!("  -  {arg_count} arguments hidden (press -)")),
+        "the collapsed menu shows its `-` hint: {:?}",
+        small.lines
+    );
+    assert!(
+        small.lines.iter().all(|line| line != " Arguments"),
+        "the Arguments section is gone: {:?}",
+        small.lines
+    );
+    assert!(
+        small
+            .lines
+            .iter()
+            .all(|line| !line.contains("--rebase-merges")),
+        "no argument item renders: {:?}",
+        small.lines
+    );
+    for needle in [" Rebase", "git rebase", " Rebase onto", " Actions"] {
+        assert!(
+            small.lines.iter().any(|line| line.contains(needle)),
+            "title, preview and actions still render ({needle}): {:?}",
+            small.lines
+        );
+    }
+    assert!(
+        small.lines.len() <= height - 1,
+        "the collapsed menu fits the rows it collapsed for"
+    );
+}
+
+#[test]
+fn dash_expands_a_collapsed_menu_and_argument_steps_follow() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let (descriptor, initial) = test.open_view(
+        "m1",
+        ViewKind::Menu("menu.rebase".to_string()),
+        Placement::Bottom,
+        Viewport { cols: 80, rows: 10 },
+    );
+    let initial_text = initial.text.expect("the collapsed menu renders text");
+    assert!(
+        initial_text
+            .iter()
+            .any(|line| line.contains("arguments hidden (press -)")),
+        "a menu taller than the rows opens collapsed: {initial_text:?}"
+    );
+
+    // Action keys stay activatable while collapsed: a planned action reports
+    // its roadmap instead of re-rendering.
+    let planned = test.press("p");
+    assert_eq!(
+        message_texts(&planned.effects),
+        vec!["Not implemented yet: push-remote (roadmap R-7.3)"]
+    );
+    assert!(planned.render.is_none());
+    assert!(
+        test.session().views().get(&descriptor.id).is_some(),
+        "the menu stays open"
+    );
+
+    // A bare `-` expands the arguments without toggling anything.
+    assert!(!menu_switch(&test, &descriptor.id, "-s"));
+    let expanded = test.press("-");
+    assert!(expanded.effects.is_empty(), "{:?}", expanded.effects);
+    let render = expanded.render.expect("expanding re-renders");
+    assert_eq!(render.pending, "", "expanding consumes the key");
+    assert!(
+        test.text().iter().any(|line| line == " Arguments"),
+        "the Arguments section is back: {:?}",
+        test.text()
+    );
+    assert!(
+        test.text()
+            .iter()
+            .all(|line| !line.contains("arguments hidden")),
+        "the hint is gone: {:?}",
+        test.text()
+    );
+    assert!(
+        !menu_switch(&test, &descriptor.id, "-s"),
+        "expanding toggles no switch"
+    );
+
+    // A following `-x` step toggles the argument; the menu stays expanded.
+    test.press("-");
+    assert_eq!(test.keymap_notice().expect("the menu keymap").pending, "-");
+    test.press("s");
+    assert!(menu_switch(&test, &descriptor.id, "-s"));
+    assert!(
+        test.text().iter().any(|line| line == " Arguments"),
+        "toggling keeps the expanded arguments: {:?}",
+        test.text()
+    );
+    let menu = test.menu(&descriptor.id).expect("the rebase model");
+    assert_eq!(menu.preview(), "git rebase --signoff");
+
+    // A following `=x` step selects the argument through its reader.
+    test.ui().reply_text(Some("echo hi".to_string()));
+    test.press("=");
+    let set = test.press_ui("x");
+    let menu = set
+        .render
+        .expect("setting an option re-renders")
+        .menu
+        .expect("the structured menu");
+    match menu.item("=x") {
+        Some(magit_lsp::menu::Item::Option {
+            value: Some(value), ..
+        }) => assert_eq!(value, "echo hi"),
+        other => panic!("expected the set exec option, got {other:?}"),
+    }
+}
+
+#[test]
 fn resizing_an_acked_commit_menu_reflows_incrementally_and_keeps_arguments() {
     let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])

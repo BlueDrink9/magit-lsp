@@ -272,6 +272,11 @@ pub struct OpenView {
     pending: PendingChord,
     /// A menu's pending key steps (`-`, `=` or a chord prefix).
     menu_pending: Vec<String>,
+    /// Whether a menu's Arguments section is collapsed into its `-` hint.
+    /// Set when the full menu does not fit the viewport rows; a bare `-`
+    /// expands it, and a resize recomputes it. Survives `menu_pending`
+    /// clears, which only track typed key steps.
+    menu_args_collapsed: bool,
     /// The cursor the pending chord started at, to cancel it on cursor moves.
     key_cursor: Option<Cursor>,
     /// The current mode; text mode is plain editing with no server keys.
@@ -536,10 +541,20 @@ impl OpenView {
             text_mode: self.mode == ViewMode::Text,
             enabled: self.status_hints,
         });
-        let mut tree = self.view.render(&Ctx {
-            viewport: self.descriptor.viewport,
-            pending: &pending,
-        });
+        let mut tree = match self.view.menu() {
+            Some(menu) if self.is_menu() => {
+                let viewport = self.descriptor.viewport;
+                if self.menu_args_collapsed {
+                    menu.render_collapsed(viewport, &pending)
+                } else {
+                    menu.render_expanded(viewport, &pending)
+                }
+            }
+            _ => self.view.render(&Ctx {
+                viewport: self.descriptor.viewport,
+                pending: &pending,
+            }),
+        };
         #[cfg(unix)]
         if let Some(owner) = &self.draft_owner {
             let drafts = crate::editor::registry().pending_for(owner, &self.repo_path);
@@ -638,6 +653,12 @@ fn initialize_open_view(
     }
     let version = 1;
     tree.version = version;
+    // A menu taller than the viewport opens with its Arguments section
+    // collapsed; the `-` hint expands it again.
+    let menu_args_collapsed = view.menu().is_some_and(|menu| {
+        menu.has_arguments()
+            && menu.render_expanded(viewport, &[]).lines.len() > viewport.rows as usize
+    });
     let descriptor = ViewDescriptor {
         id: id.clone(),
         kind: view.kind(),
@@ -671,6 +692,7 @@ fn initialize_open_view(
         acked_version: None,
         pending: PendingChord::default(),
         menu_pending: Vec::new(),
+        menu_args_collapsed,
         key_cursor: None,
         mode: descriptor.mode,
         hint_cursor: None,
@@ -1546,6 +1568,14 @@ impl Session {
             .get_mut(view_id)
             .ok_or_else(|| Error::new(format!("unknown view: {view_id}")))?;
         view.descriptor.viewport = viewport;
+        // A resize recomputes the argument collapse: a menu taller than
+        // the new rows collapses, one that fits expands again.
+        if view.is_menu() {
+            view.menu_args_collapsed = view.menu().is_some_and(|menu| {
+                menu.has_arguments()
+                    && menu.render_expanded(viewport, &[]).lines.len() > viewport.rows as usize
+            });
+        }
         // Menus reflow their columns; the status hint line is also a pure
         // function of the viewport width, so it re-renders too.
         let reflow = view.is_menu()
@@ -1814,6 +1844,11 @@ impl Session {
                 pending.clear();
             }
             let menu = view.menu();
+            // Mirrors the `menu_key` expansion: a bare `-` on a collapsed
+            // menu is consumed to expand the arguments.
+            if params.key == "-" && pending.is_empty() && view.menu_args_collapsed {
+                return Ok(crate::presentation::keys::KeyPreflight::Pending);
+            }
             let keys: Vec<String> = menu
                 .as_ref()
                 .into_iter()

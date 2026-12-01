@@ -367,8 +367,37 @@ impl Menu {
 
     /// Render with the menu's pending key steps, dimming items that cannot
     /// complete them and highlighting the prefix of the ones that can.
+    ///
+    /// When the full menu does not fit `viewport.rows`, only the Arguments
+    /// section collapses into a one-line `-` hint; title, preview and
+    /// actions still render.
     pub fn render_with_pending(&self, viewport: Viewport, pending: &[String]) -> Tree {
-        let mut builder = Builder::new(self, pending);
+        let full = self.render_expanded(viewport, pending);
+        if self.has_arguments() && full.lines.len() > viewport.rows as usize {
+            self.render_collapsed(viewport, pending)
+        } else {
+            full
+        }
+    }
+
+    /// Whether this menu has an Arguments section that can collapse.
+    pub(crate) fn has_arguments(&self) -> bool {
+        self.groups.iter().any(|group| group.title == "Arguments")
+    }
+
+    /// Render the full menu, never collapsing the Arguments section.
+    pub(crate) fn render_expanded(&self, viewport: Viewport, pending: &[String]) -> Tree {
+        let mut builder = Builder::new(self, pending, false);
+        builder.title();
+        builder.arguments(viewport.cols as usize);
+        builder.preview();
+        builder.actions(viewport.cols as usize);
+        builder.finish()
+    }
+
+    /// Render with the Arguments section replaced by a one-line `-` hint.
+    pub(crate) fn render_collapsed(&self, viewport: Viewport, pending: &[String]) -> Tree {
+        let mut builder = Builder::new(self, pending, true);
         builder.title();
         builder.arguments(viewport.cols as usize);
         builder.preview();
@@ -436,14 +465,16 @@ impl View for MenuView {
 struct Builder<'a> {
     menu: &'a Menu,
     pending: &'a [String],
+    collapsed: bool,
     tree: Tree,
 }
 
 impl<'a> Builder<'a> {
-    fn new(menu: &'a Menu, pending: &'a [String]) -> Self {
+    fn new(menu: &'a Menu, pending: &'a [String], collapsed: bool) -> Self {
         Self {
             menu,
             pending,
+            collapsed,
             tree: Tree {
                 version: 0,
                 lines: Vec::new(),
@@ -479,8 +510,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The `Arguments` group is vertical: one switch or option per line,
-    /// wrapped so every line fits `cols`.
+    /// wrapped so every line fits `cols`. A collapsed menu renders a
+    /// one-line `-` hint instead, so the arguments stay discoverable.
     fn arguments(&mut self, cols: usize) {
+        if self.collapsed {
+            self.arguments_hint(cols);
+            return;
+        }
         let arguments: Vec<&Group> = self
             .menu
             .groups
@@ -510,6 +546,37 @@ impl<'a> Builder<'a> {
             group_node.end_line = self.tree.lines.len().saturating_sub(1);
             self.tree.nodes[index] = group_node;
         }
+    }
+
+    /// The one-line hint a collapsed menu shows instead of its Arguments
+    /// section: a bare `-` expands the arguments without toggling anything.
+    fn arguments_hint(&mut self, cols: usize) {
+        let count: usize = self
+            .menu
+            .groups
+            .iter()
+            .filter(|group| group.title == "Arguments")
+            .map(|group| group.items.len())
+            .sum();
+        if count == 0 {
+            return;
+        }
+        let inner = format!("-  {count} arguments hidden (press -)");
+        let mut text = format!("  {inner}");
+        if text.chars().count() > cols {
+            text = text.chars().take(cols.max(1)).collect();
+        }
+        let line = self.tree.lines.len();
+        let id = format!("menu:{}/args-hint", self.menu.id);
+        let shown = text.trim_start().len();
+        self.tree.lines.push(text.clone());
+        self.tree
+            .line_nodes
+            .push(LineNode::new(&id, NodeKind::Line));
+        self.tree
+            .nodes
+            .push(Node::new(&id, NodeKind::Line, text, line));
+        self.token(line, 2, shown, "heading", Attributes::default());
     }
 
     fn argument_item(&mut self, item: &Item, cols: usize) -> String {
