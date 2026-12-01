@@ -741,6 +741,70 @@
     "args": {
       "command": "common.next-section"
     },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "p",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.prev-section"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "escape",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "ctrl+c",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "enter",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.confirm"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "alt+down",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.next-sibling"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "alt+up",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.prev-sibling"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "shift+/",
+    "command": "magit.invoke",
+    "args": {
+      "command": "open.dispatch"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "n",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.next-section"
+    },
     "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'select' && !magit.textMode"
   },
   {
