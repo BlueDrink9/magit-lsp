@@ -2022,7 +2022,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
      - **Done when:** `make test-rust FILTER="--test commands branch_create_and_checkout"` → `ok: rust` with the remote row asserting `upstream:short` == `origin/topic`; existing HEAD/HEAD~1 no-upstream and state assertions unchanged.
      - **Constraints:** Production change only if the new assertion exposes a real gap; reuse the existing fixture/helper setup, no new test file.
    - P3 notes from the same review (recorded 2026-12-01, not queued): (a) an `origin/HEAD` answer at `branch.checkout-remote` derives local name `HEAD` (`local_name_for_remote_ref` strips only the remote prefix); it relies on `validate_branch_name`/git refusing `HEAD` as a branch name — if an environment's git accepts it, `git switch -c HEAD` would create `refs/heads/HEAD`; a guard refusing derived names equal to `HEAD` inside `checkout_remote_ref` is the cheap fix if that ever proves reachable. (b) Refusal levels are split within the new rows: the create arms use `ctx.info` (copying `BranchCreateStart`), the checkout arms `Effect::message(MessageLevel::Warn, …)` (copying `reset_answered`); both are readable Effects, no requirement violated. (c) `BranchCreateAndCheckoutStart` copies `BranchCreateStart`'s validation, the identical refusal strings and the shared "Create branch" stage-2 title; that title is pinned by the landed native scenario (`tests/ui/scenarios/branch-checkout.scn` asserts "Create branch"), so keep the copies in sync or extract a shared startpoint-validation helper only if a third startpoint flow appears.
-- [ ] **T045 — theming-docs.**
+- [x] **T045 — theming-docs.**
+  - **Done:** `87efcc2` (new `docs/THEMING.md`: 11 shipped roles + modifiers, Neovim/VS Code overrides; wired into `DOC_FILES` + README).
+  - **Verified:** `make docs-check` → ok.
 - [ ] **T046 — forking-docs.**
 - [ ] **T047 — config-location-edit.**
 
