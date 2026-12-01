@@ -20,7 +20,8 @@ armed. There is no repository-level setting.
 Plain-key recovery runs only commands that are implemented, non-destructive and
 bound in the active profile; the server refuses anything else before touching
 Git. Destructive commands (for example `status.discard`, `branch.delete`,
-`tag.delete`, `reset.hard` and `commit.extend`) are therefore excluded from the
+`tag.delete`, `reset.hard`, `commit.extend`, `remote.remove`, `notes.remove`,
+and the planned `stash.drop`) are therefore excluded from the
 optional key path and stay reachable only through their explicit code actions;
 typing their key reports that the code action is required. Existing
 explicit-action prompt chains are unchanged: a dispatched key runs the same

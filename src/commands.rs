@@ -1892,7 +1892,7 @@ fn build() -> Registry {
         command! { id: "tag.create", scope: Scope::MenuAction, doc: "Create a lightweight tag at a revision", status: CommandStatus::Implemented, run: tag_create, effects: &[] },
         command! { id: "tag.delete", scope: Scope::MenuAction, doc: "Delete a tag", status: CommandStatus::Implemented, run: tag_delete, destructive: true, effects: &[] },
         command! { id: "remote.add", scope: Scope::MenuAction, doc: "Add a remote", status: CommandStatus::Implemented, run: remote_add, effects: &[] },
-        command! { id: "remote.remove", scope: Scope::MenuAction, doc: "Remove a remote", status: CommandStatus::Implemented, run: remote_remove, effects: &[] },
+        command! { id: "remote.remove", scope: Scope::MenuAction, doc: "Remove a remote", status: CommandStatus::Implemented, run: remote_remove, destructive: true, effects: &[] },
         command! { id: "remote.rename", scope: Scope::MenuAction, doc: "Rename a remote", status: CommandStatus::Implemented, run: remote_rename, effects: &[] },
         command! { id: "remote.configure", scope: Scope::MenuAction, doc: "Configure remote URLs", status: CommandStatus::Implemented, run: remote_configure, effects: &[] },
         command! { id: "remote.prune", scope: Scope::MenuAction, doc: "Prune stale tracking branches of a remote", status: CommandStatus::Implemented, run: remote_prune, effects: &[] },
@@ -2192,7 +2192,7 @@ fn build() -> Registry {
         command! { id: "notes.read", scope: Scope::MenuAction, doc: "Read a note on an explicit commit", status: CommandStatus::Implemented, run: notes_read, effects: &[] },
         command! { id: "notes.add", scope: Scope::MenuAction, doc: "Add a note to an explicit commit", status: CommandStatus::Implemented, run: notes_add, effects: &[] },
         command! { id: "notes.edit", scope: Scope::MenuAction, doc: "Edit a note on an explicit commit", status: CommandStatus::Implemented, run: notes_edit, effects: &[] },
-        command! { id: "notes.remove", scope: Scope::MenuAction, doc: "Remove a note from an explicit commit", status: CommandStatus::Implemented, run: notes_remove, effects: &[] },
+        command! { id: "notes.remove", scope: Scope::MenuAction, doc: "Remove a note from an explicit commit", status: CommandStatus::Implemented, run: notes_remove, destructive: true, effects: &[] },
         command! { id: "ignore.topdir", scope: Scope::MenuAction, doc: "Ignore the selected file in the root .gitignore", status: CommandStatus::Implemented, run: ignore_topdir, effects: &[] },
         command! { id: "ignore.subdir", scope: Scope::MenuAction, doc: "Ignore the selected file in its parent .gitignore", status: CommandStatus::Implemented, run: ignore_subdir, effects: &[] },
         command! { id: "ignore.gitdir", scope: Scope::MenuAction, doc: "Ignore the selected file in repository info/exclude", status: CommandStatus::Implemented, run: ignore_gitdir, effects: &[] },
@@ -2312,7 +2312,11 @@ fn build() -> Registry {
                 if let Some(registered) = commands.last_mut() {
                     registered.destructive = matches!(
                         *command,
-                        "reset.hard" | "branch.delete" | "tag.delete" | "worktree.delete"
+                        "reset.hard"
+                            | "branch.delete"
+                            | "tag.delete"
+                            | "worktree.delete"
+                            | "stash.drop"
                     ) || command.starts_with("push.");
                 }
             }
