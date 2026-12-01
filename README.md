@@ -121,6 +121,9 @@ unbind  = ["x"]          # remove the profile's binding for x
 Layers, includes, per-repository config and the Neovim client's `setup()`
 options are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+Colours come from semantic token roles. The shipped roles and how to recolour
+them in Neovim or VS Code are in [docs/THEMING.md](docs/THEMING.md).
+
 ## Troubleshooting
 
 - **Logs.** `MAGIT_LSP_LOG=debug MAGIT_LSP_LOG_FILE=/tmp/magit-lsp.log` logs
