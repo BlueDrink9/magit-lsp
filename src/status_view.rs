@@ -810,6 +810,10 @@ mod reuse_tests {
                 "Untracked files (1)",
                 "",
                 "Stashes (0)",
+                "",
+                "Unpushed (no upstream)",
+                "",
+                "Recent commits (1)",
             ]
         );
         // Opening the section renders its files.
