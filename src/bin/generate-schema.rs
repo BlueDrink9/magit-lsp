@@ -1,4 +1,5 @@
 //! Write or check the committed directional JSON Schemas.
+//! Must stay linked to `magit_lsp`: schema inputs are behavior-attached (`Effect`/`Menu`; see `src/protocol.rs:1-7`).
 
 #[path = "../../scripts/generate_schema.rs"]
 mod generate_schema;
