@@ -2056,7 +2056,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T054 — reflog-view.**
   - **Done:** `ca24dd9` (read-only `Other("reflog")` view: one commit row per entry newest-first with `HEAD@{n}` selectors; Enter reuses the T049 revision path; q pops; expired/unborn renders a "No reflog entries" row; reuses the `refs` keymap scope, no new scope).
   - **Verified:** `make test-rust FILTER="--test reflog_view"` → ok (5 passed).
-- [ ] **T055 — line-history-view.**
+- [x] **T055 — line-history-view.**
+  - **Done:** `100e58f` (read-only line-history view: commit rows newest-first per line range; Enter reuses T049 revision; q pops; history-walk failures render a message row, never an error).
+  - **Verified:** `make test-rust FILTER="--test line_history"` → ok (4 passed).
 - [ ] **T056 — log-links-hover.**
 - [ ] **T057 — log-semantic-styling.**
 
