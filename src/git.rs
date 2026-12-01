@@ -1040,17 +1040,6 @@ impl GitRepo {
             .collect())
     }
 
-    /// Every remote-tracking ref name, excluding each remote's symbolic `HEAD`.
-    pub fn remote_ref_names(&self) -> Result<Vec<String>> {
-        let output = self.run(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"])?;
-        Ok(output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
-            .map(str::to_string)
-            .collect())
-    }
-
     /// Create branch `new` at `startpoint` without switching to it.
     ///
     /// A startpoint that names a local branch becomes the new branch's
