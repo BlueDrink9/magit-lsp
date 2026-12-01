@@ -2263,11 +2263,24 @@ fn replay_example_env(
                         && method == Some("$/progress")
                         && (status_token.as_deref().is_some_and(|live| live == token)
                             || is_early_begin);
-                    if !is_create && !is_phase {
+                    // The commit-confirm path reports the completed commit with
+                    // an extra `window/showMessage` ("Committed: ...") that the
+                    // old recording predates. Insert it as added wire traffic
+                    // rather than letting it overwrite the response identity.
+                    let is_commit_message = regenerate
+                        && method == Some("window/showMessage")
+                        && actual["params"]["message"]
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("Committed:"))
+                        && line.message.get("method").and_then(Value::as_str)
+                            != Some("window/showMessage");
+                    if !is_create && !is_phase && !is_commit_message {
                         break;
                     }
                     let note = if is_create {
                         "server asks the client to create the deferred status progress token"
+                    } else if is_commit_message {
+                        "server reports the completed commit"
                     } else {
                         "server reports the deferred status progress phase"
                     };

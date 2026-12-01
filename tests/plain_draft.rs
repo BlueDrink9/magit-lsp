@@ -461,7 +461,12 @@ fn wait_for_draft_messages(
     draft_uri: &str,
     seen: &mut Vec<Value>,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Slow hosts can stall mid-git-refresh with no frames for many seconds
+    // (hosted: answered outbound/5 then silent past the 10s recv bound), so
+    // widen both the per-recv bound and the overall deadline while waiting.
+    let previous_timeout = server.recv_timeout;
+    server.recv_timeout = Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !seen
         .iter()
         .any(|message| message["method"] == "workspace/applyEdit" && draft_edit(message, draft_uri))
@@ -469,12 +474,13 @@ fn wait_for_draft_messages(
             message["method"] == "window/showDocument" && message["params"]["uri"] == draft_uri
         })
     {
-        assert!(
-            Instant::now() < deadline,
-            "draft delivery timed out: seen {seen:#?}"
-        );
+        if Instant::now() >= deadline {
+            server.recv_timeout = previous_timeout;
+            panic!("draft delivery timed out: seen {seen:#?}");
+        }
         pump(server, editor, draft_uri, seen);
     }
+    server.recv_timeout = previous_timeout;
 }
 
 /// Poll Git until `HEAD` carries exactly `message`, failing after the deadline.
