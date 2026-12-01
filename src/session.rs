@@ -267,6 +267,8 @@ pub struct OpenView {
     request_tree: Option<Tree>,
     /// Original positional input retained by a transient menu opened here.
     pub(crate) menu_origin: Option<MenuOrigin>,
+    /// The menu this submenu replaced, restored by `Backspace`.
+    pub(crate) menu_parent: Option<Box<MenuParent>>,
     acked_version: Option<u64>,
     /// Chord steps collected for this view since the last complete match.
     pending: PendingChord,
@@ -311,6 +313,20 @@ pub(crate) struct MenuOrigin {
     pub(crate) version: u64,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) selection: Option<crate::protocol::Selection>,
+}
+
+/// A menu a submenu replaced, kept so `Backspace` can reopen it in place.
+///
+/// The snapshot carries everything the menu owned as a view: its arguments and
+/// switches (inside `menu`), its typed steps, the collapsed Arguments section
+/// and the menu it itself replaced, so chained returns keep working.
+#[derive(Clone)]
+pub(crate) struct MenuParent {
+    pub(crate) menu: Menu,
+    pub(crate) origin: Option<MenuOrigin>,
+    pub(crate) pending: Vec<String>,
+    pub(crate) args_collapsed: bool,
+    pub(crate) parent: Option<Box<MenuParent>>,
 }
 
 impl OpenView {
@@ -387,6 +403,17 @@ impl OpenView {
     /// The menu steps typed so far, in canonical notation (`-`, `g`, …).
     pub fn pending(&self) -> String {
         self.menu_pending.join(" ")
+    }
+
+    /// Snapshot this menu as the parent a submenu can return to on `Backspace`.
+    pub(crate) fn menu_parent_snapshot(&self) -> Option<Box<MenuParent>> {
+        Some(Box::new(MenuParent {
+            menu: self.menu()?,
+            origin: self.menu_origin.clone(),
+            pending: self.menu_pending.clone(),
+            args_collapsed: self.menu_args_collapsed,
+            parent: self.menu_parent.clone(),
+        }))
     }
 
     /// Record a refresh for later: it is applied when text mode ends.
@@ -691,6 +718,7 @@ fn initialize_open_view(
         acked: None,
         request_tree: None,
         menu_origin: None,
+        menu_parent: None,
         acked_version: None,
         pending: PendingChord::default(),
         menu_pending: Vec::new(),
@@ -3294,7 +3322,7 @@ fn menu_live_keys(view: &OpenView) -> Vec<String> {
             }
         }
     }
-    if !pending.is_empty() {
+    if !pending.is_empty() || view.menu_parent.is_some() {
         keys.push("Backspace".to_string());
     }
     for control in ["Escape", "ctrl+c", "q", "ctrl+s", "ctrl+r"] {

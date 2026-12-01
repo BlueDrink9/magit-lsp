@@ -706,12 +706,17 @@ impl Session {
             // A menu opened from a menu replaces it: a top-level menu is a
             // sibling of the current one, not a child. Deliberate sub-menus
             // (none yet) will need an explicit nesting flag.
+            let mut replaced_menu = None;
             if self
                 .views
                 .get(view_id)
                 .map(|view| view.is_menu())
                 .unwrap_or(false)
             {
+                replaced_menu = self
+                    .views
+                    .get(view_id)
+                    .and_then(|view| view.menu_parent_snapshot());
                 let popped = self.pop_view(view_id)?;
                 all.extend(popped.effects);
                 if let Some(previous) = self.views.iter().last() {
@@ -723,6 +728,9 @@ impl Session {
                 .get(&parent_id)
                 .and_then(|v| v.menu_origin.clone());
             let (descriptor, render) = self.push_menu(&parent_id, menu, inherited.or(origin))?;
+            if let Some(view) = self.views.get_mut(&descriptor.id) {
+                view.menu_parent = replaced_menu;
+            }
             all.push(Effect::PushView { descriptor });
             let keymap = self.keymap_notice(&render.view_id);
             return Ok(InvokeResult {

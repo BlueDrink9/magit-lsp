@@ -122,6 +122,13 @@ remove asks for confirmation.
 | `menu.save-args` | `ctrl+s` | `ctrl+s` |
 | `menu.reset-args` | `ctrl+r` | `ctrl+r` |
 | `open.dispatch` (toggle help) | `?` | `?` |
+| Return to the menu a submenu replaced | `Backspace` | same |
+
+`Backspace` first pops one typed step while a switch, option or chord prefix is
+pending. With nothing pending it reopens the menu a submenu replaced, with that
+menu's arguments, switches and pending state intact; in a menu that replaced
+nothing it does nothing. `Escape`, `q` and `ctrl+c` still close the submenu to
+its document view instead of returning.
 
 #### 5.4.1 Log menu: supported subset
 
