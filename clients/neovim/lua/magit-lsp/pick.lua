@@ -58,10 +58,16 @@ function M.handle(params, client_id)
     M.respond(client_id, params.pickId, true)
     return
   end
+  -- The picker UI takes focus; give it back once the user answers or cancels
+  -- so buffer keys keep working on the originating view.
+  local win = vim.api.nvim_get_current_win()
   vim.ui.select(items, {
     prompt = params.prompt,
     format_item = format_item,
   }, function(item)
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_set_current_win, win)
+    end
     if item == nil then
       M.respond(client_id, params.pickId, true)
     else

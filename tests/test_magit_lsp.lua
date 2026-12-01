@@ -3061,4 +3061,68 @@ T["user wipe requests close once per client and server close never echoes"] = fu
   MiniTest.expect.equality(child.lua_get("CLEAN_CLOSE"), true)
 end
 
+T["cancelling a picker restores focus and answers cancelled"] = function()
+  setup_child()
+  child.lua([[
+    PICK_SENT = nil
+    STATUS_WIN = vim.api.nvim_get_current_win()
+    VERSION_BEFORE = STATUS.version
+    -- A real picker UI steals focus; Escape then cancels it with nil.
+    vim.ui.select = function(items, opts, on_choice)
+      vim.cmd('vsplit')
+      on_choice(nil)
+    end
+    local c = vim.lsp.get_client_by_id(STATUS.client_id)
+    local orig_request = c.request
+    c.request = function(self, method, params, handler, bufnr)
+      if method == 'view/pickRespond' then
+        PICK_SENT = vim.deepcopy(params)
+      end
+      return orig_request(self, method, params, handler, bufnr)
+    end
+    vim.lsp.handlers['view/pick'](nil, {
+      pickId = 'pick-cancel-focus',
+      prompt = 'Select a revision',
+      items = { { id = 'head', label = 'HEAD' }, { id = 'main', label = 'main' } },
+    }, { client_id = STATUS.client_id })
+    c.request = orig_request
+    vim.cmd('only')
+  ]])
+  -- A2: the cancellation answers view/pickRespond cancelled with empty selection.
+  MiniTest.expect.equality(child.lua_get("PICK_SENT"), {
+    pickId = "pick-cancel-focus",
+    cancelled = true,
+    selected = {},
+  })
+  -- The picker window is gone and focus is back on the status view.
+  MiniTest.expect.equality(
+    child.lua_get("vim.api.nvim_get_current_win() == STATUS_WIN"),
+    true,
+    "focus returns to the status window after picker cancellation"
+  )
+  MiniTest.expect.equality(
+    child.lua_get("require('magit-lsp.view').current() == STATUS"),
+    true,
+    "the status view is still current after cancellation"
+  )
+  MiniTest.expect.equality(
+    child.lua_get("STATUS.version >= VERSION_BEFORE"),
+    true,
+    "cancellation keeps the view alive without rolling it back"
+  )
+  -- A1: a subsequent meaningful buffer/key action succeeds with input responsive.
+  -- (Section bodies fold, so land on the always-visible last header row.)
+  child.lua([[
+    LAST_LINE = vim.api.nvim_buf_line_count(STATUS.buf)
+    vim.api.nvim_win_set_cursor(STATUS_WIN, { LAST_LINE, 0 })
+  ]])
+  MiniTest.expect.equality(
+    child.lua_get("vim.api.nvim_win_get_cursor(STATUS_WIN)[1]"),
+    child.lua_get("LAST_LINE")
+  )
+  MiniTest.expect.equality(child.lua_get("M.invoke('common.refresh')"), true)
+  MiniTest.expect.equality(child.lua_get("HELPERS.wait_idle()"), true)
+  assert_line("Unstaged changes (1)")
+end
+
 return T
