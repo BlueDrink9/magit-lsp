@@ -1173,7 +1173,7 @@ fn branch_create_and_checkout_menu_flow_creates_tracking_branch_and_switches() {
 }
 
 #[test]
-fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
+fn branch_create_and_checkout_startpoint_tracking_semantics() {
     use magit_lsp::protocol::PromptValue;
     use magit_lsp::session::Execution;
     let (tmp, _) = RepoFixture::new()
@@ -1182,6 +1182,8 @@ fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
         .build();
     let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
     let earlier = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+    tmp.git(&["remote", "add", "origin", "."]);
+    tmp.git(&["update-ref", "refs/remotes/origin/topic", &head]);
     let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
     test.ack();
 
@@ -1259,6 +1261,44 @@ fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
         "a revision startpoint must not set an upstream"
     );
     assert!(!tmp.path().join("second.txt").exists());
+
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("origin/topic".into())),
+    ) else {
+        panic!("expected branch name prompt after the starting point");
+    };
+    let Execution::Done(result) = test
+        .session
+        .resume_prompt(
+            &name.prompt_id,
+            Some(PromptValue::Text("fromremote".into())),
+        )
+        .unwrap()
+    else {
+        panic!("expected completion");
+    };
+    assert!(
+        message_texts(&result.effects).contains(&"Created and checked out branch fromremote"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "fromremote"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "fromremote"]).trim(), head);
+    assert_eq!(
+        tmp.git(&[
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            "refs/heads/fromremote",
+        ])
+        .trim(),
+        "origin/topic",
+        "a remote-tracking startpoint must become the new branch's upstream"
+    );
     assert!(!test.session.has_pending_prompt());
 }
 
