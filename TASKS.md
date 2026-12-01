@@ -1886,7 +1886,9 @@ User-requested 2026-11-19; work once the Phase 6 push completes. The commits-sec
 
 ### Feature — Phase 9: Plain keys (optional; starts after T022)
 
-- [ ] **T034 — key-edit-shapes.** [Scope](./TASKS_PART_SEVEN.md#t034-key-edit-shapes-s-gate).
+- [x] **T034 — key-edit-shapes.** [Scope](./TASKS_PART_SEVEN.md#t034-key-edit-shapes-s-gate).
+  - **Done:** `38ec0c3` (record-only: `captured` provenance metadata on the six-profile inventory, evidence matrix marks all missing actions/shapes reconstructed per editor, no fabricated captures).
+  - **Verified:** `make test-rust FILTER="--test plain_harness"` → ok (35 passed).
 - [ ] **T035 — key-classifier.** [Scope](./TASKS_PART_SEVEN.md#t035-key-classifier-m).
 - [ ] **T036 — key-policy-settings.** [Scope](./TASKS_PART_SEVEN.md#t036-key-policy-settings-m).
 - [ ] **T037 — key-execution.** [Scope](./TASKS_PART_SEVEN.md#t037-key-execution-m).
