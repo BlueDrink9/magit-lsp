@@ -367,6 +367,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 - [x] **UI-COMPACT-ARGUMENTS — Collapse menu arguments when vertical space is insufficient.** Rebase is the reported problem case. When arguments cannot fit, initially replace the argument section with a discoverable `-` key hint; the first `-` expands it rather than applying an argument. Preserve normal layout when space is sufficient and ensure actions remain reachable. test: constrained-height menu/conformance coverage verifies initial collapse, first-key expansion and subsequent argument selection, including rebase. check: native text/structured evidence at small and normal heights. Coordinate dash dispatch with BUG-HELP-REVERT-DASH.
   - Done: bc743e4
+  - Verified: `make test` @ `83649eb` → build, rust, lua, vscode, keybindings and ui-test all `ok:`; the five follow-up scenario expectations landed at `4e2b66d`.
 
 - [ ] **BUG-HELP-REVERT-DASH — Make revert (-) reachable from the ? menu.** User report (unverified): the help menu's revert `-` binding is consumed as an argument prefix. Establish key-dispatch precedence so `?` then `-` reaches revert while argument prefixes still work in menus that own them; do not globally disable argument handling. test: focused key/menu and conformance regression asserts the actual help-to-revert route and a working argument-prefix route. check: native text/structured evidence confirms revert is reachable without accidental mutation.
 
@@ -405,7 +406,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 - [x] **UI-COMPACT-SCENARIO-EXPECTATIONS — Update native scenarios for collapsed menu arguments.** Full `make test` at `3f93f27` fails five 80x24 scenarios because the first bare `-` now expands collapsed Arguments instead of starting a prefix, and `log-view` waits on text already present in the enriched status header (`build/test-logs/ui-test.7LSggf`). Update only the affected scenario expectations: `chord-prefix` expands before its pending-prefix assertion, `flag-colours`/`latency-menu-open`/`commit-head-operations` expand before their `- <arg>` sequences, and `log-view` waits for a log-only subject before snapshotting. Preserve every assertion and do not change product behavior. test: the five `make ui-file` targets pass. check: full `make test` is green afterward.
   - Done: `4e2b66d`
-  - Verified: five focused `make ui-file` targets passed at `4e2b66d` (chord-prefix, flag-colours, latency-menu-open, commit-head-operations, log-view).
+  - Verified: five focused `make ui-file` targets passed at `4e2b66d` (chord-prefix, flag-colours, latency-menu-open, commit-head-operations, log-view). Full `make test` @ `83649eb` → all targets `ok:`, including `ui-test`.
 
 - [x] **HELIX-HEADER-EXPECTATION — Accept the enriched status header in the Helix config check.** `make helix-config-check` at `968f7bb` stops at `scripts/test_helix_config.py:508` because the readiness predicate still requires literal `Head: main`, while the server now renders `Head: <short-hash> main <subject>` (`build/test-logs/helix-config-check.3Qzq0f`). Update only the readiness predicate to assert the enriched header shape and preserve the existing file/count checks; then run the target through the native menu assertions. test: `make helix-config-check` green.
   - Done: `88b5d7b`
