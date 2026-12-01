@@ -408,6 +408,9 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Bugfix
 
+- [x] **STATUS-LOADING-RENDER-SECTIONS — Update the loading-render section expectation for the new commit sections.** Full `make test` fails `status_view::reuse_tests::loading_render_is_structured_and_fresh_state_install_is_generation_bound` (`src/status_view.rs:802`; log `build/test-logs/rust.hmZvO7`): the `3720fb9` unpushed/recent sections render `Unpushed (no upstream)` / `Recent commits (1)` in the loading render, but the test's expected list still ends at `Stashes (0)`. Extend only that expectation with the two new section headings; no product change. test: `make test-rust FILTER="--lib status_view"` green; check: full `make test` resumes past test-rust.
+  - **Done:** `1786225` (expected list extended; no product change).
+  - **Verified:** `make test-rust FILTER="--lib status_view"` → ok (7 passed).
 - [x] **UI-COMPACT-SCENARIO-EXPECTATIONS — Update native scenarios for collapsed menu arguments.** Full `make test` at `3f93f27` fails five 80x24 scenarios because the first bare `-` now expands collapsed Arguments instead of starting a prefix, and `log-view` waits on text already present in the enriched status header (`build/test-logs/ui-test.7LSggf`). Update only the affected scenario expectations: `chord-prefix` expands before its pending-prefix assertion, `flag-colours`/`latency-menu-open`/`commit-head-operations` expand before their `- <arg>` sequences, and `log-view` waits for a log-only subject before snapshotting. Preserve every assertion and do not change product behavior. test: the five `make ui-file` targets pass. check: full `make test` is green afterward.
   - Done: `4e2b66d`
   - Verified: five focused `make ui-file` targets passed at `4e2b66d` (chord-prefix, flag-colours, latency-menu-open, commit-head-operations, log-view). Full `make test` @ `83649eb` → all targets `ok:`, including `ui-test`.
