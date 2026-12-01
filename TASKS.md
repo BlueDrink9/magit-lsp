@@ -1898,7 +1898,9 @@ User-requested 2026-11-19; work once the Phase 6 push completes. The commits-sec
 - [x] **T037 — key-execution.** [Scope](./TASKS_PART_SEVEN.md#t037-key-execution-m).
   - **Done:** `a12d576` (execute admitted keys against retained snapshot; header-guard-by-edited-row; pending-deletion snapshot resolution; Pop admission for q-cancel).
   - **Verified:** `make test-rust FILTER="--test plain_keys_exec"` → ok (18 passed).
-- [ ] **T038 — key-safety-e2e.** [Scope](./TASKS_PART_SEVEN.md#t038-key-safety-e2e-m).
+- [x] **T038 — key-safety-e2e.** [Scope](./TASKS_PART_SEVEN.md#t038-key-safety-e2e-m).
+  - **Done:** `d4d571b` (randomized safety property; 8 e2e regressions; 4 native scenarios + recovered; Helix manual checklist).
+  - **Verified:** `make test-rust FILTER="--test plain_keys_safety --test plain_keys_e2e"` → ok; `make ui-file FILE='tests/ui/scenarios/plain-keys-*.scn'` → ok.
 - [ ] **T039 — plain-keys-docs.** [Scope](./TASKS_PART_SEVEN.md#t039-plain-keys-docs-s).
   - Recovered subset only — none of T034–T039 is ticked; the wider hunk, visual, unstage, navigation, property and client matrix remains incomplete: edit shapes/profiles `be6fe14` and classifier `d58740e`; key policy `6874e3b`/`8ba94e3`/`30f942f`/`39f0e9c` with adaptations `705d1f7`/`586b3c7` and recorder `9519f52`; execution `0d3c82f` (4 Rust tests pass); native Plain run `1d1039a` proves the default-off footer/toggle plus exact-file stage and repair; documentation `c04ac6d` states the experimental, limited scope.
 
