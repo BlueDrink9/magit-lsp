@@ -7,6 +7,7 @@ use magit_lsp_test_support as fixtures;
 use magit_lsp_test_support::client_pump;
 use magit_lsp_test_support::editor_model;
 use magit_lsp_test_support::fake_editor;
+use magit_lsp_test_support::sync_wait;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -1530,7 +1531,23 @@ fn live_binary_progress_requests_are_serviced_while_command_runs() {
         .modify_standard()
         .build();
     let head = repo.git(&["rev-parse", "HEAD"]);
-    let mut client = ClientPump::new(stdio::TestServer::spawn(&[]), Profile::Standard, caps());
+    // Seeded chaos is opt-in: with MAGIT_LSP_TEST_CHAOS_SEED set, every Git call
+    // the server makes is delayed by a deterministic 0-50 ms, so this test's
+    // assertions must hold under shifted scheduling as well as on a fast host.
+    let chaos = fixtures::fake_git::ChaosGit::from_env();
+    let chaos_env: Vec<(String, String)> = chaos
+        .as_ref()
+        .map(|chaos| chaos.child_env())
+        .unwrap_or_default();
+    let chaos_refs: Vec<(&str, &str)> = chaos_env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut client = ClientPump::new(
+        stdio::TestServer::spawn(&chaos_refs),
+        Profile::Standard,
+        caps(),
+    );
     let id=client.send(json!({"jsonrpc":"2.0","id":0,"method":"view/open","params":{"kind":"status","args":{"repo_path":repo.path().to_string_lossy()},"viewport":{"cols":80,"rows":24}}}));
     let opened = client.until_response(id);
     let view = opened["result"]["id"]
@@ -1587,31 +1604,19 @@ fn live_binary_progress_requests_are_serviced_while_command_runs() {
     client.cancel_on_edit = true;
     let id=client.send(json!({"jsonrpc":"2.0","id":0,"method":"view/invoke","params":{"viewId":view,"command":"commit.create"}}));
     assert!(client.until_response(id).get("result").is_some());
-    // Quiescence: the deliberate cancel was sent and every command progress
-    // token the client confirmed has reached its end. Counting a fixed number
-    // of ends starves when a slow runner's phase interleaving changes how many
-    // tokens the commands open; the per-token framing below still has to hold.
-    client.until(|c| {
-        let cancelled = c
-            .server
-            .sent
-            .iter()
-            .any(|m| m["method"] == "window/workDoneProgress/cancel");
-        let mut command_tokens = c
-            .editor
-            .outbound
-            .iter()
-            .filter(|m| m["method"] == "window/workDoneProgress/create" && !is_status(c, m));
-        let mut any = false;
-        let all_ended = command_tokens.all(|create| {
-            any = true;
-            c.server.notifications.iter().any(|m| {
-                m["method"] == "$/progress"
-                    && m["params"]["token"] == create["params"]["token"]
-                    && m["params"]["value"]["kind"] == "end"
-            })
-        });
-        cancelled && any && all_ended
+    // Record then assert: wait for every progress token's terminal `end` (a
+    // positive event, never a quiet window), fence the ordered reader lane, and
+    // assert the complete pre-fence record satisfies the work-done contract.
+    // The fence is a plain `magit.command` arm the server handles on its
+    // reader's ordered lane; `view/resync` and `view/invoke` run in unordered
+    // tasks, so their responses could not bound the pre-fence frame set.
+    let log = sync_wait::assert_absent_before(&mut client, |client| {
+        client.send(json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "workspace/executeCommand",
+            "params": {"command": "magit.command", "arguments": [{"fence": "ordered-lane"}]},
+        }))
     });
     let requests: Vec<_> = client
         .editor
@@ -1624,24 +1629,9 @@ fn live_binary_progress_requests_are_serviced_while_command_runs() {
         "expected command progress creates beyond status open: {requests:?}"
     );
     assert_ne!(requests[0]["id"], requests[1]["id"]);
-    for request in requests {
-        assert!(client
-            .server
-            .sent
-            .iter()
-            .any(|m| m["id"] == request["id"] && m.get("result") == Some(&Value::Null)));
-        let token = &request["params"]["token"];
-        let phases: Vec<_> = client
-            .server
-            .notifications
-            .iter()
-            .filter(|m| m["method"] == "$/progress" && m["params"]["token"] == *token)
-            .map(|m| m["params"]["value"]["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(phases.first(), Some(&"begin"));
-        assert_eq!(phases.last(), Some(&"end"));
-        assert!(phases[1..phases.len() - 1].iter().all(|p| *p == "report"));
-    }
+    // Every create is acknowledged before its token's end, every token is framed
+    // begin…report…end, and every token ends exactly once.
+    sync_wait::assert_complete_record(&log);
     assert!(client
         .server
         .sent
@@ -1649,6 +1639,147 @@ fn live_binary_progress_requests_are_serviced_while_command_runs() {
         .any(|m| m["method"] == "window/workDoneProgress/cancel"));
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
     client.finish();
+}
+
+#[test]
+fn sync_wait_progress_checkers_reject_bad_transcripts() {
+    use sync_wait::{Event, Phase};
+
+    let create = |token: &str, id: &str| Event::Create {
+        id: id.to_string(),
+        token: token.to_string(),
+    };
+    let ack = |id: &str| Event::Ack { id: id.to_string() };
+    let progress = |token: &str, phase| Event::Progress {
+        token: token.to_string(),
+        phase,
+    };
+    let good = vec![
+        create("a", "1"),
+        ack("1"),
+        progress("a", Phase::Begin),
+        progress("a", Phase::Report),
+        progress("a", Phase::End),
+    ];
+    sync_wait::assert_complete_record(&good);
+
+    // Reordered acknowledgement: the token ends before its create is answered.
+    let reordered = vec![
+        create("a", "1"),
+        progress("a", Phase::Begin),
+        progress("a", Phase::End),
+        ack("1"),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| sync_wait::assert_ack_before_end(&reordered)).is_err(),
+        "an end before its acknowledgement must fail the checker"
+    );
+
+    // Doubled terminal event.
+    let doubled = vec![
+        create("a", "1"),
+        ack("1"),
+        progress("a", Phase::Begin),
+        progress("a", Phase::End),
+        progress("a", Phase::End),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| sync_wait::assert_ends_once(&doubled)).is_err(),
+        "a doubled end must fail the checker"
+    );
+
+    // Broken begin…end framing: the helper runs this record check over the
+    // frames its fence delimits, so a token that reports before it begins fails.
+    let unframed = vec![
+        create("a", "1"),
+        ack("1"),
+        progress("a", Phase::Report),
+        progress("a", Phase::End),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| sync_wait::assert_complete_record(&unframed)).is_err(),
+        "broken begin…end framing must fail the record check"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn chaos_and_rearmable_progress_gates_and_named_profiles_are_unit_covered() {
+    use magit_lsp_test_support::fake_git::{ChaosGit, GatedGit};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Named watcher profiles: the implicit quiet-watcher pin is now a choice.
+    assert_eq!(
+        sync_wait::watcher_off().env_value(sync_wait::WATCH_DEBOUNCE_ENV),
+        Some("60000")
+    );
+    assert_eq!(
+        sync_wait::watcher_immediate().env_value(sync_wait::WATCH_DEBOUNCE_ENV),
+        Some("0")
+    );
+    let never = sync_wait::promise_never();
+    assert_eq!(never.name, "promise never");
+    assert_eq!(
+        never.args.last().map(String::as_str),
+        Some("600000"),
+        "{never:?}"
+    );
+    assert_eq!(
+        never.args.first().map(String::as_str),
+        Some("--open-promise-ms")
+    );
+
+    // Chaos mode is opt-in through the environment and its delay is a pure
+    // function of the seed and the invocation ordinal.
+    assert_eq!(sync_wait::parse_chaos_seed(None), None);
+    assert_eq!(sync_wait::parse_chaos_seed(Some("nope")), None);
+    assert_eq!(sync_wait::parse_chaos_seed(Some(" 7 ")), Some(7));
+    assert!(ChaosGit::delay_ms(0, 1) <= 50);
+    assert_ne!(ChaosGit::delay_ms(0, 1), ChaosGit::delay_ms(0, 2));
+    let chaos = ChaosGit::arm(0);
+    let started = Instant::now();
+    let status = chaos
+        .command(&["status"])
+        .stdout(Stdio::null())
+        .status()
+        .expect("run chaos git");
+    assert!(status.success(), "chaos git status failed: {status:?}");
+    // Seed 0's first invocation sleeps 31 ms; the bound is a lower bound with
+    // slack, so a fast host cannot fail and a missing delay does.
+    assert!(
+        started.elapsed() >= Duration::from_millis(25),
+        "seeded delay absent: {} ms ({})",
+        started.elapsed().as_millis(),
+        chaos.note()
+    );
+    assert_eq!(chaos.invocation_count(), 1);
+    assert!(chaos.note().contains("MAGIT_LSP_TEST_CHAOS_SEED=0"));
+
+    // A re-armable gate blocks the first invocation of every generation.
+    let gate = GatedGit::arm_rearmable("status");
+    let mut first = gate
+        .command(&["status"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn first gated git");
+    gate.wait_entered_within(Duration::from_secs(10));
+    gate.release();
+    assert!(first.wait().expect("first gated git").success());
+    assert_eq!(gate.invocation_count(), 1);
+    gate.rearm();
+    assert_eq!(gate.generation(), 1);
+    assert!(!gate.has_entered(), "re-arm must start a fresh generation");
+    let mut second = gate
+        .command(&["status"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn second gated git");
+    gate.wait_entered_within(Duration::from_secs(10));
+    assert_eq!(gate.generation(), 1);
+    gate.release();
+    assert!(second.wait().expect("second gated git").success());
+    assert_eq!(gate.invocation_count(), 2);
 }
 
 fn plain_code_actions(client: &mut ClientPump, uri: &str, line: u32) -> Vec<Value> {

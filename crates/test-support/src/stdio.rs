@@ -177,7 +177,7 @@ const RECEIVED_FRAME_HISTORY: usize = 8;
 /// refresh inside a test's offer-to-execute window; pinning it past the test's
 /// lifetime makes plain-server tests deterministic. Tests that exercise watcher
 /// timing pass their own small value, and opt-outs pass one too.
-const DEFAULT_WATCH_DEBOUNCE_MS: &str = "60000";
+pub const DEFAULT_WATCH_DEBOUNCE_MS: &str = "60000";
 
 impl TestServer {
     /// Request shutdown, assert its null result, and send exit.
@@ -217,7 +217,10 @@ impl TestServer {
             // (docs/evidence/plain-fresh-bulk-macos-flake.md). An explicit value
             // in `extra_env` below overrides this, so watcher-semantics tests
             // keep their own small debounce and opt-outs still win.
-            .env("MAGIT_LSP_WATCH_DEBOUNCE_MS", DEFAULT_WATCH_DEBOUNCE_MS);
+            .env(
+                crate::sync_wait::WATCH_DEBOUNCE_ENV,
+                DEFAULT_WATCH_DEBOUNCE_MS,
+            );
         for (key, value) in extra_env {
             command.env(key, value);
         }

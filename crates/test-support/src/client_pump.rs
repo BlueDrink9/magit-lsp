@@ -6,10 +6,22 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::Duration;
 
+/// One frame crossing the pump, kept in causal order for record-then-assert
+/// checks (`crate::sync_wait`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transcript {
+    /// A frame the client sent.
+    Sent(Value),
+    /// A frame the client received.
+    Received(Value),
+}
+
 /// Bounded bidirectional LSP pump used by Plain-client integration tests.
 pub struct ClientPump {
     pub server: TestServer,
     pub editor: FakeEditor,
+    /// Every frame sent and received in order, for timing-agnostic checks.
+    pub transcript: Vec<Transcript>,
     replies: HashMap<i64, Value>,
     pub cancel_on_edit: bool,
     strict: bool,
@@ -46,6 +58,7 @@ impl ClientPump {
         Self {
             server,
             editor,
+            transcript: Vec::new(),
             replies: Default::default(),
             cancel_on_edit: false,
             strict: false,
@@ -116,8 +129,13 @@ impl ClientPump {
         } else {
             0
         };
-        self.server.send(message);
+        self.transmit(message);
         id
+    }
+    /// Send one frame and record it in the transcript.
+    fn transmit(&mut self, message: Value) {
+        self.transcript.push(Transcript::Sent(message.clone()));
+        self.server.send(message);
     }
     /// Route an incoming server request through fake editor.
     pub fn dispatch(&mut self, request: &Value) {
@@ -126,7 +144,7 @@ impl ClientPump {
     }
     fn dispatch_validated(&mut self, request: &Value) {
         for frame in self.editor.dispatch(request) {
-            self.server.send(frame);
+            self.transmit(frame);
         }
     }
     fn cancel_pending_edit(&mut self) {
@@ -173,12 +191,13 @@ impl ClientPump {
         if !outcome.answer["cancelled"].as_bool().unwrap() {
             response["params"]["value"] = outcome.answer["value"].clone();
         }
-        self.server.send(response);
+        self.transmit(response);
         Some(id)
     }
     /// Read and route one server message.
     pub fn step(&mut self) {
         let message = self.server.recv();
+        self.transcript.push(Transcript::Received(message.clone()));
         self.validate(&message);
         if message["method"] == "view/prompt" && self.route_scripted_prompt(&message).is_some() {
             return;
@@ -192,11 +211,11 @@ impl ClientPump {
                 serde_json::from_value(message["params"].clone()).expect("valid rich render");
             let view_id = render.view_id.clone();
             match self.rich.as_mut().expect("rich render requires rich model").apply(render) {
-                super::editor_model::rich::Intent::Ack(version) => self.server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":view_id,"version":version}})),
+                super::editor_model::rich::Intent::Ack(version) => self.transmit(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":view_id,"version":version}})),
                 super::editor_model::rich::Intent::Resync => {
                     let id = allocate_request_id();
                     assert!(self.resyncs.insert(id, view_id.clone()).is_none());
-                    self.server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync","params":{"viewId":view_id}}));
+                    self.transmit(json!({"jsonrpc":"2.0","id":id,"method":"view/resync","params":{"viewId":view_id}}));
                 }
             }
             self.server.notifications.push(message);
@@ -205,7 +224,7 @@ impl ClientPump {
         if message["method"].is_string() && !message["id"].is_null() {
             let responses = self.editor.dispatch(&message);
             for response in responses.iter().cloned() {
-                self.server.send(response);
+                self.transmit(response);
             }
             if message["method"] == "window/showDocument"
                 && message["params"]["uri"]
@@ -246,7 +265,7 @@ impl ClientPump {
                         panic!("full resync response was stale")
                     }
                 };
-                self.server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":view_id,"version":version}}));
+                self.transmit(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":view_id,"version":version}}));
                 return;
             }
             assert!(
@@ -318,7 +337,8 @@ fn until_timeout_message(last_sent: Option<&Value>, stderr: &str) -> String {
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
-    format!("pump condition timed out\nlast sent: {last_sent:?}\nserver stderr:\n{tail}")
+    let chaos = crate::sync_wait::chaos_note().unwrap_or_default();
+    format!("pump condition timed out\n{chaos}\nlast sent: {last_sent:?}\nserver stderr:\n{tail}")
 }
 
 #[cfg(test)]

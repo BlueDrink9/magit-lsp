@@ -115,8 +115,12 @@ pub struct GatedGit {
     release_path: PathBuf,
     claimed_path: PathBuf,
     invocations_path: PathBuf,
+    /// Generation counter file, present only for a re-armable gate.
+    generation_path: PathBuf,
     /// Whether the first gated invocation dies by signal instead of blocking.
     kill: bool,
+    /// Whether [`Self::rearm`] can start a new gate generation.
+    rearmable: bool,
 }
 
 impl GatedGit {
@@ -125,7 +129,18 @@ impl GatedGit {
     /// Nothing is armed on the parent environment; use [`Self::child_env`] to
     /// scope the fake to a spawned server.
     pub fn arm(command: &str) -> Self {
-        Self::install(command, false)
+        Self::install(command, false, false)
+    }
+
+    /// Install a re-armable gate: each generation blocks the first `command`
+    /// invocation until [`Self::release`], and [`Self::rearm`] starts the next.
+    ///
+    /// A single-use gate hides ordering bugs that need two provably blocked
+    /// Git calls in sequence (for example a stale render during the second
+    /// acquisition); a re-armable gate makes "blocked again" an event instead of
+    /// a sleep.
+    pub fn arm_rearmable(command: &str) -> Self {
+        Self::install(command, false, true)
     }
 
     /// Install the fake so the first `command` invocation is killed by signal.
@@ -136,17 +151,18 @@ impl GatedGit {
     /// the CI signature this mode reproduces: the invocation log names only the
     /// surrounding probes and [`Self::wait_entered`] would wait forever.
     pub fn arm_killing(command: &str) -> Self {
-        Self::install(command, true)
+        Self::install(command, true, false)
     }
 
     /// Write the fake script for `command` and place it in a private directory.
-    fn install(command: &str, kill: bool) -> Self {
+    fn install(command: &str, kill: bool, rearmable: bool) -> Self {
         let real_git = real_git_path();
         let dir = tempfile::TempDir::new().expect("fake git tempdir");
         let entered_path = dir.path().join("entered");
         let release_path = dir.path().join("release");
         let claimed_path = dir.path().join("claimed");
         let invocations_path = dir.path().join("invocations");
+        let generation_path = dir.path().join("generation");
         let script = dir.path().join("git");
         let action = if kill {
             // Die before the log echo, but still claim the single gated slot so
@@ -162,6 +178,35 @@ impl GatedGit {
                 command = command,
                 claimed = claimed_path.display(),
                 invocations = invocations_path.display(),
+            )
+        } else if rearmable {
+            // Each generation blocks its first invocation until that
+            // generation's release file; `rearm` advances the generation so the
+            // same fixture can prove a second, later Git call is blocked.
+            format!(
+                "echo \"$subcommand\" >> '{invocations}'\n\
+                 gen=0\n\
+                 if [ -f '{generation}' ]; then gen=$(cat '{generation}'); fi\n\
+                 # Tests-only gate: block this generation's first '{command}'\n\
+                 # until its release file exists, then run the real Git.\n\
+                 if [ \"$subcommand\" = '{command}' ] && [ ! -f '{claimed}.'\"$gen\" ]; then\n\
+                   : > '{claimed}.'\"$gen\"\n\
+                   echo \"$$\" > '{entered}.'\"$gen\"\n\
+                   n=0\n\
+                   while [ ! -f '{release}.'\"$gen\" ]; do\n\
+                     sleep 0.05\n\
+                     n=$((n+1))\n\
+                     [ \"$n\" -ge {timeout} ] && break\n\
+                   done\n\
+                   rm -f '{entered}.'\"$gen\"\n\
+                 fi\n",
+                command = command,
+                claimed = claimed_path.display(),
+                entered = entered_path.display(),
+                release = release_path.display(),
+                invocations = invocations_path.display(),
+                generation = generation_path.display(),
+                timeout = GATE_TIMEOUT_POLLS,
             )
         } else {
             format!(
@@ -229,8 +274,63 @@ impl GatedGit {
             release_path,
             claimed_path,
             invocations_path,
+            generation_path,
             kill,
+            rearmable,
         }
+    }
+
+    /// The current re-armable gate generation, or `0` for a single-use gate.
+    pub fn generation(&self) -> u64 {
+        std::fs::read_to_string(&self.generation_path)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Start the next generation of a re-armable gate.
+    ///
+    /// Call after the released child has left the gate; the next matching
+    /// invocation then blocks until [`Self::release`] for the new generation.
+    pub fn rearm(&self) {
+        assert!(
+            self.rearmable,
+            "rearm needs a gate installed with GatedGit::arm_rearmable"
+        );
+        let next = self.generation() + 1;
+        std::fs::write(&self.generation_path, next.to_string()).expect("advance gate generation");
+    }
+
+    /// The enter marker of the current generation.
+    fn entered_file(&self) -> PathBuf {
+        if self.rearmable {
+            self.dir
+                .path()
+                .join(format!("entered.{}", self.generation()))
+        } else {
+            self.entered_path.clone()
+        }
+    }
+
+    /// The release marker of the current generation.
+    fn release_file(&self) -> PathBuf {
+        if self.rearmable {
+            self.dir
+                .path()
+                .join(format!("release.{}", self.generation()))
+        } else {
+            self.release_path.clone()
+        }
+    }
+
+    /// A `Command` running this fixture's fake as `sh <script> <args...>`.
+    ///
+    /// The shell reads the script as data, avoiding the `ETXTBSY` race a direct
+    /// exec can hit while another write fd to the script is still open.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("sh");
+        command.arg(&self.script).args(args);
+        command
     }
 
     /// The `PATH` override that puts the fake first for one child process.
@@ -252,7 +352,7 @@ impl GatedGit {
     /// loop can notice a gate that will never be entered — a killed child, or
     /// an acquisition that failed before Git ran.
     pub fn has_entered(&self) -> bool {
-        self.entered_path.exists()
+        self.entered_file().exists()
     }
 
     /// Block until a gated invocation has entered the gate (bounded).
@@ -266,7 +366,7 @@ impl GatedGit {
     /// [`Self::wait_entered`] with an explicit bound, for tests of the timeout.
     pub fn wait_entered_within(&self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
-        while !self.entered_path.exists() {
+        while !self.entered_file().exists() {
             if Instant::now() >= deadline {
                 panic!("{}", self.entered_timeout_message(timeout));
             }
@@ -285,15 +385,22 @@ impl GatedGit {
         };
         let mode = if self.kill {
             " (kill mode: the gated invocation dies by signal and can never enter the gate)"
+        } else if self.rearmable {
+            " (re-armable gate)"
         } else {
             ""
         };
+        let generation = if self.rearmable {
+            format!(" (generation {})", self.generation())
+        } else {
+            String::new()
+        };
         format!(
-            "the gated `{}` never entered the gate within {:?}{mode}; enter marker `{}` is still absent; \
+            "the gated `{}` never entered the gate within {:?}{mode}{generation}; enter marker `{}` is still absent; \
              invocation log `{}`:\n{}",
             self.command,
             timeout,
-            self.entered_path.display(),
+            self.entered_file().display(),
             self.invocations_path.display(),
             log
         )
@@ -304,12 +411,12 @@ impl GatedGit {
     /// This is the handshake's release half; it is also called by [`Drop`], so
     /// a failing test can never leave a child blocked in the gate.
     pub fn release(&self) {
-        let _ = std::fs::write(&self.release_path, b"release\n");
+        let _ = std::fs::write(self.release_file(), b"release\n");
     }
 
     /// Whether [`Self::release`] has been called at least once.
     pub fn is_released(&self) -> bool {
-        self.release_path.exists()
+        self.release_file().exists()
     }
 
     /// Every subcommand this fixture's fake Git recorded, in order.
@@ -334,7 +441,7 @@ impl GatedGit {
 
     /// The pid of the child currently blocked in the gate, if any.
     fn entered_pid(&self) -> Option<u32> {
-        std::fs::read_to_string(&self.entered_path)
+        std::fs::read_to_string(self.entered_file())
             .ok()
             .and_then(|text| text.trim().parse().ok())
     }
@@ -422,6 +529,138 @@ impl GatedGit {
             .output()
             .expect("run ps");
         String::from_utf8_lossy(&output.stdout).contains(self.script.to_string_lossy().as_ref())
+    }
+}
+
+/// A seeded fake `git` that delays every invocation by 0-50 ms.
+///
+/// Determinism bugs are ordering bugs: a slow Git call lets a refresh, a
+/// watcher rescan or a second command interleave where a fast host would not.
+/// The delay is a pure function of the seed and the invocation ordinal, so a
+/// failing run names the seed and replays exactly. Installed on one child's
+/// `PATH` only, like [`GatedGit`]; the test process keeps the real Git.
+pub struct ChaosGit {
+    dir: tempfile::TempDir,
+    seed: u64,
+    script: PathBuf,
+    invocations_path: PathBuf,
+}
+
+impl ChaosGit {
+    /// The delay in milliseconds the seeded script applies to invocation `n`.
+    ///
+    /// Invocations are 1-based; the formula matches the generated shell script.
+    pub fn delay_ms(seed: u64, invocation: u64) -> u64 {
+        (invocation
+            .wrapping_mul(31)
+            .wrapping_add(seed.wrapping_mul(7)))
+            % 51
+    }
+
+    /// Install the fake with `seed`, delaying each invocation by
+    /// [`Self::delay_ms`].
+    pub fn arm(seed: u64) -> Self {
+        let real_git = real_git_path();
+        let dir = tempfile::TempDir::new().expect("chaos git tempdir");
+        let invocations_path = dir.path().join("invocations");
+        let counter_path = dir.path().join("counter");
+        let script = dir.path().join("git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 # Skip leading global options so the subcommand is found; `$@` is\n\
+                 # forwarded unchanged so the real Git still applies them.\n\
+                 subcommand=\"\"\n\
+                 skip=\"\"\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$skip\" = 1 ]; then skip=\"\"; continue; fi\n\
+                   if [ \"$arg\" = '-C' ]; then skip=1; continue; fi\n\
+                   if [ \"$arg\" = '--no-optional-locks' ]; then continue; fi\n\
+                   subcommand=\"$arg\"\n\
+                   break\n\
+                 done\n\
+                 printf 'spawned pid=%s ppid=%s\\n' \"$$\" \"$PPID\" >> '{invocations}'\n\
+                 n=0\n\
+                 if [ -f '{counter}' ]; then n=$(cat '{counter}'); fi\n\
+                 n=$((n+1))\n\
+                 echo \"$n\" > '{counter}'\n\
+                 # Seeded 0-50 ms delay per invocation: ordering, not timing.\n\
+                 step=$(( (n * 31 + {seed} * 7) % 51 ))\n\
+                 sleep 0.0$(printf '%02d' \"$step\")\n\
+                 exec '{real}' \"$@\"\n",
+                invocations = invocations_path.display(),
+                counter = counter_path.display(),
+                seed = seed,
+                real = real_git.display(),
+            ),
+        )
+        .expect("write chaos git");
+        let mut permissions = std::fs::metadata(&script)
+            .expect("chaos git metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod chaos git");
+        Self {
+            dir,
+            seed,
+            script,
+            invocations_path,
+        }
+    }
+
+    /// Install the fake only when [`crate::sync_wait::CHAOS_SEED_ENV`] is set.
+    ///
+    /// A hardened test wires the returned env into its spawn, so an ordinary run
+    /// is untimed and a seeded run exercises the ordering.
+    pub fn from_env() -> Option<Self> {
+        crate::sync_wait::chaos_seed().map(Self::arm)
+    }
+
+    /// The seed this fixture applies.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// The `PATH` override that puts the fake first for one child process.
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        let path = format!(
+            "{}:{}",
+            self.dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        vec![("PATH".to_string(), path)]
+    }
+
+    /// A `Command` running this fixture's fake as `sh <script> <args...>`.
+    pub fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = Command::new("sh");
+        command.arg(&self.script).args(args);
+        command
+    }
+
+    /// How many invocations the fake has served.
+    pub fn invocation_count(&self) -> usize {
+        self.invocation_log()
+            .lines()
+            .filter(|line| line.starts_with("spawned pid="))
+            .count()
+    }
+
+    /// Every line the fake recorded, oldest first.
+    pub fn invocation_log(&self) -> String {
+        std::fs::read_to_string(&self.invocations_path)
+            .map(|log| log.replace("\r\n", "\n"))
+            .unwrap_or_default()
+    }
+
+    /// The reproduction note printed on failure under this seed.
+    pub fn note(&self) -> String {
+        format!(
+            "chaos git: {}={} replays this ordering deterministically",
+            crate::sync_wait::CHAOS_SEED_ENV,
+            self.seed
+        )
     }
 }
 

@@ -10,6 +10,7 @@ pub mod editor_model;
 pub mod fake_editor;
 pub mod recording_prompt_ui;
 pub mod recording_ui;
+pub mod sync_wait;
 
 use magit_lsp::git::GitRepo;
 use std::collections::hash_map::DefaultHasher;
