@@ -2028,7 +2028,10 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T046 — forking-docs.**
   - **Done:** `d133746` (new `docs/FORKING.md`: VCS boundary seams, reuse-vs-add, no-break constraints; README link; `DOC_FILES`).
   - **Verified:** `make docs-check` → `ok: docs-check`.
-- [ ] **T047 — config-location-edit.**
+- [x] **T047 — config-location-edit.**
+  - **Done:** `cf5d6b5` (macOS `dirs` config path, `resolved_config_path`, `magit/configPath` request, `:MagitConfig` + `magit.openConfig`; request chosen over initialize field because replayed frames are strict).
+  - **Verified:** full `make test` green (rust, lua, vscode, ui-test).
+  - Residual: `docs/PROTOCOL.md`/`CLIENT_SPEC` and the Neovim help doc do not yet cover `magit/configPath`/`:MagitConfig` (worker NOTICED).
 
 ### Feature — Phase 11: Read views
 
