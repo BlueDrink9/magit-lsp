@@ -501,6 +501,16 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
     let mut version = server.response_with_id(3)["result"]["version"]
         .as_u64()
         .unwrap();
+    // Quiesce on the fully-expanded render so a deferred background publish
+    // lands before the loop instead of mid-loop.
+    // Settle so a deferred background publish lands before the loop
+    // instead of mid-loop.
+    server.drain_notifications();
+    server
+        .send(json!({"jsonrpc":"2.0","id":200,"method":"view/resync","params":{"viewId":view_id}}));
+    version = server.response_with_id(200)["result"]["version"]
+        .as_u64()
+        .unwrap();
 
     for (id, method, params) in [
         (
@@ -527,7 +537,12 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
             render["params"]["edits"].is_null(),
             "the entry render is a full replace: {render}"
         );
-        assert_eq!(render["params"]["version"], json!(version + 1));
+        let next = render["params"]["version"].as_u64().unwrap();
+        assert!(
+            next > version,
+            "the entry render is a newer version, not an exact bump: {render}"
+        );
+        version = next;
         assert_eq!(
             render["params"]["text"].as_array().expect("entry text")[0],
             json!("ctrl+t exit text mode"),

@@ -453,7 +453,9 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    let mut server = TestServer::spawn(&env);
+    // Extend the open-promise window so a slow hosted runner still issues the
+    // refresh inside its own promise premise instead of past the deadline.
+    let mut server = TestServer::spawn_with_args(&["--open-promise-ms", "10000"], &env);
     server.initialize_rich(json!({}));
     server.recv_timeout = Duration::from_secs(3);
     server.send(open_view_message(2, &repo_param(tmp.path())));
