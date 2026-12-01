@@ -1,0 +1,15 @@
+# The 60-column size is the point of this scenario: at 60x24 the branch
+# menu's action columns wrap, and the checkout variants (`c` checkout new
+# branch, `w` checkout new worktree) must stay under their own "Checkout new"
+# block while the create-only items (`n`, `W`) stay under "Create".
+# A single `size:` header runs exactly that one (size, standard) combo.
+fixture: modified-two-files
+size: 60x24
+---
+keys: b
+wait
+expect screen contains "Checkout new"
+expect screen contains "checkout new branch"
+expect screen contains "checkout new worktree"
+expect screen contains "Create"
+snapshot: branch-menu-width

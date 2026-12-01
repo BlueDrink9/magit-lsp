@@ -239,6 +239,192 @@ fn the_commit_menu_reflows_its_action_columns() {
 }
 
 #[test]
+fn the_branch_menu_groups_checkout_variants_under_their_own_title() {
+    let menu = menus::named("branch").expect("branch menu");
+    // Sixty columns force the action columns to wrap, so a title that lived
+    // on a neighbouring column would strand its items. Ownership must come
+    // from the items' own group block instead.
+    let tree = menu.render(Viewport { cols: 60, rows: 30 });
+    assert!(
+        tree.lines.iter().any(|line| line.contains("Checkout new")),
+        "the checkout block renders its own title: {:?}",
+        tree.lines
+    );
+
+    // Each group node carries its items as children in document order, so
+    // the owner of an item is structural, not a distant column heading.
+    let owner_of = |key: &str| {
+        tree.nodes
+            .iter()
+            .find(|node| {
+                node.kind == magit_lsp::tree::NodeKind::Section
+                    && node
+                        .children
+                        .iter()
+                        .any(|child| child == &format!("menu:branch/item:{key}"))
+            })
+            .unwrap_or_else(|| panic!("no group owns {key}"))
+            .label
+            .clone()
+    };
+    for key in ["c", "s", "w"] {
+        assert_eq!(owner_of(key), "Checkout new", "{key} checks out");
+    }
+    for key in ["n", "S", "W"] {
+        assert_eq!(owner_of(key), "Create", "{key} only creates");
+    }
+    // The checkout items sit together in one wrap-proof block at any width.
+    for cols in [60u32, 140] {
+        let tree = menus::named("branch")
+            .expect("branch menu")
+            .render(Viewport { cols, rows: 30 });
+        let block: Vec<&str> = tree
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.contains("Checkout new"))
+            .collect();
+        assert_eq!(
+            block.len(),
+            1,
+            "one checkout block at {cols} cols: {block:?}"
+        );
+    }
+}
+
+#[test]
+fn branch_checkout_variants_keep_their_identities_and_statuses() {
+    use magit_lsp::commands::{registry, Availability};
+    use magit_lsp::menu::MenuStatus;
+    use magit_lsp::menus::ItemDef;
+
+    // Keys, commands and magit names come from the static definition; the
+    // runtime model drops the magit mirror, so the statuses are checked on
+    // the built menu below.
+    let def = magit_lsp::menus::branch::definition();
+    let mut seen = std::collections::HashMap::new();
+    for group in &def.groups {
+        for item in &group.items {
+            if let ItemDef::Action {
+                key,
+                command,
+                magit,
+                ..
+            } = item
+            {
+                seen.insert((*key, group.title), (*command, *magit));
+            }
+        }
+    }
+    assert_eq!(
+        seen.get(&("c", "Checkout new")),
+        Some(&("branch.create-and-checkout", "magit-branch-and-checkout")),
+        "c keeps its command and magit name under the checkout group"
+    );
+    assert_eq!(
+        seen.get(&("n", "Create")),
+        Some(&("branch.create", "magit-branch-create")),
+        "n keeps its command and magit name under the create group"
+    );
+    assert_eq!(
+        seen.get(&("w", "Checkout new")),
+        Some(&("branch.worktree-checkout", "magit-worktree-checkout")),
+        "w keeps its command and magit name under the checkout group"
+    );
+    assert_eq!(
+        seen.get(&("W", "Create")),
+        Some(&("branch.worktree-create", "magit-worktree-branch")),
+        "W keeps its command and magit name under the create group"
+    );
+
+    let menu = menus::named("branch").expect("branch menu");
+    let label_of = |key: &str| menu.item(key).expect("branch item").label().to_string();
+    assert_ne!(label_of("c"), label_of("n"), "c and n read distinctly");
+    assert_ne!(label_of("w"), label_of("W"), "w and W read distinctly");
+    assert!(
+        matches!(
+            menu.item("c"),
+            Some(magit_lsp::menu::Item::Action {
+                status: MenuStatus::Implemented,
+                ..
+            })
+        ),
+        "c stays implemented"
+    );
+    assert!(
+        matches!(
+            menu.item("n"),
+            Some(magit_lsp::menu::Item::Action {
+                status: MenuStatus::Implemented,
+                ..
+            })
+        ),
+        "n stays implemented"
+    );
+    for key in ["w", "W"] {
+        assert!(
+            matches!(
+                menu.item(key),
+                Some(magit_lsp::menu::Item::Action {
+                    status: MenuStatus::Planned { roadmap_id },
+                    ..
+                }) if roadmap_id == "R-6.1"
+            ),
+            "{key} stays planned"
+        );
+    }
+    assert_eq!(
+        registry().availability("branch.create-and-checkout"),
+        Some(Availability::Implemented)
+    );
+    for command in ["branch.worktree-checkout", "branch.worktree-create"] {
+        assert!(
+            matches!(
+                registry().availability(command),
+                Some(Availability::Planned(_))
+            ),
+            "{command} stays planned"
+        );
+    }
+
+    // Through the open menu `c` still dispatches while `w`/`W` stay guarded.
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let before = tmp.git(&["status", "--porcelain"]);
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    for (key, label) in [("w", label_of("w")), ("W", label_of("W"))] {
+        let outcome = test.press(key);
+        assert_eq!(
+            message_texts(&outcome.effects),
+            vec![format!("Not implemented yet: {label} (roadmap R-6.1)")],
+            "{key} stays planned-guarded"
+        );
+        assert!(outcome.render.is_none(), "{key} re-rendered");
+        assert!(
+            test.session().views().get(&descriptor.id).is_some(),
+            "{key} closed the menu"
+        );
+    }
+    assert_eq!(tmp.git(&["status", "--porcelain"]), before);
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), head.trim());
+
+    test.ui().reply_text(Some("HEAD".to_string()));
+    test.ui().reply_text(Some("created-via-c".to_string()));
+    test.press_ui("c");
+    assert_eq!(
+        tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "created-via-c",
+        "menu c still dispatches create-and-checkout"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "created-via-c"]).trim(), head.trim());
+}
+
+#[test]
 fn rebase_arguments_collapse_below_their_full_height() {
     let menu = menus::named("rebase").expect("rebase menu");
     let full = menu.render(Viewport {
