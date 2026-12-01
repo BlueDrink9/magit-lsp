@@ -7,6 +7,9 @@ keys: c
 wait
 keys: -
 wait
+expect screen contains " Arguments"
+keys: -
+wait
 expect pending == "-"
 expect style "=A" plain
 expect screen contains "Commit"

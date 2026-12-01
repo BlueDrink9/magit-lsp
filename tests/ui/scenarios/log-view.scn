@@ -4,7 +4,7 @@ fixture: log-history
 keys: l
 wait screen contains "Log"
 keys: l
-wait screen contains "latest decorated subject"
+wait screen contains "middle graph subject"
 snapshot: log-header
 expect screen contains "latest decorated subject"
 expect screen contains "middle graph subject"

@@ -19,6 +19,9 @@ wait
 expect screen contains "Commit"
 expect latency("c") <= 100ms
 snapshot: commit-menu
+keys: -
+wait
+expect screen contains " Arguments"
 keys: - a
 wait
 expect latency("a") <= 80ms

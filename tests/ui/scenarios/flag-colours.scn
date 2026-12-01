@@ -4,6 +4,9 @@ fixture: modified-two-files
 ---
 keys: c
 wait
+keys: -
+wait
+expect screen contains " Arguments"
 expect style "(--all)" coloured
 snapshot: flag-off
 keys: - a
