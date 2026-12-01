@@ -1,4 +1,4 @@
-use crate::patch::{self, FileLayout, Hunk, Selection, SelectionOp};
+use crate::patch::{self, FileDiff, FileLayout, Hunk, Selection, SelectionOp};
 use crate::runner;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -500,6 +500,26 @@ pub struct GitLogPage {
     pub has_more: bool,
     /// Connector-only rows emitted by Git in graph mode.
     pub rows: Vec<GitLogRow>,
+}
+
+/// Structured detail for one revision.
+///
+/// The message is the complete commit body, and each file entry is a parsed
+/// [`FileDiff`], so views read hunks and lines instead of rendered text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionData {
+    /// Full commit object ID.
+    pub oid: String,
+    /// Full parent object IDs, in order.
+    pub parents: Vec<String>,
+    /// Complete commit message body, not just the subject.
+    pub message: String,
+    /// Author name and email display string.
+    pub author: String,
+    /// Author date as an ISO-8601 string.
+    pub date: String,
+    /// Per-file diffs in Git's order, diffed against the first parent.
+    pub files: Vec<FileDiff>,
 }
 
 /// A recorded commit, with any diagnostic from cancellation, output or message reading.
@@ -2354,6 +2374,68 @@ impl GitRepo {
             has_more,
             rows,
         })
+    }
+
+    /// Fetch one revision's full message, parents and per-file diffs.
+    ///
+    /// The message comes from the commit object, not the log subject, and each
+    /// file entry is parsed at this boundary through [`patch`], so callers never
+    /// read or re-parse rendered text. A merge is diffed against its first
+    /// parent.
+    pub fn revision_detail(&self, oid: &str) -> Result<RevisionData> {
+        let meta = self.run(&[
+            "show",
+            "-s",
+            "--no-color",
+            "--format=%H%x00%P%x00%an <%ae>%x00%aI%x00%B%x00",
+            "--end-of-options",
+            oid,
+        ])?;
+        let fields: Vec<&str> = meta.split('\0').collect();
+        if fields.len() < 5
+            || fields[0].len() < 40
+            || !fields[0].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::new("unexpected git output for a revision"));
+        }
+        let diff = self.run(&[
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--patch",
+            "--root",
+            "--first-parent",
+            "--no-color",
+            "--end-of-options",
+            fields[0],
+        ])?;
+        let mut files = Vec::new();
+        let mut section = String::new();
+        for line in diff.split_inclusive('\n') {
+            if line.starts_with("diff --git ") && !section.is_empty() {
+                files.push(Self::revision_file(&section)?);
+                section.clear();
+            }
+            section.push_str(line);
+        }
+        if !section.trim().is_empty() {
+            files.push(Self::revision_file(&section)?);
+        }
+        Ok(RevisionData {
+            oid: fields[0].to_string(),
+            parents: fields[1].split_whitespace().map(str::to_string).collect(),
+            message: fields[4].to_string(),
+            author: fields[2].to_string(),
+            date: fields[3].to_string(),
+            files,
+        })
+    }
+
+    /// Parse one `diff --git` section emitted by `git diff-tree`.
+    fn revision_file(section: &str) -> Result<FileDiff> {
+        patch::parse_file_diff(section)
+            .ok_or_else(|| Error::new("unexpected git diff output for a revision"))
     }
 
     /// Resolve a revision expression to its full commit object ID.

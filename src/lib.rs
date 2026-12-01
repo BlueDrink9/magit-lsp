@@ -33,6 +33,7 @@ pub mod rebase_plan;
 pub mod rebase_sequence_editor;
 pub mod rebase_todo;
 pub mod rebase_todo_view;
+pub mod revision_data;
 pub mod runner;
 pub mod semantic_tokens;
 pub mod server;

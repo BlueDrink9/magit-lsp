@@ -83,6 +83,76 @@ fn log_scope_selection_marks_and_nodes_are_consistent() {
 }
 
 #[test]
+fn revision_detail_returns_full_message_parents_and_file_diffs() {
+    let (_fixture, repo) = common::RepoFixture::new()
+        .commit("fixture base", [("base.txt", "base\n")])
+        .commit(
+            "revision subject\n\nrevision body line",
+            [("base.txt", "base\nchanged\n"), ("new file.txt", "new\n")],
+        )
+        .build();
+    let oid = repo.resolve_commit("HEAD").expect("resolve HEAD");
+    let parent = repo.resolve_commit("HEAD^").expect("resolve parent");
+    let detail = repo.revision_detail(&oid).expect("revision detail");
+    assert_eq!(detail.oid, oid);
+    assert_eq!(detail.parents, vec![parent]);
+    assert_eq!(
+        detail.message.trim_end_matches('\n'),
+        "revision subject\n\nrevision body line",
+        "the full message body, not the log subject"
+    );
+    assert!(!detail.author.is_empty());
+    assert!(!detail.date.is_empty());
+    let paths: Vec<&str> = detail.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, vec!["base.txt", "new file.txt"]);
+}
+
+#[test]
+fn revision_diff_round_trips_through_patch_structures() {
+    let (_fixture, repo) = common::RepoFixture::new()
+        .commit("base", [("f.txt", "alpha\nbeta\n")])
+        .commit("update", [("f.txt", "alpha\ngamma\n")])
+        .build();
+    let oid = repo.resolve_commit("HEAD").expect("resolve HEAD");
+    let detail = repo.revision_detail(&oid).expect("revision detail");
+    assert_eq!(detail.files.len(), 1);
+    let file = &detail.files[0];
+    assert_eq!(file.path, "f.txt");
+    assert_eq!(file.hunks.len(), 1);
+    let hunk = &file.hunks[0];
+    let lines: Vec<(char, &str)> = hunk
+        .lines
+        .iter()
+        .map(|line| (line.marker, line.text.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![(' ', "alpha"), ('-', "beta"), ('+', "gamma")],
+        "hunk lines come from the fixture change, not raw diff text"
+    );
+    assert!(!hunk.id.is_empty(), "patch identity is computed");
+    let reparsed = magit_lsp::patch::parse_unified_diff(&magit_lsp::patch::full_hunk_patch(hunk));
+    assert_eq!(reparsed.len(), 1);
+    assert_eq!(reparsed[0].lines, hunk.lines);
+    assert_eq!(reparsed[0].id, hunk.id);
+}
+
+#[test]
+fn revision_data_cache_serves_each_loaded_revision() {
+    let (_fixture, repo) = common::RepoFixture::new()
+        .commit("base", [("a.txt", "a\n")])
+        .commit("tip", [("b.txt", "b\n")])
+        .build();
+    let base = repo.resolve_commit("HEAD^").expect("resolve base");
+    let tip = repo.resolve_commit("HEAD").expect("resolve tip");
+    let mut cache = magit_lsp::revision_data::RevisionDataCache::new(repo);
+    assert!(cache.data().is_none());
+    assert_eq!(cache.load(&tip).expect("load tip").oid, tip);
+    assert_eq!(cache.load(&tip).expect("cached tip").message.trim(), "tip");
+    assert_eq!(cache.load(&base).expect("load base").oid, base);
+}
+
+#[test]
 fn log_view_history_comes_from_the_fixture_not_the_checkout() {
     let (fixture, _) = common::RepoFixture::new()
         .commit("fixture base", [("base.txt", "base\n")])
