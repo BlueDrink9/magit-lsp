@@ -2059,7 +2059,10 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T055 — line-history-view.**
   - **Done:** `100e58f` (read-only line-history view: commit rows newest-first per line range; Enter reuses T049 revision; q pops; history-walk failures render a message row, never an error).
   - **Verified:** `make test-rust FILTER="--test line_history"` → ok (4 passed).
-- [ ] **T056 — log-links-hover.**
+- [x] **T056 — log-links-hover.**
+  - **Done:** `9dd4363` (log hashes + ref decorations emit `magit://revision/<oid>` links via a `LinkTarget` enum; `textDocument/hover` shows commit/ref details; `hoverProvider` advertised) + `8bde321` (regenerated examples + worked exchanges for the new capability frame).
+  - **Verified:** `make test-rust FILTER="--test navigation"` → ok; `make test-rust FILTER="--test examples"` → ok; `make schema-check` → ok.
+  - Residual: no native-client evidence for the new hover/link behavior (ticket acceptance was suite-level; Neovim follow-up not queued).
 - [ ] **T057 — log-semantic-styling.**
 
 ### Feature — Phase 12: Shared Git workflows
