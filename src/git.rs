@@ -2410,6 +2410,25 @@ impl GitRepo {
             "--end-of-options",
             fields[0],
         ])?;
+        let files = Self::parse_diff_sections(&diff)?;
+        Ok(RevisionData {
+            oid: fields[0].to_string(),
+            parents: fields[1].split_whitespace().map(str::to_string).collect(),
+            message: fields[4].to_string(),
+            author: fields[2].to_string(),
+            date: fields[3].to_string(),
+            files,
+        })
+    }
+
+    /// Parse one `diff --git` section emitted by `git diff-tree` or `git diff`.
+    fn revision_file(section: &str) -> Result<FileDiff> {
+        patch::parse_file_diff(section)
+            .ok_or_else(|| Error::new("unexpected git diff output for a revision"))
+    }
+
+    /// Split a multi-file patch into one parsed [`FileDiff`] per file.
+    fn parse_diff_sections(diff: &str) -> Result<Vec<FileDiff>> {
         let mut files = Vec::new();
         let mut section = String::new();
         for line in diff.split_inclusive('\n') {
@@ -2422,20 +2441,30 @@ impl GitRepo {
         if !section.trim().is_empty() {
             files.push(Self::revision_file(&section)?);
         }
-        Ok(RevisionData {
-            oid: fields[0].to_string(),
-            parents: fields[1].split_whitespace().map(str::to_string).collect(),
-            message: fields[4].to_string(),
-            author: fields[2].to_string(),
-            date: fields[3].to_string(),
-            files,
-        })
+        Ok(files)
     }
 
-    /// Parse one `diff --git` section emitted by `git diff-tree`.
-    fn revision_file(section: &str) -> Result<FileDiff> {
-        patch::parse_file_diff(section)
-            .ok_or_else(|| Error::new("unexpected git diff output for a revision"))
+    /// Parsed per-file diff between two endpoints.
+    ///
+    /// `three_dot` selects `from...to` (changes since the merge base) instead
+    /// of `from..to` (the two endpoint trees). Both endpoints are resolved to
+    /// commit object IDs first, so the comparison is explicit and cannot be
+    /// read as an option.
+    pub fn range_diff(&self, from: &str, to: &str, three_dot: bool) -> Result<Vec<FileDiff>> {
+        let left = self.resolve_commit(from)?;
+        let right = self.resolve_commit(to)?;
+        let separator = if three_dot { "..." } else { ".." };
+        let spec = format!("{left}{separator}{right}");
+        let diff = self.run(&[
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            &spec,
+        ])?;
+        Self::parse_diff_sections(&diff)
     }
 
     /// Resolve a revision expression to its full commit object ID.

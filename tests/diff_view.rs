@@ -1,0 +1,207 @@
+//! The diff view opened for an explicit revision range.
+
+use magit_lsp_test_support as common;
+
+use common::*;
+use magit_lsp::config::Profile;
+use magit_lsp::diff_view::{DiffRange, DiffView};
+use magit_lsp::git::GitRepo;
+use magit_lsp::protocol::Effect;
+use magit_lsp::tree::NodeKind;
+use magit_lsp::view::{Placement, View, ViewKind};
+
+fn ctx() -> magit_lsp::view::Ctx<'static> {
+    magit_lsp::view::Ctx {
+        viewport: Default::default(),
+        pending: &[],
+    }
+}
+
+fn repo(fixture: &RepoFixture) -> GitRepo {
+    GitRepo::open(fixture.path().to_path_buf()).unwrap()
+}
+
+fn range(from: &str, to: &str, three_dot: bool) -> DiffRange {
+    DiffRange {
+        from: from.to_string(),
+        to: to.to_string(),
+        three_dot,
+    }
+}
+
+#[test]
+fn diff_view_renders_files_and_hunks_changed_in_the_range() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("fixture base", [("base.txt", "base\n")])
+        .commit(
+            "range change",
+            [("base.txt", "base\nchanged\n"), ("new file.txt", "new\n")],
+        )
+        .build();
+    let tip = fixture.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let base = fixture.git(&["rev-parse", "HEAD^"]).trim().to_string();
+
+    let mut view = DiffView::new(repo(&fixture), range(&base, &tip, false)).unwrap();
+    let tree = view.render(&ctx());
+    let text = tree.lines.join("\n");
+    assert!(text.contains("Diff "), "{text}");
+    assert!(
+        text.contains("base.txt") && text.contains("new file.txt"),
+        "file list comes from the parsed diff: {text}"
+    );
+    assert!(text.contains("@@ -1,1 +1,2 @@"), "hunk header: {text}");
+    assert!(text.contains("+changed"), "hunk line content: {text}");
+
+    let files = view.files();
+    assert_eq!(files.len(), 2, "both changed files: {files:?}");
+    for file in files {
+        assert!(
+            tree.nodes.iter().any(|node| node.kind == NodeKind::File
+                && node.path.as_deref() == Some(file.path.as_str())),
+            "file node for {}",
+            file.path
+        );
+        assert!(
+            tree.line_nodes
+                .iter()
+                .any(|line| line.kind == NodeKind::File
+                    && line.path.as_deref() == Some(file.path.as_str())),
+            "file line node for {}",
+            file.path
+        );
+        for hunk in &file.hunks {
+            assert!(
+                tree.nodes.iter().any(|node| node.kind == NodeKind::Hunk
+                    && node.path.as_deref() == Some(file.path.as_str())
+                    && node.hunk_id.as_deref() == Some(hunk.id.as_str())),
+                "hunk node for {}",
+                file.path
+            );
+            assert!(
+                tree.line_nodes
+                    .iter()
+                    .any(|line| line.kind == NodeKind::Hunk
+                        && line.path.as_deref() == Some(file.path.as_str())
+                        && line.hunk_id.as_deref() == Some(hunk.id.as_str())),
+                "hunk line node for {}",
+                file.path
+            );
+        }
+    }
+    assert!(
+        tree.line_nodes
+            .iter()
+            .any(|line| line.kind == NodeKind::Line
+                && line.path.is_some()
+                && line.hunk_id.is_some()),
+        "line nodes carry the file path and hunk identity"
+    );
+}
+
+#[test]
+fn diff_view_honours_the_operator_and_empty_ranges() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("base", [("base.txt", "base\n")])
+        .commit("main tip", [("main.txt", "main\n")])
+        .build();
+    let base = fixture.git(&["rev-parse", "HEAD^"]).trim().to_string();
+
+    // Diverge: `side` adds a file off `base`, so two-dot and three-dot differ.
+    fixture.git(&["checkout", "-q", "-b", "side", "main~1"]);
+    write(&fixture.path().join("side.txt"), "side\n");
+    fixture.git(&["add", "side.txt"]);
+    fixture.git(&["commit", "-q", "-m", "side change"]);
+    let side = fixture.git(&["rev-parse", "HEAD"]).trim().to_string();
+    fixture.git(&["checkout", "-q", "main"]);
+    let main = fixture.git(&["rev-parse", "main"]).trim().to_string();
+
+    let mut empty = DiffView::new(repo(&fixture), range(&base, &base, false)).unwrap();
+    assert!(empty.files().is_empty(), "an empty range has no files");
+    let empty_tree = empty.render(&ctx());
+    assert!(
+        !empty_tree
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::File | NodeKind::Hunk)),
+        "an empty range renders no file or hunk sections"
+    );
+    assert!(!empty_tree.lines.join("\n").contains("@@"));
+
+    let two_dot = DiffView::new(repo(&fixture), range(&side, &main, false)).unwrap();
+    let three_dot = DiffView::new(repo(&fixture), range(&side, &main, true)).unwrap();
+    let mut two_paths: Vec<&str> = two_dot
+        .files()
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    let mut three_paths: Vec<&str> = three_dot
+        .files()
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    two_paths.sort_unstable();
+    three_paths.sort_unstable();
+    assert_eq!(
+        two_paths,
+        vec!["main.txt", "side.txt"],
+        "two-dot compares the endpoint trees"
+    );
+    assert_eq!(
+        three_paths,
+        vec!["main.txt"],
+        "three-dot compares the merge base with the right endpoint"
+    );
+}
+
+#[test]
+fn quitting_the_diff_view_returns_focus_to_the_log() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .commit("tip", [("f.txt", "tip\n")])
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let parent = tmp.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    test.press("l");
+    test.press("l");
+    let log_id = test.view_id().to_string();
+    test.ack();
+
+    let args = serde_json::json!({ "from": parent, "to": head, "operator": ".." });
+    test.open_view_with_args(
+        "diff-1",
+        ViewKind::Other("diff".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        &args,
+    );
+    let diff_id = test.view_id().to_string();
+    assert_ne!(diff_id, log_id, "the diff view opens above the log");
+    assert_eq!(
+        test.session().views().get(&diff_id).unwrap().kind(),
+        &ViewKind::Other("diff".to_string())
+    );
+
+    let result = test.press("q");
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &diff_id)),
+        "q pops the diff view: {:?}",
+        result.effects
+    );
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::FocusView { view_id } if view_id == &log_id)),
+        "focus returns to the originating log: {:?}",
+        result.effects
+    );
+    assert_eq!(test.view_id(), log_id);
+    assert!(test.session().views().get(&diff_id).is_none());
+    assert!(test.session().views().get(&log_id).is_some());
+}

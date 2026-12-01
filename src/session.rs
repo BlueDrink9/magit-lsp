@@ -3257,6 +3257,36 @@ fn create_view(
             }
             Ok(Box::new(MenuView::new(menu)))
         }
+        ViewKind::Other(name) if name == "diff" => {
+            let from = args
+                .and_then(|args| args.get("from"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `diff` view requires a `from` argument."))?;
+            let to = args
+                .and_then(|args| args.get("to"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `diff` view requires a `to` argument."))?;
+            let three_dot = match args
+                .and_then(|args| args.get("operator"))
+                .and_then(Value::as_str)
+            {
+                None | Some("..") => false,
+                Some("...") => true,
+                Some(other) => {
+                    return Err(Error::new(format!(
+                        "The `diff` view operator must be `..` or `...`, not `{other}`."
+                    )))
+                }
+            };
+            Ok(Box::new(crate::diff_view::DiffView::new(
+                GitRepo::open(repo_path)?,
+                crate::diff_view::DiffRange {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    three_dot,
+                },
+            )?))
+        }
         ViewKind::Other(name) if name == "revision" => {
             let oid = args
                 .and_then(|args| args.get("oid"))

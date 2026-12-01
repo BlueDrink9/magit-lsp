@@ -6,6 +6,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod diff_text;
+pub mod diff_view;
 pub mod dispatch;
 pub mod docstore;
 pub mod editor;
