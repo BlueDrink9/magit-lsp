@@ -2432,6 +2432,50 @@ impl GitRepo {
         })
     }
 
+    /// Read `path`'s committed content at `revision` from the Git object store.
+    ///
+    /// The content always comes from the object named by the revision, never the
+    /// worktree, so a modified or deleted working file leaves it unchanged. An
+    /// unresolvable revision, a path absent from that revision, or a path that
+    /// names something other than a blob is reported as a readable [`Error`]
+    /// message.
+    pub fn file_at_revision(&self, revision: &str, path: &str) -> Result<String> {
+        if path.is_empty() {
+            return Err(Error::new(
+                "The `file-at-revision` view requires a non-empty `path`.",
+            ));
+        }
+        let tree = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{tree}}"),
+            ])
+            .map_err(|_| Error::new(format!("Revision `{revision}` cannot be resolved.")))?;
+        let tree = tree.trim();
+        let object = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{tree}:{path}"),
+            ])
+            .map_err(|_| {
+                Error::new(format!(
+                    "Path `{path}` does not exist at revision `{revision}`."
+                ))
+            })?;
+        let object = object.trim().to_string();
+        let kind = self.run(&["cat-file", "-t", &object])?;
+        if kind.trim() != "blob" {
+            return Err(Error::new(format!(
+                "`{path}` at revision `{revision}` is not a file."
+            )));
+        }
+        self.run(&["cat-file", "blob", &object])
+    }
+
     /// Parse one `diff --git` section emitted by `git diff-tree` or `git diff`.
     fn revision_file(section: &str) -> Result<FileDiff> {
         patch::parse_file_diff(section)

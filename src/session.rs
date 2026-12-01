@@ -3300,6 +3300,27 @@ fn create_view(
                 oid,
             )?))
         }
+        ViewKind::Other(name) if name == "file-at-revision" => {
+            let revision = args
+                .and_then(|args| args.get("revision"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new("The `file-at-revision` view requires a `revision` argument.")
+                })?;
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new("The `file-at-revision` view requires a `path` argument.")
+                })?;
+            Ok(Box::new(
+                crate::file_at_revision_view::FileAtRevisionView::new(
+                    GitRepo::open(repo_path)?,
+                    revision,
+                    path,
+                ),
+            ))
+        }
         ViewKind::Other(name) => Err(Error::new(format!(
             "The `{name}` view is not implemented yet."
         ))),
