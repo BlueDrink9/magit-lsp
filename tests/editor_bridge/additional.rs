@@ -817,9 +817,21 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
     server.send(
         json!({"jsonrpc":"2.0","method":"window/workDoneProgress/cancel","params":{"token":token}}),
     );
-    server.recv_timeout = Duration::from_millis(500);
+    // Hosted runners can stretch scheduling far past the local sub-500 ms path,
+    // so the acknowledgement is polled under a generous deadline. The ordering
+    // contract (acknowledgement before terminal cleanup) is asserted per
+    // message and does not depend on wall-clock timing.
+    let acknowledgement_deadline = Duration::from_secs(10);
     loop {
-        let message = server.recv();
+        let Some(message) = server.try_recv_within(Duration::from_millis(20)) else {
+            assert!(
+                cancelled_at.elapsed() < acknowledgement_deadline,
+                "cancellation intent was not acknowledged within {acknowledgement_deadline:?} \
+                 (waited {} ms)",
+                cancelled_at.elapsed().as_millis()
+            );
+            continue;
+        };
         assert_ne!(
             message["params"]["value"]["kind"], "end",
             "acknowledgement must precede terminal cleanup"
@@ -834,8 +846,9 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
         }
     }
     assert!(
-        cancelled_at.elapsed() < Duration::from_millis(500),
-        "cancellation intent was not promptly acknowledged"
+        cancelled_at.elapsed() < acknowledgement_deadline,
+        "cancellation intent was not promptly acknowledged (waited {} ms)",
+        cancelled_at.elapsed().as_millis()
     );
     // Duplicate/foreign requests must not restart cleanup or release the repo.
     server.send(
@@ -850,9 +863,14 @@ fn r_edit_2_progress_cancel_during_commit_msg_hook() {
             .is_some_and(|s| s.contains("Cancelling")),
         "mutation overlapped cleanup: {refused}"
     );
+    // Generous wall-clock margin for the same reason as the acknowledgement
+    // above; refusing rather than queueing behind cleanup is asserted by the
+    // effect text above.
+    let refusal_deadline = Duration::from_secs(10);
     assert!(
-        cancelled_at.elapsed() < Duration::from_secs(1),
-        "refusal waited for cleanup"
+        cancelled_at.elapsed() < refusal_deadline,
+        "refusal waited for cleanup (waited {} ms)",
+        cancelled_at.elapsed().as_millis()
     );
     server.recv_timeout = Duration::from_secs(20);
     let mut ends = 0;

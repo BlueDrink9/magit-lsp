@@ -410,6 +410,7 @@ jobs:
             ${{ runner.temp }}/native-functional-download.json
             ${{ runner.temp }}/native-functional-rust.log
             ${{ runner.temp }}/native-functional-neovim.log
+            build/test-logs/rust-artifact.*
             ${{ runner.temp }}/native-functional-evidence.json
           if-no-files-found: warn
           retention-days: 14
