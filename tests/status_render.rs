@@ -359,7 +359,8 @@ fn loading_render_shows_head_and_full_status_preserves_the_header() {
 }
 
 /// A1: the deferred acquisition publishes the closed render — `Head:` plus the
-/// section headers with counts, and no file, hunk or diff line at all.
+/// section headers with counts, the commit rows that need no fetch, and no file,
+/// hunk or diff line at all.
 #[test]
 fn deferred_install_renders_only_head_and_closed_section_headers() {
     let (tmp, repo) = RepoFixture::new()
@@ -392,6 +393,7 @@ fn deferred_install_renders_only_head_and_closed_section_headers() {
             "Unpushed (no upstream)",
             "",
             "Recent commits (1)",
+            "  694c754 init",
         ]
     );
     assert_eq!(
@@ -440,6 +442,7 @@ fn configured_opening_seeds_expanded_closed_or_auto() {
         "Unpushed (no upstream)",
         "",
         "Recent commits (1)",
+        "  694c754 init",
     ];
 
     let mut expanded =

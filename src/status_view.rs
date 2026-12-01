@@ -185,25 +185,22 @@ impl RenameMaps {
     }
 }
 
-/// The opening visibility: every section with a body starts closed.
+/// The opening visibility: every section with a fetched body starts closed.
 ///
 /// The states are recorded explicitly rather than left implicit, because an
 /// unknown node is expanded: without them a refresh that adds a section would
 /// render it expanded.
 fn default_visibility() -> Visibility {
     let mut visibility = Visibility::new();
-    for section in [
-        "staged",
-        "unstaged",
-        "untracked",
-        "stash",
-        "unpushed",
-        "recent",
-    ] {
+    for section in ["staged", "unstaged", "untracked", "stash"] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
-    // The rebase section has no files to load, so it opens with the view.
+    // The rebase and commit sections have no files to fetch, so their rows open
+    // with the view: an opening must not hide them behind a background fetch
+    // that only ever loads file bodies.
     visibility.set("section:rebase", VisibilityState::Expanded);
+    visibility.set("section:unpushed", VisibilityState::Expanded);
+    visibility.set("section:recent", VisibilityState::Expanded);
     visibility
 }
 
@@ -796,8 +793,19 @@ mod reuse_tests {
             pending: &[],
         });
         // The deferred install publishes the closed render: hint line, headers
-        // and counts only, with no file row and no hunk.
+        // and counts, plus the commit rows that need no fetch, with no file row
+        // and no hunk.
         assert!(live.lines[1].starts_with("Head: "), "{:?}", live.lines);
+        let short = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "--short", "HEAD"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let recent_row = format!("  {} base", short.trim());
         let body: Vec<&str> = live.lines[2..].iter().map(String::as_str).collect();
         assert_eq!(
             body,
@@ -814,6 +822,7 @@ mod reuse_tests {
                 "Unpushed (no upstream)",
                 "",
                 "Recent commits (1)",
+                recent_row.as_str(),
             ]
         );
         // Opening the section renders its files.

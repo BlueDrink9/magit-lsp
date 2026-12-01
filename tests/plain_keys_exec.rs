@@ -581,7 +581,7 @@ fn eligible_key_stages_exactly_and_repairs_authoritative_text() {
         head.starts_with("Head: ") && head.contains(" main "),
         "the repair shows the refreshed enriched Head line: {head}"
     );
-    assert_eq!(&text[hint.len() + 1 + head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\nKeys: on (default)");
+    assert_eq!(&text[hint.len() + 1 + head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\n\nUnpushed (no upstream)\n\nRecent commits (1)\n  41c0d0d init\nKeys: on (default)");
     let repaired_version = editor.documents[&uri].version;
     settle(&mut server, &mut editor);
     assert_eq!(

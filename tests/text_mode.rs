@@ -345,7 +345,9 @@ fn positional_requests_return_null_in_text_mode() {
             "Staged changes",
             "Unstaged changes",
             "Untracked files",
-            "Stashes"
+            "Stashes",
+            "Unpushed (no upstream)",
+            "Recent commits (1)"
         ]
     );
 
