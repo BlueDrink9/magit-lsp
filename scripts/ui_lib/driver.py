@@ -605,8 +605,14 @@ def _pending_barriers(
     text: str | None,
     cursor: tuple[int, int | None] | None,
     view: str | None,
+    settled: bool = False,
 ) -> list[str]:
-    """Evaluate every requested barrier and return the unmet descriptions."""
+    """Evaluate every requested barrier and return the unmet descriptions.
+
+    `settled` requires a positive rendered version that the client acknowledged
+    while nothing else is pending, so it supersedes the old screen-text settle
+    over a deferred render without parsing rendered text.
+    """
     pending: list[str] = []
     if text is not None:
         try:
@@ -616,12 +622,22 @@ def _pending_barriers(
         else:
             if text not in screen:
                 pending.append(f"screen text {text!r}")
-    if cursor is not None or view is not None:
+    if cursor is not None or view is not None or settled:
         try:
             state = snapshot(run)
         except DriverError as error:
             pending.append(f"state unavailable: {error}")
         else:
+            if settled:
+                render = state.get("render") or {}
+                version = int(render.get("version") or 0)
+                acked = int(render.get("acked") or 0)
+                if not state.get("idle"):
+                    pending.append("client idle")
+                elif version < 1:
+                    pending.append("a rendered version")
+                elif version != acked:
+                    pending.append(f"acknowledged render version {acked} of {version}")
             if cursor is not None:
                 row, col = cursor
                 current = state.get("cursor") or {}
@@ -649,6 +665,7 @@ def wait_barriers(
     text: str | None = None,
     cursor: tuple[int, int | None] | None = None,
     view: str | None = None,
+    settled: bool = False,
     timeout_ms: int = 2000,
     poll_ms: int = 20,
 ) -> list[str]:
@@ -658,10 +675,14 @@ def wait_barriers(
     caller with no barriers keeps using `wait_idle`. Unlike `wait_idle`, a
     barrier can observe a pending prompt through the screen or a structural
     snapshot, so `--text` is safe for prompts that block Neovim's RPC loop.
+    `settled` checks the structured render version and acknowledgement rather
+    than any rendered text.
     """
     deadline = time.monotonic() + timeout_ms / 1000
     while True:
-        pending = _pending_barriers(run, text=text, cursor=cursor, view=view)
+        pending = _pending_barriers(
+            run, text=text, cursor=cursor, view=view, settled=settled
+        )
         if not pending:
             return []
         if time.monotonic() >= deadline:
@@ -917,7 +938,11 @@ def start(
     """Build a fixture, start Neovim in tmux and wait for the first render.
 
     `extra_env` adds scenario-specific variables (such as
-    `MAGIT_LSP_PLACEMENT`) to Neovim's otherwise cleared environment.
+    `MAGIT_LSP_PLACEMENT`) to Neovim's otherwise cleared environment. Its
+    `MAGIT_LSP_SERVER_WRAPPER` entry names a script that execs the real server
+    with test-only arguments; it is resolved against the repository root and
+    becomes the authoritative `MAGIT_LSP_BIN`, with the real binary passed in
+    `MAGIT_LSP_REAL_BIN` (the `scripts/open-promise-*.sh` pattern).
     `client` selects the Rich adapter or the plugin-free Plain initialization.
     `startup_mode` is `ready` (wait for the first rendered view) or `held`
     (return after RPC readiness and hold the first Git `status` subprocess).
@@ -936,6 +961,18 @@ def start(
         server_binary = external_binary
     else:
         server_binary = str(Path(__file__).resolve().parents[2] / "target" / "debug" / "magit-lsp")
+    extra_env = dict(extra_env or {})
+    real_binary = server_binary
+    wrapper = extra_env.pop("MAGIT_LSP_SERVER_WRAPPER", None)
+    if wrapper is not None:
+        wrapper_path = Path(wrapper)
+        if not wrapper_path.is_absolute():
+            wrapper_path = Path(__file__).resolve().parents[2] / wrapper_path
+        if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
+            raise DriverError(
+                "MAGIT_LSP_SERVER_WRAPPER must name an executable file"
+            )
+        server_binary = str(wrapper_path)
     check_tools()
     mode = parse_startup_mode(startup_mode)
     if client not in ("rich", "plain"):
@@ -987,6 +1024,8 @@ def start(
         )
         if extra_env:
             env.update(extra_env)
+        if wrapper is not None:
+            env["MAGIT_LSP_REAL_BIN"] = real_binary
         # The harness-selected binary is authoritative: a scenario `env:` block
         # can set anything else, but never redirect which server is launched.
         env["MAGIT_LSP_BIN"] = server_binary

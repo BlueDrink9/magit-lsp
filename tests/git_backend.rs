@@ -549,6 +549,7 @@ fn branch_rebase_values_cover_the_git_documented_set() {
         git(tmp.path(), &["config", "branch.feature.rebase"]).trim(),
         "i"
     );
+    // windows-ok: the word is only the expectation message; no path is compared.
     repo.set_branch_rebase_value("feature", Some(RebaseValue::Interactive))
         .expect("canonicalize shorthand");
     assert_eq!(

@@ -1,7 +1,13 @@
 # Native commit-menu HEAD operations; each case checkpoints its own Git state.
 fixture: staged-one-file
+env: MAGIT_LSP_SERVER_WRAPPER=scripts/open-promise-zero.sh
 ---
-wait screen contains "+line3 CHANGED"
+# Zero open promise: the deferred fetch is discarded, so there is no deferred
+# expansion to race the first action. Show-all loads the hunks inline.
+wait settled
+keys vim: z R
+keys standard: M-4
+wait settled
 # A real parent, exact body and a prior date distinct from the worker clock.
 sh: GIT_COMMITTER_DATE='2001-01-01T00:00:00+0000' git -c core.editor=true commit -m 'Native HEAD baseline' -m 'Exact retained body.' >/dev/null && git rev-parse HEAD > .git/baseline && printf '\nstaged amend sentinel\n' >> f.txt && git add f.txt
 # Staged Amend: keep Git's original message intact.
