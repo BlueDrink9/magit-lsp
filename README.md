@@ -181,6 +181,8 @@ server is available to every client, so it only has to be built once.
 The real reason magit-lsp exists is that Git is the first backend, not the last:
 the server keeps VCS work behind a boundary so another backend can be added
 without a plugin per editor ([architecture](docs/ARCHITECTURE.md#319-backend-boundary-and-jj)).
+What a new backend reuses, adds and must not break is in
+[forking for another VCS](docs/FORKING.md).
 The real goal is to create magit for jj; and I don't want to do that for every possible editor.
 jj support is not yet built; the boundary keeps future jj support possible without
 a jj backend or a speculative wire protocol, and no other VCS implementation is
