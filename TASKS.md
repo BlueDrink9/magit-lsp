@@ -2115,7 +2115,10 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
   - Verified: `make test-file FILE=tests/test_magit_lsp.lua` @ `d32022f` → `bare :Magit focuses a hidden status buffer in the current window` passes A1/A2; target still exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure recorded above.
 - [x] **NVIM-DISCARD-ESC-FREEZE — Fix keys dead after exiting discard confirm with Escape.** User-provided (2026-12-02). Discarding a hunk then exiting the confirmation pop-up with Escape (at least in noice) prevents subsequent keys from doing anything in the buffer.
   - Done: `509d5ef`
-- [ ] **REWORD-Q-SAVE — Fix :q while editing reword message not saving even after write.** User-provided (2026-12-02). Exiting Vim with :q while editing a reword message does not seem to save the reword, even if the buffer was saved.
+  - Verified: `make test-file FILE=tests/test_prompt.lua` @ `509d5ef` → exit 0; A1 cancellation and A2 boolean-answer focus-restore cases pass, and all confirm/choice/multiChoice prompts share the focus-restoring wrapper.
+- [x] **REWORD-Q-SAVE — Fix :q while editing reword message not saving even after write.** User-provided (2026-12-02). Exiting Vim with :q while editing a reword message does not seem to save the reword, even if the buffer was saved.
+  - Done: `bf3d094`
+  - Verified: `make test-file FILE=tests/test_magit_lsp.lua` @ `bf3d094` → A1 `saved draft closes through the whole-Vim exit path before teardown` and A2 `forced reword quit and explicit cancel abort without a saved-file close` pass; target exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure (tests/test_magit_lsp.lua:3032). A3 check: live `scripts/ui start staged-one-file`, `c` `w`, draft replaced with `A3 reword via quit`, `:write`, `:qa` → `git log -1 --format=%H%n%s` = `7a4058387d13e016fecc79717d8104dcc51b0de5` / `A3 reword via quit`, then `scripts/ui stop` cleanup verified with no remaining owned processes; `pgrep` unavailable on this host.
 - [ ] **NVIM-CTRL-ENTER-INSERT — Make Ctrl+Enter work in insert mode to commit/confirm.** User-provided (2026-12-02). Nvim: Ctrl+Enter should also work in insert mode to commit a message/confirm.
 
 - [ ] **Deterministic harness — sync-point overhaul of client-server tests (P1: pump quiescence).**
