@@ -2147,7 +2147,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T064 — commit-edit-close.**
   - Flip the integration.js companion assertion to 0 after draft confirm/cancel closes companions.
   - Done: ec38c37
-- [ ] **T065 — targeted-fixup-squash.**
+- [x] **T065 — targeted-fixup-squash.**
+  - Done: 8ce3224
 - [ ] **T066 — instant-rewrite.**
 - [ ] **T068 — network-seam.**
 - [ ] **T069 — fetch-push-pull.**
