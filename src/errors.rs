@@ -96,9 +96,18 @@ pub fn map_git_failure(_exit_code: i32, stderr: &str, subcommand: &str) -> UserE
             Some("Refresh the status view and try again.".to_string()),
         )
     } else {
+        // No dedicated explanation matched: name Git's own first stderr line
+        // and point at the process log, which keeps the full command output.
+        let first = stderr.lines().map(str::trim).find(|line| !line.is_empty());
+        let summary = match first {
+            Some(line) => format!("`git {subcommand}` failed. {line}"),
+            None => format!("`git {subcommand}` failed."),
+        };
         return UserError {
-            summary: format!("`git {subcommand}` failed."),
-            hint: None,
+            summary,
+            hint: Some(format!(
+                "Check the process log (open.process-log; Shift+4 in the status view) for the full `git {subcommand}` output."
+            )),
             detail: Some(stderr.trim_end().to_string()),
             command,
         };

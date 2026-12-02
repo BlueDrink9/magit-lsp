@@ -9,6 +9,8 @@ use magit_lsp::protocol::{Cursor, Effect};
 use magit_lsp::runner;
 use magit_lsp::semantic_tokens;
 use magit_lsp::view::{Placement, ViewKind};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -173,6 +175,67 @@ fn a_stage_shows_its_real_git_arguments_and_copy_value_yields_the_command() {
         vec![Effect::Clipboard {
             text: "git add -u".to_string()
         }]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_commit_renders_its_arguments_exit_and_stderr_in_the_process_log() {
+    let (tmp, _repo) = init_repo();
+    write(&tmp.path().join("f.txt"), "changed\n");
+    tmp.git(&["add", "f.txt"]);
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().expect("hooks directory")).expect("hooks dir");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'pre-commit hook failed: commit blocked' >&2\nexit 1\n",
+    )
+    .expect("write hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod hook");
+
+    let evidence = "blocked process-log commit";
+    let repo = magit_lsp::git::GitRepo::open(tmp.path()).expect("open repo");
+    let error = repo
+        .commit(&["-m", evidence], &[])
+        .expect_err("the hook rejects the commit");
+    assert!(error.git.is_some(), "the failure must carry the Git output");
+
+    // Open the process log after the failure: the record, its real arguments,
+    // nonzero exit code and stderr lines all come from the server view.
+    let mut test = TestSession::new(tmp.path().to_string_lossy(), Profile::Vim);
+    test.open_view("pl", ViewKind::ProcessLog, Placement::Main, WIDE_VIEWPORT);
+    let text = test.text_of("pl").join("\n");
+    assert!(
+        text.contains(&format!("git commit -m {evidence}")),
+        "the failed invocation is missing: {text}"
+    );
+    assert!(
+        text.contains("  stderr: pre-commit hook failed: commit blocked"),
+        "the hook stderr is missing: {text}"
+    );
+
+    let cwd = tmp.path().display().to_string();
+    let record = runner::global_log()
+        .iter()
+        .into_iter()
+        .rev()
+        .find(|record| {
+            record.cwd == cwd
+                && record.args.contains(&"commit".to_string())
+                && record.args.contains(&evidence.to_string())
+        })
+        .expect("the failed commit is recorded");
+    assert_ne!(record.exit_code, 0, "a rejected commit exits nonzero");
+    let tree = test.tree_of("pl").clone();
+    let node = tree
+        .node(&format!("process-log:record:{}", record.id))
+        .expect("the failed commit has a record node");
+    assert_eq!(
+        tree.lines[node.start_line as usize],
+        format!(
+            "git commit -m {evidence} (exit {}, {} ms)",
+            record.exit_code, record.duration_ms
+        )
     );
 }
 

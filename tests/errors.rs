@@ -178,10 +178,56 @@ fn unmapped_failure_uses_the_fallback_with_stderr_detail() {
     let stderr = "fatal: an unusual Git failure";
     let user = map_git_failure(128, stderr, "add");
 
-    assert_eq!(user.summary, "`git add` failed.");
-    assert_eq!(user.hint, None);
+    assert_eq!(user.summary, format!("`git add` failed. {stderr}"));
+    let hint = user.hint.as_deref().expect("fallback hint");
+    assert!(hint.contains("open.process-log"), "{hint}");
+    assert!(hint.contains("Shift+4"), "{hint}");
     assert_eq!(user.detail.as_deref(), Some(stderr));
     assert_eq!(user.command.as_deref(), Some("git add"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rejected_commit_names_the_hook_and_points_at_the_process_log() {
+    let (tmp, _repo) = init_repo();
+    write(&tmp.path().join("f.txt"), "changed\n");
+    tmp.git(&["add", "f.txt"]);
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().expect("hooks directory")).expect("hooks dir");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'pre-commit hook failed: commit blocked' >&2\nexit 1\n",
+    )
+    .expect("write hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod hook");
+
+    let failure = git_failure(tmp.path(), &["commit", "-m", "blocked commit"], None);
+    let effect = Effect::from_git_failure(&failure);
+    let Effect::Message {
+        level,
+        text,
+        hint,
+        detail,
+    } = &effect
+    else {
+        panic!("expected a message effect, got {effect:?}");
+    };
+    assert_eq!(*level, MessageLevel::Error);
+    assert!(
+        text.starts_with("`git commit` failed."),
+        "message must name the failed command: {text}"
+    );
+    assert!(
+        text.contains("pre-commit hook failed: commit blocked"),
+        "message must name the failure: {text}"
+    );
+    assert_eq!(
+        detail.as_deref(),
+        Some("pre-commit hook failed: commit blocked")
+    );
+    let hint = hint.as_deref().expect("log guidance");
+    assert!(hint.contains("open.process-log"), "{hint}");
+    assert!(hint.contains("Shift+4"), "{hint}");
 }
 
 #[test]
