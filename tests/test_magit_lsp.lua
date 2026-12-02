@@ -1491,13 +1491,15 @@ T["tokens are not requested for an unacknowledged render"] = function()
     REFRESH_CALLS = {}
     VERSION_BEFORE = STATUS.version
     local view = require('magit-lsp.view')
-    local real_refresh = vim.lsp.semantic_tokens.force_refresh
-    vim.lsp.semantic_tokens.force_refresh = function(buf)
+    local semantic = require('vim.lsp.semantic_tokens')
+    local class = semantic.__STHighlighter
+    local real_mark_dirty = class.mark_dirty
+    class.mark_dirty = function(self, client_id)
       REFRESH_CALLS[#REFRESH_CALLS + 1] = {
         ack_held = view.pending_ack[STATUS.key] ~= nil,
         version = STATUS.version,
       }
-      return real_refresh(buf)
+      return real_mark_dirty(self, client_id)
     end
   ]])
   child.lua("M.invoke('status.stage-all')")

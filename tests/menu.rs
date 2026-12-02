@@ -3,6 +3,7 @@
 
 use magit_lsp_test_support as common;
 
+use common::stdio::TestServer;
 use common::*;
 use expect_test::expect_file;
 use magit_lsp::config::Profile;
@@ -11,6 +12,7 @@ use magit_lsp::menus;
 use magit_lsp::protocol::{Effect, ViewRender};
 use magit_lsp::semantic_tokens;
 use magit_lsp::view::{Placement, ViewDescriptor, ViewKind, Viewport};
+use serde_json::json;
 
 fn menu_switch(test: &TestSession, view: &str, key: &str) -> bool {
     let menu = test.menu(view).expect("a menu view");
@@ -1575,4 +1577,284 @@ fn the_registry_exposes_open_commit_and_the_menu_commands() {
             ),
         }
     }
+}
+
+#[test]
+fn opening_commit_then_dispatch_menus_answers_tokens_for_each_tree() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let mut server = TestServer::spawn(&[]);
+    let initialized = server.initialize(json!({}));
+    assert!(initialized["error"].is_null(), "{initialized}");
+    let legend = &initialized["result"]["capabilities"]["semanticTokensProvider"]["legend"];
+    let token_types: Vec<String> = legend["tokenTypes"]
+        .as_array()
+        .expect("semantic token legend")
+        .iter()
+        .map(|value| value.as_str().expect("token type").to_string())
+        .collect();
+
+    server.send(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "view/open",
+        "params": {
+            "kind": "status",
+            "args": {"repo_path": tmp.path().to_string_lossy()},
+            "viewport": {"cols": 80, "rows": 24},
+        },
+    }));
+    let opened = server.response_with_id(2);
+    let status_id = opened["result"]["id"]
+        .as_str()
+        .expect("status view id")
+        .to_string();
+
+    // Opening is asynchronous: poll the server-owned render until the acquired
+    // status text replaces the loading placeholder, as in tests/semantic_tokens.rs.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut resync_id = 3;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "status view {status_id} did not publish acquired contents"
+        );
+        server.send(
+            json!({"jsonrpc":"2.0","id":resync_id,"method":"view/resync",
+            "params":{"viewId":status_id}}),
+        );
+        let resync = server.response_with_id(resync_id);
+        let lines = resync["result"]["text"]
+            .as_array()
+            .unwrap_or_else(|| panic!("status resync: {resync}"));
+        if !lines.is_empty()
+            && !lines.iter().any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.contains("Loading repository status"))
+            })
+        {
+            break;
+        }
+        resync_id += 1;
+    }
+
+    let mut request_id = 100;
+    let mut assert_menu_tokens = |server: &mut TestServer, command: &str| {
+        server.send(
+            json!({"jsonrpc":"2.0","id":request_id,"method":"view/invoke",
+            "params":{"viewId":status_id,"command":command}}),
+        );
+        let response = server.response_with_id(request_id);
+        request_id += 1;
+        let menu = response["result"]["effects"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{command} effects: {response}"))
+            .iter()
+            .find(|effect| effect["type"] == json!("pushView"))
+            .unwrap_or_else(|| panic!("{command} pushes a menu: {response}"));
+        let menu_id = menu["descriptor"]["id"]
+            .as_str()
+            .expect("menu id")
+            .to_string();
+        let menu_uri = menu["descriptor"]["uri"].as_str().expect("menu uri");
+
+        server.send(json!({"jsonrpc":"2.0","id":request_id,
+            "method":"textDocument/semanticTokens/full",
+            "params":{"textDocument":{"uri":menu_uri}}}));
+        let tokens = server.response_with_id(request_id);
+        request_id += 1;
+        let data = tokens["result"]["data"].as_array().unwrap_or_else(|| {
+            panic!("{command} ({menu_id}) returned no token data on first open: {tokens}")
+        });
+        assert!(
+            !data.is_empty(),
+            "{command} ({menu_id}) returned empty tokens on first open: {tokens}"
+        );
+        let emitted: Vec<&str> = data
+            .chunks(5)
+            .map(|token| token_types[token[3].as_u64().expect("token type") as usize].as_str())
+            .collect();
+        for role in ["heading", "key"] {
+            assert!(
+                emitted.contains(&role),
+                "{command} ({menu_id}) did not emit {role} on first open: {emitted:?}"
+            );
+        }
+    };
+
+    assert_menu_tokens(&mut server, "open.commit");
+    assert_menu_tokens(&mut server, "open.dispatch");
+}
+
+/// Resync `view_id` and return its version plus rendered text lines.
+fn resync_view(server: &mut TestServer, view_id: &str, request_id: i64) -> (u64, Vec<String>) {
+    server.send(
+        json!({"jsonrpc":"2.0","id":request_id,"method":"view/resync",
+        "params":{"viewId":view_id}}),
+    );
+    let resync = server.response_with_id(request_id);
+    let version = resync["result"]["version"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{view_id} version: {resync}"));
+    let lines = resync["result"]["text"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{view_id} resync: {resync}"))
+        .iter()
+        .map(|line| line.as_str().expect("view line").to_string())
+        .collect();
+    (version, lines)
+}
+
+/// The semantic role covering the `--all` flag text in `lines`.
+fn menu_flag_role(
+    server: &mut TestServer,
+    menu_uri: &str,
+    token_types: &[String],
+    lines: &[String],
+    request_id: i64,
+) -> String {
+    let line = lines
+        .iter()
+        .position(|line| line.contains("(--all)"))
+        .unwrap_or_else(|| panic!("the --all flag line: {lines:?}"));
+    let start = lines[line].find("--all").expect("the --all text") as u64;
+
+    server.send(json!({"jsonrpc":"2.0","id":request_id,
+        "method":"textDocument/semanticTokens/full",
+        "params":{"textDocument":{"uri":menu_uri}}}));
+    let tokens = server.response_with_id(request_id);
+    let data = tokens["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("semantic tokens for {menu_uri}: {tokens}"));
+    // The wire data is delta-encoded: `deltaLine` then `deltaStart` relative to
+    // the previous token on the same line.
+    let mut abs_line = 0u64;
+    let mut abs_start = 0u64;
+    for token in data.chunks(5) {
+        let delta_line = token[0].as_u64().expect("delta line");
+        let delta_start = token[1].as_u64().expect("delta start");
+        if delta_line == 0 {
+            abs_start += delta_start;
+        } else {
+            abs_line += delta_line;
+            abs_start = delta_start;
+        }
+        if abs_line == line as u64 && abs_start == start && token[2].as_u64() == Some(5) {
+            return token_types[token[3].as_u64().expect("token type") as usize].clone();
+        }
+    }
+    panic!("a token covering --all on line {line}: {data:?}");
+}
+
+#[test]
+fn toggling_a_commit_menu_switch_flips_its_token_role_on_the_next_request() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let mut server = TestServer::spawn(&[]);
+    let initialized = server.initialize(json!({}));
+    assert!(initialized["error"].is_null(), "{initialized}");
+    let legend = &initialized["result"]["capabilities"]["semanticTokensProvider"]["legend"];
+    let token_types: Vec<String> = legend["tokenTypes"]
+        .as_array()
+        .expect("semantic token legend")
+        .iter()
+        .map(|value| value.as_str().expect("token type").to_string())
+        .collect();
+
+    server.send(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "view/open",
+        "params": {
+            "kind": "status",
+            "args": {"repo_path": tmp.path().to_string_lossy()},
+            // Tall enough that the commit menu opens with its Arguments
+            // section expanded, as the existing token test renders it.
+            "viewport": {"cols": 100, "rows": 30},
+        },
+    }));
+    let opened = server.response_with_id(2);
+    let status_id = opened["result"]["id"]
+        .as_str()
+        .expect("status view id")
+        .to_string();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut resync_id = 3;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "status view {status_id} did not publish acquired contents"
+        );
+        server.send(
+            json!({"jsonrpc":"2.0","id":resync_id,"method":"view/resync",
+            "params":{"viewId":status_id}}),
+        );
+        let resync = server.response_with_id(resync_id);
+        let lines = resync["result"]["text"]
+            .as_array()
+            .unwrap_or_else(|| panic!("status resync: {resync}"));
+        if !lines.is_empty()
+            && !lines.iter().any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.contains("Loading repository status"))
+            })
+        {
+            break;
+        }
+        resync_id += 1;
+    }
+
+    server.send(json!({"jsonrpc":"2.0","id":100,"method":"view/invoke",
+        "params":{"viewId":status_id,"command":"open.commit"}}));
+    let response = server.response_with_id(100);
+    let menu = response["result"]["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("open.commit effects: {response}"))
+        .iter()
+        .find(|effect| effect["type"] == json!("pushView"))
+        .expect("open.commit pushes a menu");
+    let menu_id = menu["descriptor"]["id"]
+        .as_str()
+        .expect("menu id")
+        .to_string();
+    let menu_uri = menu["descriptor"]["uri"]
+        .as_str()
+        .expect("menu uri")
+        .to_string();
+
+    // A Plain presentation routes renders into its document instead of sending
+    // `view/render`, so the menu's version comes from the server-owned resync.
+    let (mut version, lines) = resync_view(&mut server, &menu_id, 200);
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered",
+        "params":{"viewId":menu_id,"version":version}}));
+    assert_eq!(
+        menu_flag_role(&mut server, &menu_uri, &token_types, &lines, 201),
+        "removed",
+        "the off flag carries the removed role"
+    );
+
+    // Toggle `-a`: `-` starts the prefix and `a` completes the switch. The
+    // toggle re-renders the menu; acking the new render must make the next
+    // request resolve the new tree instead of the acknowledged old one.
+    for (id, key) in [(300, "-"), (301, "a")] {
+        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/key",
+            "params":{"viewId":menu_id,"version":version,"key":key,
+                "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+        let response = server.response_with_id(id);
+        assert!(response["error"].is_null(), "pressing {key}: {response}");
+    }
+    let (next_version, lines) = resync_view(&mut server, &menu_id, 202);
+    assert!(
+        next_version > version,
+        "the toggle re-renders the menu: {version} -> {next_version}"
+    );
+    version = next_version;
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered",
+        "params":{"viewId":menu_id,"version":version}}));
+    assert_eq!(
+        menu_flag_role(&mut server, &menu_uri, &token_types, &lines, 203),
+        "added",
+        "the next request reflects the toggled switch"
+    );
 }

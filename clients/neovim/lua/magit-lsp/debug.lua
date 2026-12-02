@@ -351,6 +351,11 @@ function M.idle()
       end
     end
   end
+  if not busy then
+    -- A render is acknowledged before its tokens are requested; a snapshot
+    -- taken now could catch a just-rendered view still uncoloured.
+    busy = require("magit-lsp.view").token_refresh_outstanding()
+  end
   if busy then
     was_idle = false
     return false

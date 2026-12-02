@@ -292,6 +292,34 @@ end
 
 requests.on_quiet = M.flush_acks
 
+--- Request new semantic tokens for `buf` without blanking the buffer.
+---
+--- `force_refresh` resets the highlighter and clears the extmarks before the
+--- response, so a freshly rendered view flashes uncoloured. Marking the result
+--- dirty keeps the previous highlights until the new tokens arrive, and the
+--- highlighter's own request replaces them in one update.
+---@param buf integer
+---@param client_id integer|nil
+local function request_tokens(buf, client_id)
+  local semantic = vim.lsp.semantic_tokens
+  local class = semantic.__STHighlighter
+  local highlighter = class and class.active[buf]
+  local state = highlighter
+    and client_id
+    and highlighter.client_state
+    and highlighter.client_state[client_id]
+  if state then
+    local ok = pcall(function()
+      highlighter:mark_dirty(client_id)
+      highlighter:send_request()
+    end)
+    if ok then
+      return
+    end
+  end
+  semantic.force_refresh(buf)
+end
+
 --- Ask Neovim to re-request semantic tokens for `view`.
 --- The server owns highlighting and answers positional requests from the last
 --- acknowledged tree, so a refresh for a render whose acknowledgement is still
@@ -306,9 +334,37 @@ refresh_tokens = function(view)
   end
   hooks.schedule(function()
     if buf and vim.api.nvim_buf_is_valid(buf) then
-      vim.lsp.semantic_tokens.force_refresh(buf)
+      request_tokens(buf, view.client_id)
     end
   end)
+end
+
+--- True while a view's semantic tokens have not caught up with its buffer.
+---
+--- The highlighter drops a result's version when it is marked dirty, so a
+--- result whose version no longer matches the buffer's is a refresh still in
+--- flight. The harness waits on this so a snapshot never observes a
+--- just-rendered view before its colours arrive.
+---@return boolean
+function M.token_refresh_outstanding()
+  local class = vim.lsp.semantic_tokens.__STHighlighter
+  if not class then
+    return false
+  end
+  local versions = vim.lsp.util.buf_versions
+  for _, view in pairs(M.views) do
+    local buf = view.buf
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      local highlighter = class.active[buf]
+      local state = highlighter
+        and highlighter.client_state
+        and highlighter.client_state[view.client_id]
+      if state and state.current_result.version ~= versions[buf] then
+        return true
+      end
+    end
+  end
+  return false
 end
 
 local function set_cursor(view, cursor)

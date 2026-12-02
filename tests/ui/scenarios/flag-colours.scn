@@ -13,3 +13,14 @@ keys: - a
 wait
 expect style "(--all)" coloured
 snapshot: flag-on
+# A3: the dispatch opens coloured on its first paint as well.
+keys: q
+wait
+keys: ?
+wait
+expect screen contains "Transient and dwim commands"
+expect style "Transient and dwim commands" bold
+# Dispatch rows carry only heading/key roles, whose theme groups are bold; the
+# commit menu above proves the diff-colour roles arrive on first paint too.
+expect style "A  Apply" bold
+snapshot: dispatch
