@@ -300,9 +300,13 @@ impl ClientPump {
             self.step();
         }
     }
+    /// Whether a response to `id` has been pumped but not taken yet.
+    pub fn has_response(&self, id: i64) -> bool {
+        self.replies.contains_key(&id)
+    }
     /// Wait for and remove response by request ID.
     pub fn until_response(&mut self, id: i64) -> Value {
-        self.until(|c| c.replies.contains_key(&id));
+        self.until(|c| c.has_response(id));
         self.replies.remove(&id).unwrap()
     }
     /// Return IDs of outstanding scripted prompt response requests.

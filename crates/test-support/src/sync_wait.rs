@@ -411,6 +411,74 @@ pub fn assert_absent_before_server(
     log
 }
 
+/// Whether rendered status text holds acquired contents rather than the
+/// acquisition placeholder.
+///
+/// The status view renders `"Loading repository status…"` while its deferred
+/// fetch runs (`src/status_view.rs`) and replaces it once acquisition installs.
+/// An empty line set has rendered nothing yet, so it is not acquired either.
+/// This is the pure predicate [`until_resync`] drives, kept here so it can be
+/// exercised from hand-made line vectors without a server.
+pub fn is_acquired_status(lines: &[Value]) -> bool {
+    !lines.is_empty()
+        && !lines.iter().any(|line| {
+            line.as_str()
+                .is_some_and(|line| line.contains("Loading repository status"))
+        })
+}
+
+/// Wait for a `view/resync` response whose text lines satisfy `accept`.
+///
+/// `label` names the phase in hang-guard diagnostics. The wait is a positive
+/// event: each iteration asks the production resync endpoint for the whole
+/// rendered view and the helper returns as soon as `accept` holds over its text
+/// lines, so it never waits for a quiet window. `view/resync` runs in an
+/// unordered task, which is sound here because the wait needs only a positive
+/// result, never a global-quiescence claim. The guard is generous and its
+/// expiry names the phase waited on plus elapsed milliseconds.
+pub fn until_resync(
+    client: &mut ClientPump,
+    label: &str,
+    view_id: &str,
+    accept: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    const RESYNC_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
+    let started = std::time::Instant::now();
+    let deadline = started + RESYNC_HANG_GUARD;
+    loop {
+        let id = client.send(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "view/resync",
+            "params": {"viewId": view_id},
+        }));
+        client.server.await_step = Some(format!("view/resync for {label}"));
+        while !client.has_response(id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {label} resync for view {view_id} after {} ms\nlast sent: {:?}\nserver stderr:\n{}",
+                started.elapsed().as_millis(),
+                client.server.sent.last(),
+                client.server.stderr_text(),
+            );
+            client.step();
+        }
+        let response = client.until_response(id);
+        let lines = response["result"]["text"]
+            .as_array()
+            .unwrap_or_else(|| panic!("full {label} resync: {response}"));
+        if accept(lines) {
+            return lines.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "view {view_id} still not {label} after {} ms\nlast resync: {response}\nserver stderr:\n{}",
+            started.elapsed().as_millis(),
+            client.server.stderr_text(),
+        );
+    }
+}
+
 /// The prefix of the error message an Instant autosquash stall reports.
 ///
 /// The producer is `src/server/view_execution.rs`: the `RebaseStopped` outcome

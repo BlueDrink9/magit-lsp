@@ -1570,28 +1570,15 @@ fn live_binary_progress_requests_are_serviced_while_command_runs() {
         .to_owned();
     // State-dependent commands are refused while the status acquisition is still
     // running (src/session.rs:1321-1333). Plain clients may not receive pushed
-    // renders, so poll the server-owned render until acquired contents install.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "status view {view} did not publish acquired contents"
-        );
-        let id = client
-            .send(json!({"jsonrpc":"2.0","id":0,"method":"view/resync","params":{"viewId":view}}));
-        let resync = client.until_response(id);
-        let lines = resync["result"]["text"]
-            .as_array()
-            .unwrap_or_else(|| panic!("full status resync: {resync}"));
-        if !lines.is_empty()
-            && !lines.iter().any(|line| {
-                line.as_str()
-                    .is_some_and(|line| line.contains("Loading repository status"))
-            })
-        {
-            break;
-        }
-    }
+    // renders, so poll the server-owned render through the production resync
+    // endpoint until acquired contents install; the phase-labeled waiter bounds
+    // the wait only as a hang guard.
+    sync_wait::until_resync(
+        &mut client,
+        "acquired status",
+        &view,
+        sync_wait::is_acquired_status,
+    );
     // Opening the status view announces its deferred acquisition as `status
     // open` progress. Filter those tokens by the begin message each published,
     // so the counts below cover only the progress driven by the command under
@@ -1714,6 +1701,23 @@ fn sync_wait_progress_checkers_reject_bad_transcripts() {
         std::panic::catch_unwind(|| sync_wait::assert_complete_record(&unframed)).is_err(),
         "broken begin…end framing must fail the record check"
     );
+}
+
+#[test]
+fn sync_wait_acquired_status_predicate_progress_states() {
+    use serde_json::json;
+
+    // An empty line set has rendered nothing yet, so acquisition has not
+    // installed.
+    assert!(!sync_wait::is_acquired_status(&[]));
+
+    // The placeholder (with or without a loading head header) is not acquired.
+    let loading = vec![json!("## main"), json!("Loading repository status…")];
+    assert!(!sync_wait::is_acquired_status(&loading));
+
+    // Installed status contents replace the placeholder.
+    let installed = vec![json!("On branch main"), json!("Changes not staged")];
+    assert!(sync_wait::is_acquired_status(&installed));
 }
 
 #[cfg(unix)]
