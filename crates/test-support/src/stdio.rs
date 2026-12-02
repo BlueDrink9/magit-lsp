@@ -285,6 +285,12 @@ impl TestServer {
         }
     }
 
+    /// Wrap an arbitrary child command for harness-internal unit tests.
+    #[cfg(test)]
+    pub(crate) fn from_command_for_test(command: Command, extra_env: &[(&str, &str)]) -> Self {
+        Self::from_command(command, extra_env)
+    }
+
     /// Spawn the real server (see [`server_binary`]) with a child-only umask
     /// before exec.
     pub fn spawn_with_umask(extra_env: &[(&str, &str)], umask: &str) -> Self {

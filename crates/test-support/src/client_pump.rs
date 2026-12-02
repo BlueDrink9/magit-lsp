@@ -194,9 +194,13 @@ impl ClientPump {
         self.transmit(response);
         Some(id)
     }
-    /// Read and route one server message.
+    /// Read and route one server message, bounded by `recv_timeout`.
     pub fn step(&mut self) {
         let message = self.server.recv();
+        self.route(message);
+    }
+    /// Route one already-received frame through the pump's client behavior.
+    fn route(&mut self, message: Value) {
         self.transcript.push(Transcript::Received(message.clone()));
         self.validate(&message);
         if message["method"] == "view/prompt" && self.route_scripted_prompt(&message).is_some() {
@@ -289,15 +293,22 @@ impl ClientPump {
         self.server.notifications.push(message);
     }
     /// Pump until condition or bounded timeout.
+    ///
+    /// Frames are polled through [`TestServer::try_recv_within`] against the
+    /// overall deadline, so a live but slow server (for example one still in a
+    /// Git run) is never mistaken for a dead one at the per-frame bound.
     pub fn until(&mut self, condition: impl Fn(&Self) -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while !condition(self) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(
-                std::time::Instant::now() < deadline,
+                !remaining.is_zero(),
                 "{}",
                 until_timeout_message(self.server.sent.last(), &self.server.stderr_text())
             );
-            self.step();
+            if let Some(message) = self.server.try_recv_within(remaining) {
+                self.route(message);
+            }
         }
     }
     /// Wait for and remove response by request ID.
