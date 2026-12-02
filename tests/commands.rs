@@ -576,6 +576,7 @@ fn the_registry_lists_every_named_command_once() {
                         | "commit.absorb"
                         | "commit.instant-fixup"
                         | "commit.instant-squash"
+                        | "commit.reword-past"
                         | "rebase.continue"
                         | "rebase.skip"
                         | "rebase.abort"

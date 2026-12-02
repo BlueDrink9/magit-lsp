@@ -138,6 +138,82 @@ fn instant_fixup_with_duplicate_subject_folds_selected_full_oid() {
 
 #[cfg(unix)]
 #[test]
+fn captured_reword_rewrites_selected_message_and_keeps_descendants() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, _repo, ids) = repo();
+    git(dir.path(), &["reset", "--hard", "HEAD"]);
+    let repo = GitRepo::open(dir.path()).unwrap();
+    let scripts = TempDir::new().unwrap();
+    let editor = scripts.path().join("editor.sh");
+    write(
+        &editor,
+        &format!(
+            "#!/bin/sh\nprintf 'amend! {}\\n\\nrewritten subject\\n\\nrewritten body\\n' > \"$1\"\n",
+            ids[1]
+        ),
+    );
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let authority =
+        InstantRebaseAuthority::prepare(&repo, &ids[1], InstantAutosquashKind::Reword).unwrap();
+    let result = authority.execute(
+        &repo,
+        Path::new(env!("CARGO_BIN_EXE_magit-lsp")),
+        &[("GIT_EDITOR", editor.to_str().unwrap())],
+    );
+    let marker = match result {
+        InstantRebaseOutcome::Completed {
+            marker,
+            warning: None,
+        } => marker,
+        other => panic!("unexpected outcome: {other:?}"),
+    };
+    assert_eq!(git(dir.path(), &["rev-parse", "HEAD~3"]).trim(), ids[0]);
+    assert_eq!(
+        git(
+            dir.path(),
+            &["log", "--format=%s", &format!("{}..HEAD", ids[0])]
+        ),
+        "three\ntwo\nrewritten subject\n"
+    );
+    assert_eq!(
+        git(dir.path(), &["show", "-s", "--format=%B", "HEAD~2"]).trim_end(),
+        "rewritten subject\n\nrewritten body"
+    );
+    assert_eq!(git(dir.path(), &["show", "HEAD~2:file"]), "one\n");
+    assert_eq!(git(dir.path(), &["show", "HEAD~1:file"]), "two\n");
+    assert_eq!(git(dir.path(), &["show", "HEAD:file"]), "three\n");
+    assert!(git(dir.path(), &["status", "--porcelain"]).is_empty());
+    assert!(!dir.path().join(".git/rebase-merge").exists());
+    assert!(!dir.path().join(".git/rebase-apply").exists());
+    assert!(!git(dir.path(), &["rev-list", "--all"])
+        .lines()
+        .any(|oid| oid == ids[1]));
+    assert!(!git(dir.path(), &["rev-list", "--all"])
+        .lines()
+        .any(|oid| oid == marker));
+}
+
+#[cfg(unix)]
+#[test]
+fn reword_refuses_without_the_managed_commit_editor() {
+    let (dir, _repo, ids) = repo();
+    git(dir.path(), &["reset", "--hard", "HEAD"]);
+    let repo = GitRepo::open(dir.path()).unwrap();
+    let authority =
+        InstantRebaseAuthority::prepare(&repo, &ids[1], InstantAutosquashKind::Reword).unwrap();
+    let outcome = authority.execute(&repo, Path::new(env!("CARGO_BIN_EXE_magit-lsp")), &[]);
+    match outcome {
+        InstantRebaseOutcome::Refused(error) => {
+            assert!(error.contains("managed commit-message editor"), "{error}");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]).trim(), ids[3]);
+}
+
+#[cfg(unix)]
+#[test]
 fn commit_msg_hook_suffix_rejects_marker_before_rebase_and_retains_hook_result() {
     let (dir, repo, ids) = repo();
     write(&dir.path().join("hook-only"), "retained\n");

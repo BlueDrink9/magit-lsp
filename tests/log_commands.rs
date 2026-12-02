@@ -161,6 +161,94 @@ fn fixup_git_failure_reports_message_and_restores_usable_caller() {
 }
 
 #[test]
+fn reword_past_without_commits_refuses_and_creates_nothing() {
+    let (tmp, _) = RepoFixture::new().unborn().build();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let result = test.invoke("commit.reword-past");
+    assert!(
+        message_texts(&result.effects)
+            .iter()
+            .any(|text| text.contains("no commits")),
+        "{:?}",
+        result.effects
+    );
+    assert!(tmp.git(&["rev-list", "--all"]).trim().is_empty());
+    assert!(tmp.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn reword_past_selection_requires_exactly_one_commit() {
+    let (tmp, _) = RepoFixture::new()
+        .commit("first subject", [("f.txt", "one\n")])
+        .commit("second subject", [("f.txt", "two\n")])
+        .commit("third subject", [("f.txt", "three\n")])
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    test.invoke("commit.reword-past");
+    let picker = test.view_id().to_string();
+    test.ack();
+
+    let zero = test.invoke_at(
+        "common.confirm",
+        magit_lsp::protocol::Cursor { line: 0, column: 0 },
+    );
+    assert!(
+        message_texts(&zero.effects)
+            .iter()
+            .any(|text| text.contains("Place the cursor on a commit")),
+        "{:?}",
+        zero.effects
+    );
+    assert_eq!(test.view_id(), picker);
+
+    let lines: Vec<usize> = test
+        .tree()
+        .nodes
+        .iter()
+        .filter(|node| node.commit.is_some())
+        .map(|node| node.start_line)
+        .take(2)
+        .collect();
+    assert_eq!(lines.len(), 2, "the picker renders past commits");
+    let version = test.acked_version().expect("acknowledged coordinates");
+    for line in &lines {
+        test.invoke_at_version(
+            "select.toggle-mark",
+            version,
+            Some(magit_lsp::protocol::Cursor {
+                line: *line,
+                column: 0,
+            }),
+            None,
+            None,
+        );
+    }
+    let multi = test.invoke_at_version(
+        "common.confirm",
+        version,
+        Some(magit_lsp::protocol::Cursor {
+            line: lines[0],
+            column: 0,
+        }),
+        None,
+        None,
+    );
+    assert!(
+        message_texts(&multi.effects)
+            .iter()
+            .any(|text| text.contains("Select exactly one commit")),
+        "{:?}",
+        multi.effects
+    );
+    assert_eq!(test.view_id(), picker);
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head);
+    assert!(tmp.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
 fn squash_selection_confirm_commits_staged_change_for_full_selected_oid() {
     let (tmp, _) = RepoFixture::new()
         .commit("selected target subject", [("f.txt", "base\n")])

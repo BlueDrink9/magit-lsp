@@ -109,7 +109,7 @@ pub fn definition() -> MenuDef {
                         "commit.reword-past",
                         "Reword past",
                         "magit-rebase-reword-commit",
-                        "R-4.1",
+                        "",
                     ),
                 ],
             ),

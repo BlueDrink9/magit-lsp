@@ -642,6 +642,16 @@ fn commit_squash_action_is_implemented() {
 }
 
 #[test]
+fn commit_reword_past_action_is_implemented() {
+    let menu = magit_lsp::menus::named("commit").expect("commit menu");
+    assert!(matches!(
+        menu.item("R"),
+        Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
+            if command == "commit.reword-past" && label == "Reword past"
+    ));
+}
+
+#[test]
 fn commit_absorb_action_is_implemented() {
     let menu = magit_lsp::menus::named("commit").expect("commit menu");
     assert!(matches!(

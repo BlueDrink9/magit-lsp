@@ -2156,6 +2156,14 @@ fn build() -> Registry {
             run: commit_instant_squash,
             effects: &[],
         },
+        command! {
+            id: "commit.reword-past",
+            scope: Scope::MenuAction,
+            doc: "Reword a selected past commit",
+            status: CommandStatus::Implemented,
+            run: commit_reword_past,
+            effects: &[],
+        },
         menu("open.branch", "Open the branch menu", open_branch),
         menu("open.log", "Open the log menu", open_log),
         command! {
@@ -3743,12 +3751,23 @@ fn commit_instant_squash(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Squash)
 }
 
+/// Reword a selected past commit through the managed commit-message draft.
+fn commit_reword_past(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.status_listing()?.head.is_none() {
+        ctx.info("Cannot reword a past commit in a repository with no commits");
+        return Ok(CommandOutcome::default());
+    }
+    commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Reword)
+}
+
 fn commit_instant_autosquash(
     kind: crate::instant_rebase::InstantAutosquashKind,
 ) -> Result<CommandOutcome> {
     let purpose = match kind {
         crate::instant_rebase::InstantAutosquashKind::Fixup => "instant fixup",
         crate::instant_rebase::InstantAutosquashKind::Squash => "instant squash",
+        crate::instant_rebase::InstantAutosquashKind::Reword => "instant reword",
     };
     Ok(CommandOutcome {
         open_selection: Some(SelectionRequest {
@@ -3756,7 +3775,9 @@ fn commit_instant_autosquash(
             settings: CommitSelection {
                 purpose: purpose.into(),
                 prompt: format!("Select commit for {purpose}"),
-                multi: false,
+                // A reword's managed message draft needs exactly one target, but
+                // the picker permits marks so the session can refuse multiples.
+                multi: kind == crate::instant_rebase::InstantAutosquashKind::Reword,
                 allow_free_text: false,
             },
             operation: SelectionOperation::InstantAutosquash(kind),

@@ -707,6 +707,7 @@ pub(super) fn repository_mutation_command(command: &str) -> bool {
             | "commit.absorb-and-rebase"
             | "commit.instant-fixup"
             | "commit.instant-squash"
+            | "commit.reword-past"
             | "rebase.continue"
             | "rebase.skip"
             | "rebase.abort"

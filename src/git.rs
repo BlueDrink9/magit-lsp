@@ -2705,8 +2705,8 @@ impl GitRepo {
         Ok((index, worktree))
     }
 
-    /// Capture exact staged state after refusing repository state an instant rebase cannot own.
-    pub(crate) fn instant_rebase_preconditions(&self) -> Result<InstantRebaseState> {
+    /// Refuse an instant autosquash while another Git operation owns the worktree.
+    fn ensure_instant_rebase_idle(&self) -> Result<()> {
         if self.git_dir.join("rebase-merge").exists()
             || self.git_dir.join("rebase-apply").exists()
             || self.git_dir.join("sequencer").exists()
@@ -2723,6 +2723,12 @@ impl GitRepo {
                 "cannot prepare instant autosquash while a Git operation is in progress",
             ));
         }
+        Ok(())
+    }
+
+    /// Capture exact staged state after refusing repository state an instant rebase cannot own.
+    pub(crate) fn instant_rebase_preconditions(&self) -> Result<InstantRebaseState> {
+        self.ensure_instant_rebase_idle()?;
         let status = self.status_listing()?;
         if !status.untracked.is_empty() {
             return Err(Error::new(
@@ -2753,6 +2759,43 @@ impl GitRepo {
         Ok(InstantRebaseState {
             index,
             staged_patch,
+        })
+    }
+
+    /// Capture exact clean state for a message-only reword of a past commit.
+    ///
+    /// A reword marker carries no content, so unlike fixup and squash it
+    /// requires a clean index and worktree rather than a staged change.
+    pub(crate) fn instant_reword_preconditions(&self) -> Result<InstantRebaseState> {
+        self.ensure_instant_rebase_idle()?;
+        let status = self.status_listing()?;
+        if !status.untracked.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with untracked files",
+            ));
+        }
+        if !status.unstaged.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with tracked unstaged changes",
+            ));
+        }
+        if !status.staged.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with staged changes",
+            ));
+        }
+        let index = self.run(&["rev-parse", "--git-path", "index"])?;
+        let path = PathBuf::from(index.trim());
+        let path = if path.is_absolute() {
+            path
+        } else {
+            self.root.join(path)
+        };
+        use sha2::{Digest, Sha256};
+        let index = format!("{:x}", Sha256::digest(std::fs::read(path)?));
+        Ok(InstantRebaseState {
+            index,
+            staged_patch: String::new(),
         })
     }
 
@@ -2912,6 +2955,11 @@ impl GitRepo {
     pub fn commit_subject(&self, oid: &str) -> Result<String> {
         self.run(&["show", "-s", "--format=%s", oid])
             .map(|subject| subject.trim_end().to_string())
+    }
+
+    /// Read the full message belonging to a validated commit object ID.
+    pub fn commit_message(&self, oid: &str) -> Result<String> {
+        self.run(&["show", "-s", "--format=%B", oid])
     }
 
     /// Whether `value` resolves to a revision in this repository.
