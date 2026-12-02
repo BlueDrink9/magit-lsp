@@ -15,7 +15,7 @@ keys: c
 wait
 keys: c
 wait screen contains "Please enter the commit message"
-expect windows.count == 1
+expect windows.count == 2
 expect windows.0.filetype == gitcommit
 keys: ":lua assert(vim.api.nvim_buf_get_name(0):match('COMMIT_EDITMSG$') and vim.bo.buftype=='')" Enter
 snapshot: editor
@@ -38,6 +38,6 @@ expect screen not-contains "exit 1"
 snapshot: process-log
 keys: q
 wait
-expect view_stack.count == 1
+expect view_stack.count == 2
 expect screen contains "Staged changes (0)"
 expect no_message /failed|error/

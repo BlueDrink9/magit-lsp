@@ -34,12 +34,24 @@ local function window_options(win)
   vim.wo[win].wrap = false
 end
 
+--- Whether a bottom view takes keyboard focus when it opens.
+---
+--- Menus are keyboard-driven, so they enter their window. Any other bottom view
+--- (the commit draft's staged-diff companion) stays visible without stealing the
+--- draft's focus, whichever of the two effects arrives first.
+---@param record table
+---@return boolean
+local function takes_focus(record)
+  return type(record.kind) == "string" and record.kind:match("^menu%.") ~= nil
+end
+
 --- Show a menu view at the bottom of the editor.
 ---@param record table the view record created by `view.open`
 ---@return integer win
 function M.place(record)
   local height = height_for(record.lines or {})
   if M.style == "split" then
+    local previous = vim.api.nvim_get_current_win()
     vim.cmd("botright " .. height .. "split")
     local win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(win, record.buf)
@@ -47,11 +59,14 @@ function M.place(record)
     -- The buffer is displayed now, so `wipe` is safe and makes closing the
     -- window close the view, exactly like the old menu manager.
     vim.bo[record.buf].bufhidden = "wipe"
+    if not takes_focus(record) and vim.api.nvim_win_is_valid(previous) then
+      vim.api.nvim_set_current_win(previous)
+    end
     return win
   end
 
   local row = vim.o.lines - height - vim.o.cmdheight - 1
-  local win = vim.api.nvim_open_win(record.buf, true, {
+  local win = vim.api.nvim_open_win(record.buf, takes_focus(record), {
     relative = "editor",
     row = math.max(0, row),
     col = 0,

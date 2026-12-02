@@ -2855,6 +2855,61 @@ T["native commit buffer close refuses dirty text and recovers a rejected saved c
   MiniTest.expect.equality(git_out({ "log", "-1", "--format=%s" }), "init\n")
 end
 
+T["commit.create keeps the draft focused beside its staged-diff companion"] = function()
+  setup_child()
+  git_out({ "add", "f.txt" })
+  child.lua([[
+    EDIT = require('magit-lsp.edit')
+    VIEW.invoke('commit.create', {}, STATUS.key)
+    assert(vim.wait(5000, function()
+      local current = VIEW.current()
+      return current ~= nil and current.document == true
+    end, 10), vim.inspect(vim.fn.execute('messages')))
+    DOC = VIEW.current()
+    COMPANION = nil
+    for _, record in pairs(VIEW.views) do
+      if not record.document and record.placement == 'bottom' then
+        COMPANION = record
+      end
+    end
+    FOCUSED = vim.api.nvim_get_current_buf() == DOC.buf
+      and vim.api.nvim_get_current_win() == DOC.win
+    COMPANION_VISIBLE = COMPANION ~= nil and COMPANION.win ~= nil
+      and vim.api.nvim_win_is_valid(COMPANION.win)
+      and vim.api.nvim_win_get_buf(COMPANION.win) == COMPANION.buf
+      and COMPANION.win ~= DOC.win
+    WINDOWS = #vim.api.nvim_list_wins()
+    vim.api.nvim_win_set_cursor(DOC.win, { 1, 0 })
+    vim.api.nvim_feedkeys(
+      vim.api.nvim_replace_termcodes('ggOtyped into the draft<Esc>', true, false, true), 'xn', false)
+    TYPED = vim.wait(5000, function()
+      return vim.tbl_contains(vim.api.nvim_buf_get_lines(DOC.buf, 0, -1, false),
+        'typed into the draft')
+    end, 10)
+    DRAFT_FILE = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())
+      :match('COMMIT_EDITMSG$') ~= nil
+    EDIT.cancel(DOC.key)
+    local idle = vim.wait(5000, function() return require('magit-lsp.debug').idle() end, 10)
+    assert(idle, vim.inspect({ messages = vim.fn.execute('messages') }))
+    RETURNED = vim.api.nvim_get_current_buf() == STATUS.buf
+    assert(RETURNED, vim.inspect({
+      current = vim.api.nvim_get_current_buf(), current_name = vim.api.nvim_buf_get_name(0),
+      status = STATUS.buf, status_name = vim.api.nvim_buf_get_name(STATUS.buf),
+      status_valid = vim.api.nvim_buf_is_valid(STATUS.buf), views = VIEW.order,
+      messages = vim.fn.execute('messages') }))
+  ]])
+  MiniTest.expect.equality(child.lua_get("FOCUSED"), true, "the commit draft keeps focus")
+  MiniTest.expect.equality(
+    child.lua_get("COMPANION_VISIBLE"),
+    true,
+    "the companion stays visible beside the draft"
+  )
+  MiniTest.expect.equality(child.lua_get("WINDOWS"), 2, "draft and companion windows")
+  MiniTest.expect.equality(child.lua_get("TYPED"), true, "typing lands in COMMIT_EDITMSG")
+  MiniTest.expect.equality(child.lua_get("DRAFT_FILE"), true, "COMMIT_EDITMSG is the typed buffer")
+  MiniTest.expect.equality(child.lua_get("RETURNED"), true, "abort returns to the status view")
+end
+
 T["descriptor queues, deferred renders and resync preserve client identity and text mode"] = function()
   child.lua([[
     VIEW = require('magit-lsp.view')

@@ -311,6 +311,22 @@ local function keymap_options(record)
   }
 end
 
+--- The newest view that can own a draft when the announcement names only its
+--- client (detached effects). Bottom views are menus or the staged-diff
+--- companion, never the draft's base: focusing one after confirm or abort
+--- would steal focus from the editor it belongs to.
+---@param client_id integer|nil
+---@return table|nil
+local function base_for_client(client_id)
+  for index = #view.order, 1, -1 do
+    local record = view.views[view.order[index]]
+    if record and record.client_id == client_id and record.placement ~= "bottom" then
+      return record
+    end
+  end
+  return nil
+end
+
 --- Open the announced native file with one explicit full-sync stream.
 ---@param effect table
 ---@param source table|nil
@@ -330,7 +346,7 @@ function M.open(effect, source)
   then
     return nil
   end
-  source = source and source.key and source or view.last_for_client(source and source.client_id)
+  source = source and source.key and source or base_for_client(source and source.client_id)
   local base = source and (source.document and source.base or source.key)
   local existing = view.find(effect.runId, source and source.client_id)
   if existing then
