@@ -1446,18 +1446,18 @@ where
         self.commit_section("recent", &recent_title, &recent_suffix, &status.recent);
     }
 
-    /// Heading title and suffix for the unpushed section: the upstream it
-    /// compares against, or a labeled fallback naming why no comparison exists.
-    /// It never invents a ref for a repository with no upstream, a detached HEAD
-    /// or no commits.
+    /// Heading title and suffix for the unpushed section: the baseline the
+    /// commits are compared against (the push destination, else the upstream),
+    /// or a labeled fallback naming why no comparison exists. It never invents
+    /// a ref for a repository with no baseline, a detached HEAD or no commits.
     fn unpushed_heading(status: &Status) -> (String, String) {
         if status.head.is_none() {
             ("Unpushed".to_string(), "(unborn branch)".to_string())
         } else if status.branch == "HEAD" {
             ("Unpushed".to_string(), "(detached HEAD)".to_string())
-        } else if let Some(upstream) = &status.upstream {
+        } else if let Some(baseline) = &status.baseline {
             (
-                format!("Unpushed to {upstream}"),
+                format!("Unpushed to {baseline}"),
                 format!("({})", status.unpushed.len()),
             )
         } else {

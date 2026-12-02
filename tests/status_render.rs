@@ -65,6 +65,7 @@ fn old_parser_status() -> Status {
         branch: "main".to_string(),
         head: None,
         upstream: None,
+        baseline: None,
         ahead: None,
         behind: None,
         head_summary: None,
@@ -1171,6 +1172,11 @@ fn unpushed_section_lists_commits_the_upstream_lacks() {
 
     let status = repo.status().expect("status");
     assert_eq!(status.upstream.as_deref(), Some("other"));
+    assert_eq!(
+        status.baseline.as_deref(),
+        Some("other"),
+        "no push target falls back to the upstream"
+    );
     let tree = status_view::build(&status);
 
     let heading = line_of(&tree, "Unpushed to other (2)");
@@ -1208,6 +1214,53 @@ fn unpushed_section_lists_commits_the_upstream_lacks() {
     );
 }
 
+/// T059 A1: a configured push target is the unpushed baseline even when it
+/// differs from the upstream.
+#[test]
+fn unpushed_section_compares_against_the_push_target() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .commit("third", [("h.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "other", "HEAD~2"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", "HEAD~1"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let status = repo.status().expect("status");
+    assert_eq!(status.upstream.as_deref(), Some("other"));
+    assert_eq!(
+        status.baseline.as_deref(),
+        Some("fork/main"),
+        "the push target overrides the upstream baseline"
+    );
+    let tree = status_view::build(&status);
+
+    let heading = line_of(&tree, "Unpushed to fork/main (1)");
+    assert_eq!(tree.line_nodes[heading].node, "section:unpushed");
+    let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
+    assert_eq!(
+        tree.lines[heading + 1],
+        format!("  {} third", short("HEAD"))
+    );
+    let rows: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with("unpushed/"))
+        .map(|node| node.id.as_str())
+        .collect();
+    let oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        rows,
+        vec![format!("unpushed/{oid}")],
+        "only the commit the push target lacks is unpushed: {:?}",
+        tree.lines
+    );
+}
+
 /// A2: the recent section lists HEAD's newest commits below the header.
 #[test]
 fn recent_section_lists_a_short_commit_history() {
@@ -1240,7 +1293,12 @@ fn commit_sections_label_repositories_without_a_comparison() {
     let (_tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .build();
-    let tree = no_upstream(&repo);
+    let status = repo.status().expect("status");
+    assert!(
+        status.baseline.is_none(),
+        "no push target and no upstream leaves no baseline"
+    );
+    let tree = status_view::build(&status);
     let fallback = line_of(&tree, "Unpushed (no upstream)");
     assert!(
         has_token(&tree, fallback, 0, "Unpushed".len(), "heading"),

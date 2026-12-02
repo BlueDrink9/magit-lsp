@@ -397,6 +397,11 @@ pub struct Status {
     pub head: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    /// Full ref name the unpushed commits are compared against: the resolved
+    /// push destination when it exists, else the upstream; absent when neither
+    /// resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -420,8 +425,8 @@ pub struct Status {
     /// Stash entries, oldest last as `git stash list` reports them.
     #[serde(default)]
     pub stashes: Vec<StashEntry>,
-    /// Commits `HEAD` has that its upstream lacks, newest first; empty when
-    /// there is no upstream, no commit or a detached HEAD.
+    /// Commits `HEAD` has that its `baseline` lacks, newest first; empty when
+    /// there is no baseline, no commit or a detached HEAD.
     #[serde(default)]
     pub unpushed: Vec<StatusCommit>,
     /// A short recent-commit list for `HEAD`, newest first; empty in a
@@ -698,6 +703,7 @@ impl Status {
             branch: "HEAD".to_string(),
             head: None,
             upstream: None,
+            baseline: None,
             ahead: None,
             behind: None,
             head_summary: None,
@@ -1280,8 +1286,9 @@ impl GitRepo {
         Ok(remote.map(|remote| format!("{remote}/{branch}")))
     }
 
-    /// Fill the `Head:`/`Merge:`/`Push:` summaries of a freshly parsed
-    /// status. Resolution is best-effort: anything unconfigured or
+    /// Fill the `Head:`/`Merge:`/`Push:` summaries and the unpushed baseline of
+    /// a freshly parsed status. Resolution is best-effort: anything
+    /// unconfigured or
     /// unresolvable stays `None` so the header omits the line instead of
     /// showing a stale or invented ref. A detached HEAD has no branch config
     /// to resolve from, so both remote lines are skipped outright.
@@ -1302,7 +1309,17 @@ impl GitRepo {
             .resolve_push_ref(&status.branch, status.upstream.as_deref())
             .ok()
             .flatten();
-        status.push = push.and_then(|name| self.ref_summary(&name, &name));
+        status.push = push
+            .as_deref()
+            .and_then(|name| self.ref_summary(name, name));
+        // The baseline is the push destination Git would push to, falling back
+        // to the upstream when Git defines no push destination or its
+        // remote-tracking ref does not exist locally. Resolution is a
+        // read-only `rev-parse`/config probe; it never fetches.
+        status.baseline = match &status.push {
+            Some(push) => Some(push.name.clone()),
+            None => status.upstream.clone(),
+        };
     }
 
     /// Number of recent commits the status view lists.
@@ -1310,14 +1327,14 @@ impl GitRepo {
 
     /// Fill the display-only commit lists of a freshly parsed status.
     ///
-    /// These are best-effort reads: the unpushed list needs a branch with an
-    /// upstream, and the recent list needs a commit, so an unborn, detached or
+    /// These are best-effort reads: the unpushed list needs a branch with a
+    /// baseline, and the recent list needs a commit, so an unborn, detached or
     /// untracked repository simply keeps the empty list its section labels.
     fn read_commit_sections(&self, status: &mut Status) {
         if status.head.is_some() && status.branch != "HEAD" {
-            if let Some(upstream) = &status.upstream {
+            if let Some(baseline) = &status.baseline {
                 status.unpushed = self
-                    .commit_rows(&format!("{upstream}..HEAD"), None)
+                    .commit_rows(&format!("{baseline}..HEAD"), None)
                     .unwrap_or_default();
             }
         }
