@@ -937,6 +937,48 @@ async function run() {
       return;
     }
 
+    // Focused native Tab-fold check: seed VS Code's Tab-focus mode (where the
+    // key is reserved for focus traversal) and then clear it, pressing physical
+    // Tab on a status section in both states. The seeded press must yield the
+    // key; the cleared presses must fold then unfold through the server tree.
+    if (suiteMode === "tab-fold") {
+      const key = async (name) => {
+        // Xvfb-only runs have no window manager to service `windowactivate`;
+        // set the X input focus directly so XTEST keystrokes still reach the
+        // owned host window.
+        try {
+          execFileSync("xdotool", ["windowactivate", "--sync", windowId]);
+        } catch {
+          execFileSync("xdotool", ["windowfocus", "--sync", windowId]);
+        }
+        execFileSync("xdotool", ["key", "--clearmodifiers", name]);
+      };
+      const focusStatus = async () => {
+        await vscode.window.showTextDocument(editor.document, {
+          preview: false,
+          preserveFocus: false,
+        });
+        await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+        assert.equal(vscode.window.activeTextEditor.document.uri.toString(), uri.toString());
+      };
+      await require("./tab-fold").runTabProbe({
+        vscode,
+        fs,
+        editor,
+        requests,
+        evidence,
+        checkpoint,
+        startKeyProbe,
+        stopKeyProbe,
+        key,
+        focusStatus,
+        settle,
+        waitFor,
+        contributed: extension.packageJSON.contributes,
+      });
+      return;
+    }
+
     if (process.env.MAGIT_VSCODE_EDIT_ONLY === "1") {
       await require("./real-file-native").run({
         extension,

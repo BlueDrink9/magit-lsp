@@ -99,6 +99,7 @@ const focusedEdit = suiteMode === "edit";
 const focusedHead = suiteMode === "head";
 const focusedVersion = suiteMode === "version";
 const focusedF5 = suiteMode === "f5";
+const focusedTabFold = suiteMode === "tab-fold";
 const focusedDownload = suiteMode === "download";
 const focusedVsix = suiteMode === "vsix-install";
 const focusedCommands = suiteMode === "server-commands";
@@ -130,6 +131,7 @@ const strictFocused =
   focusedHead ||
   focusedVersion ||
   focusedF5 ||
+  focusedTabFold ||
   focusedDownload ||
   focusedVsix ||
   focusedCommands ||
@@ -165,7 +167,10 @@ function resolvedExecutable(command) {
   }
 }
 if (
-  (focusedF5 || focusedSemanticRoles || process.env.MAGIT_VSCODE_A06_ONLY === "1") &&
+  (focusedF5 ||
+    focusedTabFold ||
+    focusedSemanticRoles ||
+    process.env.MAGIT_VSCODE_A06_ONLY === "1") &&
   !resolvedExecutable(resolveCommand("xdotool"))
 ) {
   console.log(
@@ -667,6 +672,11 @@ const f5Evidence =
   focusedF5 && existsSync(`${directory}/f5-evidence.json`)
     ? JSON.parse(readFileSync(`${directory}/f5-evidence.json`, "utf8"))
     : null;
+// The Tab-fold evidence records failures too, so readiness requires a pass.
+const tabFoldEvidence =
+  focusedTabFold && existsSync(`${directory}/tab-fold-evidence.json`)
+    ? JSON.parse(readFileSync(`${directory}/tab-fold-evidence.json`, "utf8"))
+    : null;
 // The download evidence records failures too, so readiness requires a pass.
 const downloadEvidence =
   focusedDownload && existsSync(`${directory}/download-startup-evidence.json`)
@@ -743,19 +753,21 @@ const evidenceReady = focusedVersion
               ? existsSync(`${directory}/real-file-native-evidence.json`)
               : focusedF5
                 ? f5Evidence?.status === "pass"
-                : process.env.MAGIT_VSCODE_A34_ONLY === "1"
-                  ? existsSync(`${directory}/a34-evidence.json`)
-                  : process.env.MAGIT_VSCODE_A33_ONLY === "1"
-                    ? existsSync(`${directory}/a33-evidence.json`)
-                    : process.env.MAGIT_VSCODE_A29_ONLY === "1"
-                      ? existsSync(`${directory}/a29-evidence.json`)
-                      : process.env.MAGIT_VSCODE_A06_ONLY === "1"
-                        ? existsSync(`${directory}/a06-evidence.json`)
-                        : existsSync(`${directory}/r-vs-2-evidence.json`) &&
-                          existsSync(`${directory}/r-vs-3-evidence.json`) &&
-                          existsSync(`${directory}/r-vs-4-evidence.json`) &&
-                          existsSync(`${directory}/r-vs-5-evidence.json`) &&
-                          existsSync(`${directory}/a06-evidence.json`);
+                : focusedTabFold
+                  ? tabFoldEvidence?.status === "pass"
+                  : process.env.MAGIT_VSCODE_A34_ONLY === "1"
+                    ? existsSync(`${directory}/a34-evidence.json`)
+                    : process.env.MAGIT_VSCODE_A33_ONLY === "1"
+                      ? existsSync(`${directory}/a33-evidence.json`)
+                      : process.env.MAGIT_VSCODE_A29_ONLY === "1"
+                        ? existsSync(`${directory}/a29-evidence.json`)
+                        : process.env.MAGIT_VSCODE_A06_ONLY === "1"
+                          ? existsSync(`${directory}/a06-evidence.json`)
+                          : existsSync(`${directory}/r-vs-2-evidence.json`) &&
+                            existsSync(`${directory}/r-vs-3-evidence.json`) &&
+                            existsSync(`${directory}/r-vs-4-evidence.json`) &&
+                            existsSync(`${directory}/r-vs-5-evidence.json`) &&
+                            existsSync(`${directory}/a06-evidence.json`);
 if (!evidenceReady) {
   console.error(
     focusedHead
@@ -764,25 +776,27 @@ if (!evidenceReady) {
         ? "Missing production real-file native evidence; see the isolated evidence directory above."
         : focusedF5
           ? "Missing native F5 evidence; see the isolated evidence directory above."
-          : focusedDownload
-            ? "Missing native automatic cached-server startup evidence; see the isolated evidence directory above."
-            : focusedVsix
-              ? "Missing native VSIX install evidence; see the isolated evidence directory above."
-              : focusedCommands
-                ? "Missing native server management command evidence; see the isolated evidence directory above."
-                : focusedSemanticRoles
-                  ? "Missing complete native T028 semantic-role evidence or isolated-path processes survived; see the isolated evidence directory above."
-                  : process.env.MAGIT_VSCODE_A34_ONLY === "1"
-                    ? "Missing A34 evidence; see the isolated evidence directory above."
-                    : process.env.MAGIT_VSCODE_A33_ONLY === "1"
-                      ? "Missing A33 evidence; see the isolated evidence directory above."
-                      : process.env.MAGIT_VSCODE_A29_ONLY === "1"
-                        ? "Missing A29 evidence; see the isolated evidence directory above."
-                        : process.env.MAGIT_VSCODE_A06_ONLY === "1"
-                          ? "Missing A06 evidence; see the isolated evidence directory above."
-                          : focusedVersion
-                            ? "Missing native version-warning evidence; see the isolated evidence directory above."
-                            : "Missing R-VS-2/R-VS-3/R-VS-4/R-VS-5/A06 evidence; see the isolated evidence directory above.",
+          : focusedTabFold
+            ? "Missing native Tab-fold evidence; see the isolated evidence directory above."
+            : focusedDownload
+              ? "Missing native automatic cached-server startup evidence; see the isolated evidence directory above."
+              : focusedVsix
+                ? "Missing native VSIX install evidence; see the isolated evidence directory above."
+                : focusedCommands
+                  ? "Missing native server management command evidence; see the isolated evidence directory above."
+                  : focusedSemanticRoles
+                    ? "Missing complete native T028 semantic-role evidence or isolated-path processes survived; see the isolated evidence directory above."
+                    : process.env.MAGIT_VSCODE_A34_ONLY === "1"
+                      ? "Missing A34 evidence; see the isolated evidence directory above."
+                      : process.env.MAGIT_VSCODE_A33_ONLY === "1"
+                        ? "Missing A33 evidence; see the isolated evidence directory above."
+                        : process.env.MAGIT_VSCODE_A29_ONLY === "1"
+                          ? "Missing A29 evidence; see the isolated evidence directory above."
+                          : process.env.MAGIT_VSCODE_A06_ONLY === "1"
+                            ? "Missing A06 evidence; see the isolated evidence directory above."
+                            : focusedVersion
+                              ? "Missing native version-warning evidence; see the isolated evidence directory above."
+                              : "Missing R-VS-2/R-VS-3/R-VS-4/R-VS-5/A06 evidence; see the isolated evidence directory above.",
   );
 }
 process.exit(result.status === 0 && evidenceReady ? 0 : 1);

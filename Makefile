@@ -494,6 +494,17 @@ vscode-semantic-e2e: vscode-prereqs build vscode-deps
 vscode-f5: vscode-prereqs build vscode-deps
 	$(call run,vscode-f5,MAGIT_VSCODE_SUITE_MODE=f5 node clients/vscode/test/e2e/run.mjs)
 
+# Focused native Tab-fold check: physical Tab on a focused status section must
+# fold then unfold through the server tree (two common.toggle-section invokes),
+# and must yield the key while VS Code's Tab-focus mode reserves it for focus
+# traversal. Fails honestly when the contributed binding claims the guarded key.
+# Like the VSIX smoke it provisions its own X server when DISPLAY is unset, so a
+# plain shell can run it; only this command is wrapped, never the prereqs.
+.PHONY: vscode-tab-fold
+vscode-tab-fold: VSCODE_DISPLAY_SELF_PROVISION := 1
+vscode-tab-fold: vscode-prereqs build vscode-deps
+	$(call run,vscode-tab-fold,if [ "$(VSCODE_DISPLAY_ROUTE)" = xvfb-run ]; then set -- xvfb-run -a; elif [ "$(VSCODE_DISPLAY_ROUTE)" = nix ]; then set -- nix develop .#vscode -c xvfb-run -a; elif [ "$(VSCODE_DISPLAY_ROUTE)" != direct ]; then printf 'MISSING:%s\n' ' DISPLAY(set it or run under Xvfb)'; exit 1; fi; "$$@" env MAGIT_VSCODE_SUITE_MODE=tab-fold node clients/vscode/test/e2e/run.mjs)
+
 update-schema:
 	$(call run,update-schema,cargo run -q --bin generate-schema)
 
