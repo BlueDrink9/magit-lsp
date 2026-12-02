@@ -2296,12 +2296,14 @@ fn build() -> Registry {
             "Recall the next commit message",
             "R-EDIT-HISTORY",
         ),
-        planned(
-            "commit-message.add-signoff",
-            Scope::CommitMessage,
-            "Add a Signed-off-by trailer",
-            "R-4.2",
-        ),
+        command! {
+            id: "commit-message.add-signoff",
+            scope: Scope::CommitMessage,
+            doc: "Add a Signed-off-by trailer",
+            status: CommandStatus::Implemented,
+            run: add_signoff,
+            effects: &[],
+        },
     ]);
 
     // Every menu action is a registry command too: the menu item carries the
@@ -4360,6 +4362,17 @@ fn confirm(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         return Ok(CommandOutcome::default());
     }
     ctx.info("Use magit.command common.confirm with the exact synchronized commit message version");
+    Ok(CommandOutcome::default())
+}
+
+/// Add-signoff is delivered by the commit draft lane as a versioned
+/// `workspace/applyEdit`; an ordinary view invocation only explains that.
+fn add_signoff(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if ctx.draft_run_id().is_none() {
+        ctx.info("Open a commit message draft to add a Signed-off-by trailer");
+        return Ok(CommandOutcome::default());
+    }
+    ctx.info("Use magit.command commit-message.add-signoff with the exact synchronized commit message version");
     Ok(CommandOutcome::default())
 }
 

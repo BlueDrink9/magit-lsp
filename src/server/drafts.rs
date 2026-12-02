@@ -1,5 +1,89 @@
 use super::*;
 
+/// Validated identity for the `commit-message.add-signoff` draft command.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignoffParams {
+    /// Semantic command; only commit-message.add-signoff is accepted here.
+    command: String,
+    /// Server-issued run identity.
+    run_id: String,
+    /// Exact server-issued commit draft URI.
+    uri: String,
+    /// Exact synchronized document version the trailer edit is based on.
+    version: i32,
+}
+
+/// Whether `uri` addresses a Git commit-message file, not a rebase todo.
+fn is_commit_message_uri(uri: &str) -> bool {
+    crate::file_uri::path_from_uri(uri)
+        .and_then(|path| path.file_name().map(|name| name == "COMMIT_EDITMSG"))
+        .unwrap_or(false)
+}
+
+/// Publish advisory lint for one commit message; an empty `text` clears it.
+fn publish_commit_lint(shared: &Shared, uri: &str, version: Option<i32>, text: &str) {
+    if !is_commit_message_uri(uri) {
+        return;
+    }
+    let diagnostics: Vec<Value> = crate::editor::lint::diagnostics(text)
+        .into_iter()
+        .map(|diagnostic| {
+            serde_json::json!({
+                "range": {
+                    "start": {"line": diagnostic.line, "character": diagnostic.start},
+                    "end": {"line": diagnostic.line, "character": diagnostic.end},
+                },
+                "severity": 2,
+                "source": "magit-lsp",
+                "message": diagnostic.message,
+            })
+        })
+        .collect();
+    let params = match version {
+        Some(version) => {
+            serde_json::json!({"uri": uri, "version": version, "diagnostics": diagnostics})
+        }
+        None => serde_json::json!({"uri": uri, "diagnostics": diagnostics}),
+    };
+    let _ = shared.sender.send(Message::Notification(Notification::new(
+        "textDocument/publishDiagnostics".to_string(),
+        params,
+    )));
+}
+
+/// Clear advisory lint for a closing, cancelled or replaced commit draft.
+fn clear_commit_lint(shared: &Shared, uri: &str) {
+    publish_commit_lint(shared, uri, None, "");
+}
+
+/// Push one versioned whole-document edit through the client's `workspace/applyEdit`.
+fn push_apply_edit(
+    shared: &Shared,
+    uri: &str,
+    version: i32,
+    current: &str,
+    text: &str,
+) -> Result<()> {
+    let encoding = shared
+        .client
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .encoding;
+    let edit = whole_document_edit(uri, version, current, text, encoding);
+    let (pending, receiver) =
+        shared.register_outbound("workspace/applyEdit", serde_json::json!({"edit": edit}))?;
+    let runtime = shared
+        .runtime
+        .clone()
+        .ok_or_else(|| Error::new("server runtime is unavailable"))?;
+    let shared = shared.clone();
+    runtime.spawn(async move {
+        let _ = shared.await_outbound(pending, receiver).await;
+    });
+    Ok(())
+}
+
 /// Draft barriers on the receive-order lane; JSON-RPC ids correlate results.
 #[cfg(unix)]
 pub(super) fn draft_request(shared: &Shared, request: &Request) -> Result<Value> {
@@ -35,12 +119,49 @@ pub(super) fn draft_request(shared: &Shared, request: &Request) -> Result<Value>
                 if !editor::registry().resolve(&command.run_id, editor::Reply::Abort) {
                     return Err(Error::new("Commit draft is no longer pending"));
                 }
+                clear_commit_lint(shared, &command.uri);
                 return serde_json::to_value(crate::protocol::EditAbortResult::Aborted {
                     run_id: command.run_id,
                     uri: command.uri,
                     version: command.version,
                 })
                 .map_err(|error| Error::new(error.to_string()));
+            }
+            if params.arguments[0]["command"] == "commit-message.add-signoff" {
+                let signoff: SignoffParams = from_params(params.arguments[0].clone())?;
+                if signoff.command != "commit-message.add-signoff" {
+                    return Err(Error::new(
+                        "Only commit-message.add-signoff is supported here",
+                    ));
+                }
+                let run = editor::registry().run_for_uri(&shared.draft_owner, &signoff.uri)?;
+                if run != signoff.run_id {
+                    return Err(Error::new("Commit draft run is stale or foreign"));
+                }
+                let (text, version) = editor::registry().apply(
+                    &shared.draft_owner,
+                    &run,
+                    &signoff.uri,
+                    |draft, _context| {
+                        let live = draft
+                            .live()
+                            .ok_or_else(|| Error::new("Commit draft is not synchronized"))?;
+                        if live.version() != signoff.version {
+                            return Err(Error::new(
+                                "Wait for the exact synchronized document version",
+                            ));
+                        }
+                        Ok((live.text().to_string(), live.version()))
+                    },
+                )?;
+                let repo_path =
+                    editor::registry().repo_for_uri(&shared.draft_owner, &signoff.uri)?;
+                let ident = crate::git::GitRepo::open(repo_path.as_str())?.author_ident()?;
+                let signed = crate::editor::lint::add_signoff(&text, &ident);
+                if signed != text {
+                    push_apply_edit(shared, &signoff.uri, version, &text, &signed)?;
+                }
+                return Ok(Value::Null);
             }
             let command: EditConfirmParams = from_params(params.arguments[0].clone())?;
             if command.command != "common.confirm" {
@@ -234,6 +355,7 @@ pub(super) fn draft_notification(
                     draft.did_open(context, doc.version, doc.text.as_bytes())
                 })?;
             }
+            publish_commit_lint(shared, uri, Some(doc.version), &doc.text);
             shared
                 .documents
                 .lock()
@@ -310,6 +432,7 @@ pub(super) fn draft_notification(
             }
             docs.replace(uri, candidate)
                 .map_err(|_| Error::new("Document is not open"))?;
+            publish_commit_lint(shared, uri, Some(p.text_document.version), &text);
             Ok(Some(handoff))
         }
         "textDocument/didClose" => {
@@ -321,6 +444,7 @@ pub(super) fn draft_notification(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .close(uri);
+            clear_commit_lint(shared, uri);
             if !has_pending_draft(shared, uri) {
                 return if owned {
                     // A close after an abort just detaches the document store.

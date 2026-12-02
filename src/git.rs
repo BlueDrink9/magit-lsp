@@ -1917,6 +1917,15 @@ impl GitRepo {
         Ok(())
     }
 
+    /// The configured Git author identity as `Name <email>`.
+    ///
+    /// Reads the identity Git itself would use for a new commit, including
+    /// environment and repository configuration, so trailers match authorship.
+    pub fn author_ident(&self) -> Result<String> {
+        let ident = Self::command_in(&self.root, &["var", "GIT_AUTHOR_IDENT"])?;
+        parse_author_ident(&ident)
+    }
+
     /// Check an external author-date expression without changing repository state.
     pub fn validate_author_date(&self, date: &str) -> Result<()> {
         Self::command_in_with_env(
@@ -4273,6 +4282,25 @@ fn record_diff_call(path: &Path) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .entry(path.to_path_buf())
         .or_insert(0) += 1;
+}
+
+/// Extract `Name <email>` from `git var GIT_AUTHOR_IDENT` output, which appends
+/// a timestamp and timezone after the closing angle bracket.
+fn parse_author_ident(ident: &str) -> Result<String> {
+    let ident = ident.trim();
+    let open = ident
+        .rfind('<')
+        .ok_or_else(|| Error::new("Git author identity has no email address"))?;
+    let close = ident[open + 1..]
+        .find('>')
+        .map(|offset| open + 1 + offset)
+        .ok_or_else(|| Error::new("Git author identity has no closing email bracket"))?;
+    let name = ident[..open].trim();
+    let email = &ident[open + 1..close];
+    if name.is_empty() || email.is_empty() {
+        return Err(Error::new("Git author identity is incomplete"));
+    }
+    Ok(format!("{name} <{email}>"))
 }
 
 /// Build a `git` child that can never write to the server's own stdout and
