@@ -901,8 +901,15 @@ fn open_rich_status(
     repo: &fixtures::RepoFixture,
     env: &[(&str, &str)],
 ) -> (client_pump::ClientPump, String) {
+    open_rich_status_with(repo, env, profile_model(NamedProfile::RichNative))
+}
+
+fn open_rich_status_with(
+    repo: &fixtures::RepoFixture,
+    env: &[(&str, &str)],
+    model: editor_model::EditorModel,
+) -> (client_pump::ClientPump, String) {
     fixtures::cargo_server_binary!();
-    let model = profile_model(NamedProfile::RichNative);
     let mut client = client_pump::ClientPump::with_model(
         stdio::TestServer::spawn(env),
         fake_editor::Profile::Standard,
@@ -1137,6 +1144,41 @@ fn cancelling_a_commit_draft_closes_its_staged_diff_companion_without_mutating()
     );
     assert!(response["error"].is_null(), "cancel failed: {response}");
     client.until(|client| popped(client, &companion));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["ls-files", "--stage", "-z"]), index);
+    client.finish();
+}
+
+#[test]
+fn progress_cancelling_a_running_commit_draft_closes_its_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let index = repo.git(&["ls-files", "--stage", "-z"]);
+    // The rich test base does not declare work-done progress; this test drives
+    // the cancellation that capability enables.
+    let model = profile_model(NamedProfile::RichNative).with_module(editor_model::Module {
+        declares: std::borrow::Cow::Borrowed(r#"{"window":{"workDoneProgress":true}}"#),
+        behaves: &[],
+    });
+    let (mut client, view) = open_rich_status_with(&repo, &[], model);
+    // Cancel through the command's progress token once the commit editor is
+    // waiting, so the helper is killed before any finish lane closes the draft.
+    client.cancel_on_edit = true;
+    let (companion, _) = start_commit_companion(&mut client, &view);
+    client.until(|client| popped(client, &companion));
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/resync",
+        "params": {"viewId": companion}
+    }));
+    assert!(
+        client.until_response(id)["error"].is_object(),
+        "the closed companion view is no longer routable"
+    );
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(repo.git(&["ls-files", "--stage", "-z"]), index);
     client.finish();

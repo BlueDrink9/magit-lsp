@@ -1584,6 +1584,13 @@ fn spawn_repository_operation(
                     messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
                 }
                 Err(error) => {
+                    // The commit draft's staged-diff companion is only popped by
+                    // the confirm/cancel/close lanes. A run that fails before any
+                    // of them (a cancelled progress token or a killed helper)
+                    // still pushed one, so pop it here.
+                    if let Some(run_id) = edit_id.as_deref() {
+                        close_draft_companion(&shared, &repo, run_id);
+                    }
                     // A failed operation left the repository unchanged, so the
                     // open views are still accurate: re-reading every view here
                     // only delays the abort feedback (seconds once several

@@ -1763,8 +1763,8 @@ async function run() {
     const secondRepo = createRepository();
     __test.setWorkspaceFolder(secondRepo);
     await commands.get("magit.open")();
-    // T062 leaves one staged-diff companion (`descriptor.kind === "diff"`) open
-    // per commit until T064 closes it after confirm/cancel. Split on the
+    // T064 closes the staged-diff companion (`descriptor.kind === "diff"`) after
+    // confirm/cancel, so none survive the draft flow. Split on the
     // server-supplied descriptor kind, never titles or URIs. This flow runs
     // `commit.create` 12 times before here: ten single `startDraft()` calls plus
     // the two-iteration abort/progress-cancel loop at :1730.
@@ -1773,7 +1773,7 @@ async function run() {
     const companionViews = () =>
       Array.from(store.views.values()).filter((state) => state.descriptor.kind === "diff");
     await waitFor(() => nonCompanionViews().length === 2, "second repository view");
-    await waitFor(() => companionViews().length === 12, "staged-diff companions");
+    assert.equal(companionViews().length, 0, "staged-diff companions closed after confirm/cancel");
     const secondView = () => nonCompanionViews().find((state) => state.repo === secondRepo);
     await waitFor(
       () =>
