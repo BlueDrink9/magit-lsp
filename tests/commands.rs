@@ -74,6 +74,7 @@ const EXPECTED: &[&str] = &[
     // §5.3 select mode
     "select.toggle-mark",
     "select.enter-rev",
+    "select.inspect",
     // §5.4 menu scopes
     "menu.save-args",
     "menu.reset-args",
@@ -572,6 +573,7 @@ fn the_registry_lists_every_named_command_once() {
                         | "ignore.gitdir"
                         | "ignore.system"
                         | "commit.fixup"
+                        | "commit.absorb"
                         | "commit.instant-fixup"
                         | "commit.instant-squash"
                         | "rebase.continue"
@@ -660,14 +662,17 @@ fn the_registry_lists_every_named_command_once() {
     }
 
     // The status scope (§5.2) consists of the `status.*` actions and every
-    // `open.*` opener except the dispatch menu (§5.1). Assert the exact
-    // partition instead of a hardcoded count.
+    // `open.*` opener except the dispatch menu (§5.1), plus
+    // `commit.absorb-and-rebase`, which acts on the status view but has no
+    // menu row because Magit has no commit-menu absorb key.
+    // Assert the exact partition instead of a hardcoded count.
     let status_ids: Vec<&str> = EXPECTED
         .iter()
         .copied()
         .filter(|id| {
             id.starts_with("status.") || (id.starts_with("open.") && *id != "open.dispatch")
         })
+        .chain(std::iter::once("commit.absorb-and-rebase"))
         .collect();
     for id in &status_ids {
         assert_eq!(
@@ -679,7 +684,7 @@ fn the_registry_lists_every_named_command_once() {
     assert_eq!(
         registry().by_scope(Scope::Status).count(),
         status_ids.len(),
-        "the status scope contains exactly the §5.2 set"
+        "the status scope contains exactly the §5.2 set plus absorb-and-rebase"
     );
 }
 
@@ -1454,6 +1459,8 @@ fn offered_request(
     }
 }
 
+#[path = "commands/absorb.rs"]
+mod absorb;
 #[path = "commands/additional.rs"]
 mod additional;
 #[path = "commands/cases.rs"]

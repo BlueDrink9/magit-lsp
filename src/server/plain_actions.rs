@@ -755,7 +755,13 @@ pub(super) fn execute_plain_action(
                 let Some(node) = tree.node(&target.node_id) else {
                     return plain_stale_message();
                 };
-                let git = crate::git::GitRepo::open(&entry.repo)?;
+                let diff_context = shared
+                    .config
+                    .for_repository(std::path::Path::new(&entry.repo))
+                    .config()
+                    .diff
+                    .context;
+                let git = crate::git::GitRepo::open(&entry.repo)?.with_diff_context(diff_context);
                 if !crate::dispatch::target_is_current(&git, tree, &params.command, target)? {
                     return plain_stale_message();
                 }

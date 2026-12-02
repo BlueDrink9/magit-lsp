@@ -42,11 +42,16 @@ fn eligibility_requires_implemented_safe_command_bound_in_profile() {
     let keymap = Keymap::resolve("status", Profile::Vim, &Config::default()).unwrap();
     let commands = registry();
     assert!(eligible(commands.get("status.stage").unwrap(), &keymap));
+    // Destructive and Planned commands are bound here, so their ineligibility
+    // comes from the policy, not from a missing binding.
+    assert!(keymap.command("status.discard").is_some());
     assert!(!eligible(commands.get("status.discard").unwrap(), &keymap));
+    assert!(keymap.command("status.reverse").is_some());
     assert!(!eligible(commands.get("status.reverse").unwrap(), &keymap));
     assert!(eligible(commands.get("common.refresh").unwrap(), &keymap));
 
     let unbound = Keymap::resolve("commit", Profile::Vim, &Config::default()).unwrap();
+    assert!(unbound.command("status.stage").is_none());
     assert!(!eligible(commands.get("status.stage").unwrap(), &unbound));
 }
 
@@ -301,4 +306,151 @@ fn session_dispatch_sweep_cancels_destructive_first_prompt_without_mutation() {
             command.id
         );
     }
+}
+
+/// Drive `command` from its opening target prompt to the confirmation it sends,
+/// cancel that confirmation, and report its destructive metadata.
+fn reach_confirmation(test: &mut common::TestSession, command: &str, target: &str) -> Option<bool> {
+    use magit_lsp::protocol::{PromptKind, PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+
+    let version = test
+        .session
+        .views()
+        .get("v1")
+        .expect("the root status view is open")
+        .version();
+    let opening = match test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: "v1".into(),
+            command: command.into(),
+            version: Some(version),
+            cursor: None,
+            selection: None,
+            args: None,
+        })
+        .expect("start the command")
+    {
+        Execution::Prompt(request) => request,
+        other => panic!("{command} did not open a prompt: {other:?}"),
+    };
+    match test
+        .session
+        .resume_prompt(&opening.prompt_id, Some(PromptValue::Text(target.into())))
+        .expect("answer the target prompt")
+    {
+        Execution::Prompt(confirm) => {
+            assert_eq!(
+                confirm.kind,
+                PromptKind::Confirm,
+                "{command} must confirm before acting"
+            );
+            let destructive = confirm.destructive;
+            test.session
+                .resume_prompt(&confirm.prompt_id, None)
+                .expect("cancel the confirmation");
+            destructive
+        }
+        other => panic!("{command} did not reach a confirmation: {other:?}"),
+    }
+}
+
+#[test]
+fn destructive_confirmation_commands_carry_the_destructive_flag() {
+    let commands = registry();
+    for id in [
+        "remote.remove",
+        "notes.remove",
+        "stash.drop",
+        "worktree.delete",
+    ] {
+        assert!(
+            commands.get(id).unwrap().destructive,
+            "{id} must be destructive"
+        );
+    }
+
+    let (fixture, mut test) = sweep_session();
+    fixture.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/repo.git",
+    ]);
+    let before = RepositoryState::capture(&fixture);
+    assert_eq!(
+        reach_confirmation(&mut test, "remote.remove", "origin"),
+        Some(true),
+        "remote.remove must send a destructive confirmation"
+    );
+    assert_repository_unchanged(&fixture, "remote.remove", "after cancelling", &before);
+
+    let (fixture, mut test) = sweep_session();
+    fixture.git(&["notes", "add", "-m", "kept", "HEAD"]);
+    let before = RepositoryState::capture(&fixture);
+    assert_eq!(
+        reach_confirmation(&mut test, "notes.remove", "HEAD"),
+        Some(true),
+        "notes.remove must send a destructive confirmation"
+    );
+    assert_repository_unchanged(&fixture, "notes.remove", "after cancelling", &before);
+}
+
+#[test]
+fn plain_key_policy_layers_resolve_in_precedence_order() {
+    use magit_lsp::config::{resolve_plain_keys, EffectivePlainKeys, PlainKeysSource};
+
+    let mut settings = Config::default().plain;
+    let resolve = |settings: &magit_lsp::config::PlainSettings,
+                   client: Option<&str>,
+                   document: Option<bool>,
+                   quirk_allowed: bool| {
+        resolve_plain_keys(settings, client, document, quirk_allowed)
+    };
+    assert_eq!(
+        resolve(&settings, Some("Editor"), None, true),
+        EffectivePlainKeys {
+            enabled: false,
+            source: PlainKeysSource::BuiltIn
+        }
+    );
+
+    settings.keys_default = true;
+    assert_eq!(
+        resolve(&settings, Some("Editor"), None, true),
+        EffectivePlainKeys {
+            enabled: true,
+            source: PlainKeysSource::UserDefault
+        }
+    );
+
+    settings.keys_clients.insert("Editor".into(), false);
+    assert_eq!(
+        resolve(&settings, Some("Editor"), None, true),
+        EffectivePlainKeys {
+            enabled: false,
+            source: PlainKeysSource::ExactClient
+        }
+    );
+    assert_eq!(
+        resolve(&settings, Some("Other"), None, true).source,
+        PlainKeysSource::UserDefault
+    );
+
+    assert_eq!(
+        resolve(&settings, Some("Editor"), Some(true), true),
+        EffectivePlainKeys {
+            enabled: true,
+            source: PlainKeysSource::Document
+        }
+    );
+    assert_eq!(
+        resolve(&settings, Some("Editor"), Some(true), false),
+        EffectivePlainKeys {
+            enabled: false,
+            source: PlainKeysSource::Quirk
+        },
+        "the quirk limit wins over the per-document toggle"
+    );
 }

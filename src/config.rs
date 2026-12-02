@@ -27,6 +27,9 @@ pub const VIEW_SCOPES: &[&str] = &[
     "status",
     "log",
     "log.select",
+    "revision",
+    "diff",
+    "refs",
     "select",
     "menu",
     "rebase-todo",
@@ -616,7 +619,8 @@ pub fn resolve_config_path_from(
 }
 
 /// The OS config path: `$XDG_CONFIG_HOME/magit-lsp/config.toml` (or
-/// `~/.config` on Unix), `%APPDATA%\magit-lsp\config.toml` on Windows.
+/// `~/.config` on Unix), `~/Library/Application Support/magit-lsp/config.toml`
+/// on macOS, `%APPDATA%\magit-lsp\config.toml` on Windows.
 pub fn default_config_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -624,7 +628,11 @@ pub fn default_config_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .map(|base| base.join("magit-lsp").join("config.toml"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        dirs::config_dir().map(|base| base.join("magit-lsp").join("config.toml"))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -1738,6 +1746,13 @@ impl ConfigService {
     /// The files the watcher should poll.
     pub fn files(&self) -> Vec<PathBuf> {
         self.lock().config.files.clone()
+    }
+
+    /// The config file path this service resolves: `--config`, then
+    /// [`CONFIG_ENV`], then [`default_config_path`].
+    pub fn resolved_config_path(&self) -> Option<PathBuf> {
+        let explicit = self.lock().options.config_path.clone();
+        resolve_config_path(explicit.as_deref())
     }
 
     /// The last reload error, if the current config is the previous good one.

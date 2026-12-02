@@ -1,4 +1,4 @@
-//! `definition` and `documentLink` navigation from the tree (R-1.4).
+//! `definition`, `documentLink` and `hover` navigation from the tree (R-1.4).
 
 use magit_lsp_test_support as common;
 
@@ -708,6 +708,292 @@ fn positional_lsp_requests_use_only_the_acknowledged_render() {
     assert_eq!(symbols_v2["result"], json!(v2_symbols));
     assert_ne!(symbols_v1["result"], symbols_v2["result"]);
 
+    server.shutdown_and_exit();
+    let status = server.finish(std::time::Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// The id and URI of the newest pushed view of `kind` in an invoke response.
+fn pushed_view(effects: &Value, kind: &str) -> (String, String) {
+    effects
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|effect| {
+            effect["type"] == json!("pushView") && effect["descriptor"]["kind"] == json!(kind)
+        })
+        .map(|effect| {
+            (
+                effect["descriptor"]["id"]
+                    .as_str()
+                    .expect("view id")
+                    .to_string(),
+                effect["descriptor"]["uri"]
+                    .as_str()
+                    .expect("view URI")
+                    .to_string(),
+            )
+        })
+        .unwrap_or_else(|| panic!("no {kind} view in {effects}"))
+}
+
+/// The first render version and lines of `view_id`, reading a stored render first.
+fn view_render(server: &mut TestServer, view_id: &str) -> (u64, Vec<String>) {
+    let stored = server
+        .notifications
+        .iter()
+        .rev()
+        .find(|message| {
+            message["method"] == json!("view/render")
+                && message["params"]["viewId"] == json!(view_id)
+        })
+        .cloned();
+    let message = stored.unwrap_or_else(|| loop {
+        let message = server.recv();
+        if message["method"] == json!("view/render")
+            && message["params"]["viewId"] == json!(view_id)
+        {
+            break message;
+        }
+        server.notifications.push(message);
+    });
+    let version = message["params"]["version"]
+        .as_u64()
+        .expect("render version");
+    let lines = message["params"]["text"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().expect("rendered line").to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (version, lines)
+}
+
+/// Invoke `command` on `view` and return its effects.
+fn invoke_view(server: &mut TestServer, id: i64, view: &str, version: u64, command: &str) -> Value {
+    server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/invoke",
+        "params":{"viewId":view,"version":version,"command":command}}));
+    let response = server.response_with_id(id);
+    assert!(response["error"].is_null(), "{command} failed: {response}");
+    response["result"]["effects"].clone()
+}
+
+/// Open the current log and return its view id, URI and rendered lines.
+fn open_log(
+    server: &mut TestServer,
+    status: &str,
+    status_version: u64,
+) -> (String, String, Vec<String>) {
+    let log_effects = invoke_view(server, 4, status, status_version, "log.current");
+    let (log, uri) = pushed_view(&log_effects, "log");
+    let (log_version, lines) = view_render(server, &log);
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":log,"version":log_version}}));
+    (log, uri, lines)
+}
+
+/// Request `method` at one position of `uri`.
+fn positional(
+    server: &mut TestServer,
+    id: i64,
+    method: &str,
+    uri: &str,
+    line: usize,
+    character: usize,
+) -> Value {
+    server.send(json!({"jsonrpc":"2.0","id":id,"method":method,
+        "params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}}));
+    let response = server.response_with_id(id);
+    assert!(response["error"].is_null(), "{method} failed: {response}");
+    response
+}
+
+#[test]
+fn log_links_and_hover_resolve_through_full_commit_identity() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("first commit", [("first.txt", "first\n")])
+        .commit("second commit", [("second.txt", "second\n")])
+        .build();
+    tmp.git(&["tag", "v1", "HEAD"]);
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let first = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let author = tmp
+        .git(&["log", "-1", "--format=%an <%ae>"])
+        .trim()
+        .to_string();
+    let date = tmp.git(&["log", "-1", "--format=%aI"]).trim().to_string();
+    assert_eq!(head.len(), 40, "the fixture's HEAD is a full object ID");
+
+    let mut server = TestServer::spawn(&[]);
+    server.auto_respond_to_progress_create();
+    let initialized = server.initialize_rich(json!({}));
+    assert!(initialized["error"].is_null(), "{initialized}");
+    assert_eq!(
+        initialized["result"]["capabilities"]["hoverProvider"],
+        json!(true),
+        "the server advertises hover for log hashes and refs"
+    );
+    server.send(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "view/open",
+        "params": {"kind": "status", "args": {"repo_path": tmp.path().to_string_lossy()},
+            "viewport": {"cols": 100, "rows": 40}},
+    }));
+    let opened = server.response_with_id(2);
+    let status = opened["result"]["id"]
+        .as_str()
+        .expect("status id")
+        .to_string();
+    let loading = server
+        .notifications
+        .iter()
+        .find(|message| message["method"] == json!("view/render"))
+        .cloned()
+        .unwrap_or_else(|| loop {
+            let message = server.recv();
+            if message["method"] == json!("view/render") {
+                break message;
+            }
+        });
+    let loading_version = loading["params"]["version"]
+        .as_u64()
+        .expect("loading version");
+    let ready = server.wait_for_view_render_after(&status, loading_version);
+    let status_version = ready["params"]["version"].as_u64().expect("status version");
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered",
+        "params":{"viewId":status,"version":status_version}}));
+
+    let (log, uri, lines) = open_log(&mut server, &status, status_version);
+    assert!(uri.starts_with("magit://log/"), "{uri}");
+    let head_row = lines
+        .iter()
+        .position(|line| line.contains(&head[..8]))
+        .unwrap_or_else(|| panic!("no HEAD row in {lines:?}"));
+    let hash_column = lines[head_row].find(&head[..8]).expect("hash column");
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains(&first[..8]))
+        .expect("first commit row");
+    assert_ne!(head_row, first_row);
+    let head_prefix = &head[..8];
+
+    // A1/A4: the hash and the decorating ref both link to the row's revision
+    // view, named by the full object ID rather than the rendered prefix.
+    server.send(
+        json!({"jsonrpc":"2.0","id":5,"method":"textDocument/documentLink",
+        "params":{"textDocument":{"uri":uri}}}),
+    );
+    let links = server.response_with_id(5);
+    assert!(links["error"].is_null(), "{links}");
+    let links = links["result"].as_array().expect("link array").clone();
+    let link_text = |link: &Value, line: &str| {
+        let start = link["range"]["start"]["character"].as_u64().unwrap() as usize;
+        let end = link["range"]["end"]["character"].as_u64().unwrap() as usize;
+        line[start..end].to_string()
+    };
+    let hash_target = |row: usize, prefix: &str, oid: &str| {
+        let column = lines[row].find(prefix).unwrap();
+        let link = links
+            .iter()
+            .find(|link| {
+                link["range"]["start"]["line"].as_u64() == Some(row as u64)
+                    && link["range"]["start"]["character"].as_u64() == Some(column as u64)
+            })
+            .unwrap_or_else(|| panic!("no link at row {row} column {column}"));
+        assert_eq!(link_text(link, &lines[row]), prefix);
+        assert_eq!(
+            link["target"].as_str(),
+            Some(format!("magit://revision/{oid}").as_str()),
+            "{link}"
+        );
+        assert_ne!(
+            link["target"].as_str(),
+            Some(format!("magit://revision/{}", &oid[..8]).as_str()),
+            "the target must not be the eight-character display prefix"
+        );
+    };
+    hash_target(head_row, head_prefix, &head);
+    hash_target(first_row, &first[..8], &first);
+    let ref_link = links
+        .iter()
+        .find(|link| {
+            link["range"]["start"]["line"].as_u64() == Some(head_row as u64)
+                && link_text(link, &lines[head_row]).starts_with("tag: v1")
+        })
+        .unwrap_or_else(|| panic!("no ref link on the HEAD row: {links:?}"));
+    assert_eq!(
+        ref_link["target"].as_str(),
+        Some(format!("magit://revision/{head}").as_str()),
+        "a ref link targets the commit it decorates"
+    );
+    assert!(
+        lines[head_row].contains(head_prefix),
+        "the rendered row keeps the prefix: {}",
+        lines[head_row]
+    );
+
+    // A2: hover on the hash shows the commit summary; hover on the ref shows
+    // the ref and its target commit.
+    let hash_hover = positional(
+        &mut server,
+        6,
+        "textDocument/hover",
+        &uri,
+        head_row,
+        hash_column,
+    );
+    let hash_value = hash_hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("hash hover has no body: {hash_hover}"));
+    assert!(
+        hash_value.contains(&format!("Commit {head_prefix}")),
+        "{hash_value}"
+    );
+    assert!(hash_value.contains(&author), "{hash_value}");
+    assert!(hash_value.contains(&date), "{hash_value}");
+    assert!(hash_value.contains("second commit"), "{hash_value}");
+    let ref_column = lines[head_row].find("tag: v1").expect("ref column");
+    let ref_hover = positional(
+        &mut server,
+        7,
+        "textDocument/hover",
+        &uri,
+        head_row,
+        ref_column,
+    );
+    let ref_value = ref_hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("ref hover has no body: {ref_hover}"));
+    assert!(ref_value.contains("Ref tag: v1"), "{ref_value}");
+    assert!(ref_value.contains(head_prefix), "{ref_value}");
+    assert!(ref_value.contains("second commit"), "{ref_value}");
+
+    // A3: positions off a hash or ref, and unknown view URIs, are null or empty
+    // without an error.
+    let header_hover = positional(&mut server, 8, "textDocument/hover", &uri, 0, 0);
+    assert_eq!(header_hover["result"], Value::Null, "{header_hover}");
+    let unknown_hover = positional(
+        &mut server,
+        9,
+        "textDocument/hover",
+        "magit://log/missing",
+        0,
+        0,
+    );
+    assert_eq!(unknown_hover["result"], Value::Null, "{unknown_hover}");
+    server.send(
+        json!({"jsonrpc":"2.0","id":10,"method":"textDocument/documentLink",
+        "params":{"textDocument":{"uri":"magit://log/missing"}}}),
+    );
+    let unknown_links = server.response_with_id(10);
+    assert!(unknown_links["error"].is_null(), "{unknown_links}");
+    assert_eq!(unknown_links["result"], Value::Null, "{unknown_links}");
+
+    server.send(json!({"jsonrpc":"2.0","id":11,"method":"view/close",
+        "params":{"viewId":log}}));
+    assert!(server.response_with_id(11)["error"].is_null());
     server.shutdown_and_exit();
     let status = server.finish(std::time::Duration::from_secs(10));
     assert!(status.success(), "server exited: {status:?}");

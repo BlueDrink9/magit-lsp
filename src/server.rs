@@ -19,9 +19,9 @@ use crate::{Error, Result};
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::request::Request as LspRequest;
 use lsp_types::{
-    DocumentLinkOptions, FoldingRangeProviderCapability, OneOf, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensResult, SemanticTokensServerCapabilities,
-    ServerCapabilities,
+    DocumentLinkOptions, FoldingRangeProviderCapability, HoverProviderCapability, OneOf,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensResult,
+    SemanticTokensServerCapabilities, ServerCapabilities,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +39,7 @@ mod requests;
 mod ui;
 mod view_execution;
 
+pub use view_execution::CommitDiffView;
 #[cfg(test)]
 use view_execution::CommitEdit;
 use view_execution::{
@@ -261,6 +262,75 @@ struct PlainEntry {
     key_executing: bool,
 }
 
+/// One `$/progress` token's lifecycle.
+///
+/// Every phase change is a compare-and-set on this value under the `progress`
+/// lock, so each frame has exactly one possible publisher.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProgressPhase {
+    /// No token is observable: the create request was never sent, or it failed
+    /// and reset the run. Nothing may be published; an end retires the run.
+    Uncreated,
+    /// The create request is on the wire; the begin waits for its reply.
+    Creating,
+    /// The client confirmed the token; the begin commits next.
+    Created,
+    /// The begin is published.
+    Begun,
+    /// The owner ended before the begin was published; the confirmation flushes
+    /// the deferred begin/end pair.
+    Ended,
+}
+
+/// What may advance one token's lifecycle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProgressEvent {
+    /// The create request is committed; the token enters `Creating`.
+    Announce,
+    /// The client confirmed `window/workDoneProgress/create`.
+    Confirmed,
+    /// The caller publishes the begin ahead of the confirmation (status open).
+    Begin,
+    /// The owner released the token.
+    End,
+    /// The create request failed or its transport closed; reset the run.
+    Failed,
+}
+
+/// The `$/progress` frames a committed transition authorises, in wire order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum ProgressFrames {
+    /// Nothing may be published.
+    #[default]
+    None,
+    /// The single begin frame.
+    Begin,
+    /// The single end frame.
+    End,
+    /// A begin immediately followed by its end.
+    BeginEnd,
+}
+
+/// A committed lifecycle transition and what it lets its caller publish.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct ProgressStep {
+    /// Frames the transition authorised, in wire order.
+    frames: ProgressFrames,
+    /// The token published its last frame and leaves the store.
+    retired: bool,
+}
+
+/// One ordered write on the progress channel.
+enum ProgressWrite<'a> {
+    /// The `window/workDoneProgress/create` request that opens the handshake.
+    Create,
+    /// The frames a committed transition authorised for `command`.
+    Frames {
+        frames: ProgressFrames,
+        command: &'a str,
+    },
+}
+
 #[derive(Clone)]
 struct ProgressRun {
     cancel: CancelHandle,
@@ -268,16 +338,52 @@ struct ProgressRun {
     edit_scope: Option<Arc<editor::EditScope>>,
     cancellation_requested: bool,
     repo: Option<String>,
-    // The begin is published, or (for a status open) claimed ahead of the
-    // create reply in the same store that marks the create in flight, so the
-    // reply cannot publish it twice.
-    visible: bool,
-    // A `window/workDoneProgress/create` reply is still awaited, so a racing
-    // end defers to the confirmed create instead of dropping the token.
-    create_pending: bool,
-    // The owner released the token before its begin was published; the create
-    // reply flushes the pair.
-    ended: bool,
+    /// The token's lifecycle; only [`ProgressRun::advance`] moves it.
+    phase: ProgressPhase,
+}
+
+impl ProgressRun {
+    /// Commit one lifecycle event, returning the frames it authorises.
+    ///
+    /// An event that does not apply to the current phase publishes nothing, so
+    /// a duplicate begin or end is impossible by construction.
+    fn advance(&mut self, event: ProgressEvent) -> ProgressStep {
+        use ProgressEvent::*;
+        use ProgressFrames::None;
+        use ProgressPhase::*;
+        let (phase, frames, retired) = match (self.phase, event) {
+            // Uncreated → Creating: the create request is about to be sent, so
+            // the begin now waits for its reply. Repeated announcements no-op.
+            (Uncreated, Announce) => (Creating, None, false),
+            (Creating | Created | Begun | Ended, Announce) => (self.phase, None, false),
+            // Creating → Created on the reply.
+            (Creating, Confirmed) => (Created, None, false),
+            (Created | Begun, Confirmed) => (self.phase, None, false),
+            // The owner ended while the create was in flight; the confirmation
+            // flushes the pair the client never saw.
+            (Ended, Confirmed) => (Ended, ProgressFrames::BeginEnd, true),
+            (Uncreated, Confirmed) => (Uncreated, None, false),
+            // → Begun: the begin is published once, by whoever commits first.
+            // A status-open caller claims it before the reply, so the reply
+            // finds `Begun` and publishes no second begin.
+            (Creating | Created, Begin) => (Begun, ProgressFrames::Begin, false),
+            (Begun | Ended | Uncreated, Begin) => (self.phase, None, false),
+            // → Ended: an owner that ends before the begin defers to the
+            // confirmation instead of dropping the token unseen.
+            (Creating, End) => (Ended, None, false),
+            (Created, End) => (Ended, ProgressFrames::BeginEnd, true),
+            (Begun, End) => (Ended, ProgressFrames::End, true),
+            (Ended, End) => (Ended, None, false),
+            (Uncreated, End) => (Uncreated, None, true),
+            // A failed create publishes nothing and resets the run so no token
+            // sticks; a begin that is already published still gets its end.
+            (Creating | Created | Uncreated, Failed) => (Uncreated, None, false),
+            (Begun, Failed) => (Begun, None, false),
+            (Ended, Failed) => (Uncreated, None, true),
+        };
+        self.phase = phase;
+        ProgressStep { frames, retired }
+    }
 }
 
 /// Removes an outbound request if its waiter future is abandoned.
@@ -805,7 +911,7 @@ impl Shared {
         edit_id: Option<String>,
         repo: Option<&str>,
     ) -> (String, CancelHandle) {
-        self.begin_progress_run(sender, command, edit_id, repo, None, false)
+        self.begin_progress_run(sender, command, edit_id, repo, None)
     }
 
     /// Announce progress whose cancellation also closes scoped editor admission.
@@ -817,16 +923,13 @@ impl Shared {
         repo: Option<&str>,
         edit_scope: Option<Arc<editor::EditScope>>,
     ) -> (String, CancelHandle) {
-        self.begin_progress_run(sender, command, edit_id, repo, edit_scope, false)
+        self.begin_progress_run(sender, command, edit_id, repo, edit_scope)
     }
 
     /// Insert a progress run and announce its create request.
     ///
-    /// `claim_visible` is the status-open Creating transition: the run claims
-    /// its visible slot in the same store that marks the create in flight, so
-    /// a create reply can never publish a second begin for the begin the
-    /// caller publishes next. Every other run stays hidden until that reply
-    /// confirms the token.
+    /// The run starts `Uncreated`, so an end that races the announcement retires
+    /// it without publishing a begin the client never confirmed.
     fn begin_progress_run(
         &self,
         sender: &mpsc::UnboundedSender<Message>,
@@ -834,7 +937,6 @@ impl Shared {
         edit_id: Option<String>,
         repo: Option<&str>,
         edit_scope: Option<Arc<editor::EditScope>>,
-        claim_visible: bool,
     ) -> (String, CancelHandle) {
         let next = self.next_progress.fetch_add(1, Ordering::Relaxed) + 1;
         let token = format!("magit-lsp/mutation/{next}");
@@ -852,9 +954,7 @@ impl Shared {
                 edit_scope: edit_scope.clone(),
                 cancellation_requested: false,
                 repo: repo.map(str::to_string),
-                visible: false,
-                create_pending: false,
-                ended: false,
+                phase: ProgressPhase::Uncreated,
             },
         );
         drop(progress);
@@ -877,7 +977,7 @@ impl Shared {
             // the same ordered channel, any begin the caller publishes next;
             // a spawned announcer could race the caller and put the begin on
             // the wire first, where a client may drop it without its create.
-            if let Some((pending, rx)) = self.announce_progress_create(&token, claim_visible) {
+            if let Some((pending, rx)) = self.announce_progress_create(sender, &token) {
                 let shared = self.clone();
                 let sender = sender.clone();
                 let token = token.clone();
@@ -897,11 +997,10 @@ impl Shared {
     /// The client observes idle as soon as it applies and acknowledges the
     /// loading render, so a begin published only after the create reply can
     /// arrive too late and let an early key hit the loading guard. The create
-    /// request is announced first, in the caller's publication order, and
-    /// this begin follows it on the same ordered channel, still ahead of the
-    /// render. The run claims the visible slot when its create is announced,
-    /// in the same store, so a reply that resolves before this begin is
-    /// published still cannot duplicate it.
+    /// request is announced first, in the caller's publication order, and this
+    /// begin follows it on the same ordered channel, still ahead of the render.
+    /// The caller commits `Creating → Begun`, so a reply that resolves before
+    /// this begin is published finds `Begun` and publishes no duplicate.
     fn begin_status_progress(
         &self,
         sender: &mpsc::UnboundedSender<Message>,
@@ -916,14 +1015,36 @@ impl Shared {
             return None;
         }
         let (token, _cancel) =
-            self.begin_progress_run(sender, "status open", None, Some(repo), None, true);
-        let _ = sender.send(Message::Notification(Notification::new(
-            "$/progress".to_string(),
-            serde_json::json!({ "token": token, "value": {
-                "kind": "begin", "title": "Git", "message": "status open", "cancellable": true,
-            } }),
-        )));
+            self.begin_progress_run(sender, "status open", None, Some(repo), None);
+        self.claim_progress_begin(sender, &token, "status open");
         Some(token)
+    }
+
+    /// Commit the status-open begin ahead of the create reply.
+    ///
+    /// Publishing before the confirmation keeps the client from observing idle
+    /// as soon as it acknowledges the loading render. The commit and the frame
+    /// share the lock the reply task takes, so an early reply finds `Begun` and
+    /// publishes no second begin.
+    fn claim_progress_begin(
+        &self,
+        sender: &mpsc::UnboundedSender<Message>,
+        token: &str,
+        command: &str,
+    ) {
+        let mut runs = self.progress.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(run) = runs.get_mut(token) else {
+            return;
+        };
+        let step = run.advance(ProgressEvent::Begin);
+        let _ = self.write_progress(
+            sender,
+            token,
+            ProgressWrite::Frames {
+                frames: step.frames,
+                command,
+            },
+        );
     }
 
     /// Remember which status view owns a published progress token.
@@ -938,22 +1059,36 @@ impl Shared {
     ///
     /// Text mode owns the buffer and accepts no state-dependent keys, so the
     /// busy indicator ends with the text-mode render. The completion task then
-    /// finds no token and cannot end it a second time.
+    /// finds no token and cannot end it a second time. The committed end frame
+    /// travels in the caller's text-mode batch, whose order places it after
+    /// that render.
     pub(super) fn release_status_progress(&self, view_id: &str) -> Option<Message> {
         let token = self
             .status_progress
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(view_id)?;
-        self.progress
+        let mut runs = self
+            .progress
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&token);
-        self.progress_changed.notify_waiters();
-        Some(Message::Notification(Notification::new(
-            "$/progress".to_string(),
-            serde_json::json!({ "token": token, "value": { "kind": "end" } }),
-        )))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(run) = runs.get_mut(&token) else {
+            return None;
+        };
+        let step = run.advance(ProgressEvent::End);
+        if step.retired {
+            runs.remove(&token);
+        }
+        drop(runs);
+        if step.retired {
+            self.progress_changed.notify_waiters();
+        }
+        matches!(step.frames, ProgressFrames::End | ProgressFrames::BeginEnd).then(|| {
+            Message::Notification(Notification::new(
+                "$/progress".to_string(),
+                serde_json::json!({ "token": token, "value": { "kind": "end" } }),
+            ))
+        })
     }
 
     /// End a status-open token, forgetting its view once the work completes.
@@ -972,8 +1107,8 @@ impl Shared {
 
     /// Publish progress only after successful creation, while its owner is live.
     ///
-    /// The progress tests drive this directly; production callers publish the
-    /// create request through the same helpers in their own order.
+    /// The progress tests drive this directly; production callers announce the
+    /// create request in [`Self::begin_progress_run`] instead.
     #[cfg(test)]
     async fn create_progress(
         &self,
@@ -981,50 +1116,87 @@ impl Shared {
         token: &str,
         command: &str,
     ) {
-        let Some((pending, rx)) = self.announce_progress_create(token, false) else {
+        let Some((pending, rx)) = self.announce_progress_create(sender, token) else {
             return;
         };
         self.await_progress_create(sender, token, command, pending, rx)
             .await;
     }
 
-    /// Put a progress token's create request on the wire in the caller's own
-    /// publication order, ahead of any begin the caller publishes next.
+    /// The single ordered writer for a token's `$/progress` traffic.
     ///
-    /// Marking the create in flight before announcing it keeps a racing end
-    /// deferring to the reply instead of removing the run unseen. A
-    /// `claim_visible` run (status open) enters the single Creating state in
-    /// that same store: it claims the visible slot so the reply cannot publish
-    /// a second begin for a begin the caller publishes next. Returns `None`,
-    /// after abandoning the pending create, when the run is gone or the client
-    /// request transport is closed.
-    fn announce_progress_create(
+    /// Every create request, begin and end leaves here on the connection's one
+    /// ordered channel, after the caller committed the transition that
+    /// authorises it while holding the `progress` lock. Frames therefore leave
+    /// in transition order, and a frame whose transition did not commit is
+    /// never written. The create request registers its waiter through
+    /// [`Self::register_outbound`] before it is sent, so a fast reply always
+    /// finds it.
+    fn write_progress(
         &self,
+        sender: &mpsc::UnboundedSender<Message>,
         token: &str,
-        claim_visible: bool,
+        write: ProgressWrite<'_>,
     ) -> Option<(PendingOutbound, tokio::sync::oneshot::Receiver<Response>)> {
-        {
-            let mut runs = self.progress.lock().unwrap_or_else(|p| p.into_inner());
-            let run = runs.get_mut(token)?;
-            run.create_pending = true;
-            if claim_visible {
-                run.visible = true;
+        match write {
+            ProgressWrite::Create => {
+                match self.register_outbound(
+                    "window/workDoneProgress/create",
+                    serde_json::json!({ "token": token }),
+                ) {
+                    Ok(registration) => Some(registration),
+                    Err(_) => None,
+                }
             }
-        }
-        match self.register_outbound(
-            "window/workDoneProgress/create",
-            serde_json::json!({ "token": token }),
-        ) {
-            Ok(pending) => Some(pending),
-            Err(_) => {
-                self.abandon_pending_create(token);
+            ProgressWrite::Frames { frames, command } => {
+                if matches!(frames, ProgressFrames::Begin | ProgressFrames::BeginEnd) {
+                    let _ = sender.send(Message::Notification(Notification::new(
+                        "$/progress".to_string(),
+                        serde_json::json!({ "token": token, "value": {
+                            "kind": "begin", "title": "Git", "message": command, "cancellable": true,
+                        } }),
+                    )));
+                }
+                if matches!(frames, ProgressFrames::End | ProgressFrames::BeginEnd) {
+                    let _ = sender.send(Message::Notification(Notification::new(
+                        "$/progress".to_string(),
+                        serde_json::json!({ "token": token, "value": { "kind": "end" } }),
+                    )));
+                }
                 None
             }
         }
     }
 
-    /// Await a create reply, then publish the begin it unlocks, or the
-    /// complete begin/end pair for an owner that already ended.
+    /// Commit `Uncreated → Creating` and emit the create request in the caller's
+    /// own publication order, ahead of any begin the caller publishes next.
+    ///
+    /// A racing end defers to the reply instead of removing the run unseen.
+    /// Returns `None`, after resetting the run, when it is gone or the client
+    /// request transport is closed.
+    fn announce_progress_create(
+        &self,
+        sender: &mpsc::UnboundedSender<Message>,
+        token: &str,
+    ) -> Option<(PendingOutbound, tokio::sync::oneshot::Receiver<Response>)> {
+        let mut runs = self.progress.lock().unwrap_or_else(|p| p.into_inner());
+        runs.get_mut(token)?.advance(ProgressEvent::Announce);
+        // Emit the request while the lock is held, so it precedes every frame
+        // this token can publish on the same ordered channel.
+        if let Some(registration) = self.write_progress(sender, token, ProgressWrite::Create) {
+            return Some(registration);
+        }
+        let step = runs.get_mut(token)?.advance(ProgressEvent::Failed);
+        if step.retired {
+            runs.remove(token);
+            drop(runs);
+            self.progress_changed.notify_waiters();
+        }
+        None
+    }
+
+    /// Await a create reply, then commit the begin it unlocks, or the complete
+    /// begin/end pair for an owner that already ended.
     async fn await_progress_create(
         &self,
         sender: &mpsc::UnboundedSender<Message>,
@@ -1046,53 +1218,47 @@ impl Shared {
         let Some(run) = runs.get_mut(token) else {
             return;
         };
-        run.create_pending = false;
-        if run.visible {
-            // The status-open token published its begin before the loading
-            // render, so a late confirmation must not repeat it. The owner
-            // still ends the token once the completion render is enqueued.
-            return;
-        }
-        if run.ended {
-            // The owner finished before the client confirmed the token, so
-            // nothing was published at the time. Publish the complete pair
-            // now: the client observes begin then end and never a token that
-            // was confirmed but silently dropped.
+        // `Creating → Created` commits on the reply; `Created → Begun` then
+        // authorises the begin. A run the status caller already claimed is
+        // `Begun`, and publishes nothing here; an owner that ended while the
+        // request was in flight is `Ended` and flushes the pair instead.
+        let created = run.advance(ProgressEvent::Confirmed);
+        let step = if created.retired {
+            created
+        } else {
+            run.advance(ProgressEvent::Begin)
+        };
+        if step.retired {
             runs.remove(token);
-            let _ = sender.send(Message::Notification(Notification::new(
-                "$/progress".to_string(),
-                serde_json::json!({ "token": token, "value": {
-                    "kind": "begin", "title": "Git", "message": command, "cancellable": true,
-                } }),
-            )));
-            let _ = sender.send(Message::Notification(Notification::new(
-                "$/progress".to_string(),
-                serde_json::json!({ "token": token, "value": { "kind": "end" } }),
-            )));
-            drop(runs);
-            self.progress_changed.notify_waiters();
-            return;
         }
-        run.visible = true;
-        let _ = sender.send(Message::Notification(Notification::new("$/progress".to_string(), serde_json::json!({ "token": token, "value": { "kind": "begin", "title": "Git", "message": command, "cancellable": true } }))));
+        let _ = self.write_progress(
+            sender,
+            token,
+            ProgressWrite::Frames {
+                frames: step.frames,
+                command,
+            },
+        );
+        drop(runs);
+        if step.retired {
+            self.progress_changed.notify_waiters();
+        }
     }
 
-    /// Retire an in-flight create that can no longer publish.
+    /// Reset an in-flight create that can no longer publish.
     ///
-    /// The pending marker is cleared, and a run whose owner already ended is
-    /// removed: no reply will ever arrive to flush its pair, so the token
-    /// stays unobserved and cannot wedge progress waiting. A run claimed
-    /// visible at announcement is reset too: a failed create must not leave a
-    /// pre-visible token. Confirmed runs clear their pending marker before
-    /// becoming visible, so they never reach this path.
+    /// A failed create publishes no frame and returns the run to `Uncreated`,
+    /// so no token sticks and a later end retires it unseen. A run whose owner
+    /// already ended is removed: no reply will ever arrive to flush its pair,
+    /// so it must not wedge progress waiting. A begin that was already
+    /// published stays `Begun` so its owner's end can still close it.
     fn abandon_pending_create(&self, token: &str) {
         let mut runs = self.progress.lock().unwrap_or_else(|p| p.into_inner());
         let Some(run) = runs.get_mut(token) else {
             return;
         };
-        run.create_pending = false;
-        run.visible = false;
-        if run.ended {
+        let step = run.advance(ProgressEvent::Failed);
+        if step.retired {
             runs.remove(token);
             drop(runs);
             self.progress_changed.notify_waiters();
@@ -1101,30 +1267,29 @@ impl Shared {
 
     /// Finish the progress sequence started by [`Self::begin_progress`].
     fn end_progress(&self, sender: &mpsc::UnboundedSender<Message>, token: &str) {
-        // Serialize report/end sends with removal, so a racing cancel cannot
-        // resurrect an ended token. Repeated terminal release is harmless.
+        // Commit and emit under one lock, so a racing cancel cannot resurrect an
+        // ended token and an end can never precede its begin. Repeated terminal
+        // release is harmless.
         let mut progress = self.progress.lock().unwrap_or_else(|p| p.into_inner());
         let Some(run) = progress.get_mut(token) else {
             return;
         };
-        let (visible, create_pending) = (run.visible, run.create_pending);
-        if !visible && create_pending {
-            // The client has not confirmed the token yet, so the end cannot
-            // be published without its begin. Defer it: the confirmed create
-            // publishes begin then end instead of silently dropping both.
-            run.ended = true;
-            drop(progress);
+        let step = run.advance(ProgressEvent::End);
+        if step.retired {
+            progress.remove(token);
+        }
+        let _ = self.write_progress(
+            sender,
+            token,
+            ProgressWrite::Frames {
+                frames: step.frames,
+                command: "",
+            },
+        );
+        drop(progress);
+        if step.retired {
             self.progress_changed.notify_waiters();
-            return;
         }
-        progress.remove(token);
-        if visible {
-            let _ = sender.send(Message::Notification(Notification::new(
-                "$/progress".to_string(),
-                serde_json::json!({ "token": token, "value": { "kind": "end" } }),
-            )));
-        }
-        self.progress_changed.notify_waiters();
     }
 
     /// Stop new work and cancel every operation that can wait on the client.
@@ -1199,7 +1364,7 @@ impl Shared {
             run.cancellation_requested = true;
             // Acknowledge intent, not termination or repository outcome. Keep
             // progress and the repository reservation until the owner finishes.
-            if run.visible {
+            if run.phase == ProgressPhase::Begun {
                 let _ = self.sender.send(Message::Notification(Notification::new(
                     "$/progress".to_string(),
                     serde_json::json!({ "token": token, "value": {
@@ -2092,6 +2257,7 @@ fn capabilities(encoding: Encoding) -> Result<Value> {
             resolve_provider: Some(false),
             work_done_progress_options: Default::default(),
         }),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
@@ -2146,6 +2312,7 @@ fn is_request_method(method: &str) -> bool {
             | "textDocument/documentSymbol"
             | "textDocument/definition"
             | "textDocument/documentLink"
+            | "textDocument/hover"
             | "textDocument/foldingRange"
             | "textDocument/semanticTokens/full"
             | ViewOpenRequest::METHOD
@@ -2157,6 +2324,7 @@ fn is_request_method(method: &str) -> bool {
             | ViewPickRespondRequest::METHOD
             | ViewResyncRequest::METHOD
             | "window/workDoneProgress/create"
+            | "magit/configPath"
     )
 }
 
@@ -2464,7 +2632,11 @@ mod commit_tests {
             }
             create.await;
             assert!(shared.progress.lock().unwrap().contains_key(&token));
-            assert!(!shared.progress.lock().unwrap()[&token].visible);
+            assert_eq!(
+                shared.progress.lock().unwrap()[&token].phase,
+                ProgressPhase::Uncreated,
+                "a failed create resets the run and leaves no visible token"
+            );
             shared.end_progress(&shared.sender, &token);
             assert!(messages.try_recv().is_err());
             assert!(shared.outbound.lock().unwrap().is_empty());
@@ -2477,7 +2649,10 @@ mod commit_tests {
         let (token, cancel) = shared.begin_progress(&shared.sender, "stage", None, Some("repo"));
         assert!(!cancel.is_cancelled());
         assert!(shared.progress.lock().unwrap().contains_key(&token));
-        assert!(!shared.progress.lock().unwrap()[&token].visible);
+        assert_eq!(
+            shared.progress.lock().unwrap()[&token].phase,
+            ProgressPhase::Uncreated
+        );
         shared.terminal_cleanup();
         assert!(cancel.is_cancelled());
         shared.end_progress(&shared.sender, &token);
@@ -2488,38 +2663,34 @@ mod commit_tests {
     }
 
     #[tokio::test]
-    async fn status_progress_claims_visibility_before_create_reply_and_ends_once() {
+    async fn status_progress_begins_before_the_create_reply_and_ends_once() {
         let (shared, mut messages) = test_shared();
         shared.client.lock().unwrap().work_done_progress = true;
         let token = shared
             .begin_status_progress(&shared.sender, "repo")
             .expect("status progress token");
-        {
-            let progress = shared.progress.lock().unwrap();
-            let run = &progress[&token];
-            assert!(run.create_pending, "the create reply is still outstanding");
-            assert!(
-                run.visible,
-                "the status begin is claimed before the reply resolves"
-            );
-        }
+        assert_eq!(
+            shared.progress.lock().unwrap()[&token].phase,
+            ProgressPhase::Begun,
+            "the status begin is committed before the reply resolves"
+        );
+        assert_eq!(
+            shared.outbound.lock().unwrap().len(),
+            1,
+            "the create reply is still outstanding"
+        );
         let id = request_id(&mut messages);
-        // The status path publishes its begin directly, ahead of the reply.
+        // The status path publishes its begin ahead of the reply.
         let Message::Notification(begin) = messages.try_recv().unwrap() else {
             panic!("expected the status begin")
         };
         assert_eq!(begin.params["value"]["kind"], "begin");
+        assert_eq!(begin.params["value"]["message"], "status open");
         shared.resolve_outbound(Response::new_ok(id, Value::Null));
+        // Let the spawned confirmation run: it must publish nothing.
         for _ in 0..16 {
-            if !shared.progress.lock().unwrap()[&token].create_pending {
-                break;
-            }
             tokio::task::yield_now().await;
         }
-        assert!(
-            !shared.progress.lock().unwrap()[&token].create_pending,
-            "the create reply must be consumed"
-        );
         assert!(
             messages.try_recv().is_err(),
             "the reply publishes no second begin"
@@ -2532,6 +2703,146 @@ mod commit_tests {
         assert!(messages.try_recv().is_err(), "exactly one begin and end");
         assert!(shared.progress.lock().unwrap().is_empty());
         assert!(shared.outbound.lock().unwrap().is_empty());
+    }
+
+    /// A status-style begin that races the create reply publishes one begin.
+    #[tokio::test]
+    async fn progress_duplicate_begin_race_emits_one_begin() {
+        let (shared, mut messages) = test_shared();
+        let (token, _) = shared.begin_progress(&shared.sender, "status open", None, Some("repo"));
+        let (pending, rx) = shared
+            .announce_progress_create(&shared.sender, &token)
+            .expect("create request");
+        let id = request_id(&mut messages);
+        // Claim the begin before the reply is awaited: the interleaving that
+        // used to publish a second begin from the reply path.
+        shared.claim_progress_begin(&shared.sender, &token, "status open");
+        assert_eq!(
+            shared.progress.lock().unwrap()[&token].phase,
+            ProgressPhase::Begun
+        );
+        shared.resolve_outbound(Response::new_ok(id, Value::Null));
+        shared
+            .await_progress_create(&shared.sender, &token, "status open", pending, rx)
+            .await;
+        shared.end_progress(&shared.sender, &token);
+        let mut kinds = Vec::new();
+        while let Ok(Message::Notification(notice)) = messages.try_recv() {
+            kinds.push(notice.params["value"]["kind"].as_str().unwrap().to_string());
+        }
+        assert_eq!(
+            kinds,
+            ["begin", "end"],
+            "the reply publishes no second begin"
+        );
+        assert!(shared.progress.lock().unwrap().is_empty());
+        assert!(shared.outbound.lock().unwrap().is_empty());
+    }
+
+    /// Each lifecycle arrow commits once and authorises its frame exactly once.
+    #[test]
+    fn progress_state_machine_commits_each_transition_once() {
+        let step = |frames, retired| ProgressStep { frames, retired };
+        let mut run = progress_run();
+
+        assert_eq!(
+            run.advance(ProgressEvent::Announce),
+            step(ProgressFrames::None, false)
+        );
+        assert_eq!(run.phase, ProgressPhase::Creating);
+
+        // Creating → Created on the reply.
+        assert_eq!(
+            run.advance(ProgressEvent::Confirmed),
+            step(ProgressFrames::None, false)
+        );
+        assert_eq!(run.phase, ProgressPhase::Created);
+
+        // Created → Begun publishes the begin, once.
+        assert_eq!(
+            run.advance(ProgressEvent::Begin),
+            step(ProgressFrames::Begin, false)
+        );
+        assert_eq!(run.phase, ProgressPhase::Begun);
+        assert_eq!(
+            run.advance(ProgressEvent::Begin),
+            step(ProgressFrames::None, false),
+            "a repeated begin publishes nothing"
+        );
+        assert_eq!(
+            run.advance(ProgressEvent::Confirmed),
+            step(ProgressFrames::None, false),
+            "a late reply publishes no second begin"
+        );
+
+        // Begun → Ended publishes the end and retires the token.
+        assert_eq!(
+            run.advance(ProgressEvent::End),
+            step(ProgressFrames::End, true)
+        );
+        assert_eq!(run.phase, ProgressPhase::Ended);
+        assert_eq!(
+            run.advance(ProgressEvent::End),
+            step(ProgressFrames::None, false),
+            "repeated release is harmless"
+        );
+    }
+
+    /// The deferred end pair and the failed-create reset each commit once.
+    #[test]
+    fn progress_state_machine_defers_end_and_resets_failed_create() {
+        let step = |frames, retired| ProgressStep { frames, retired };
+
+        // An end before the reply defers; the confirmation flushes one pair.
+        let mut run = progress_run();
+        run.advance(ProgressEvent::Announce);
+        assert_eq!(
+            run.advance(ProgressEvent::End),
+            step(ProgressFrames::None, false)
+        );
+        assert_eq!(run.phase, ProgressPhase::Ended);
+        assert_eq!(
+            run.advance(ProgressEvent::Confirmed),
+            step(ProgressFrames::BeginEnd, true),
+            "the confirmed create publishes begin then end"
+        );
+
+        // A failed create resets the run; nothing is published and the end
+        // retires it unseen.
+        let mut run = progress_run();
+        run.advance(ProgressEvent::Announce);
+        assert_eq!(
+            run.advance(ProgressEvent::Failed),
+            step(ProgressFrames::None, false)
+        );
+        assert_eq!(run.phase, ProgressPhase::Uncreated);
+        assert_eq!(
+            run.advance(ProgressEvent::End),
+            step(ProgressFrames::None, true)
+        );
+
+        // A status-style begin claimed before the reply silences it.
+        let mut run = progress_run();
+        run.advance(ProgressEvent::Announce);
+        assert_eq!(
+            run.advance(ProgressEvent::Begin),
+            step(ProgressFrames::Begin, false)
+        );
+        assert_eq!(
+            run.advance(ProgressEvent::Confirmed),
+            step(ProgressFrames::None, false)
+        );
+    }
+
+    fn progress_run() -> ProgressRun {
+        ProgressRun {
+            cancel: CancelHandle::new(),
+            edit_id: None,
+            edit_scope: None,
+            cancellation_requested: false,
+            repo: None,
+            phase: ProgressPhase::Uncreated,
+        }
     }
 
     #[test]

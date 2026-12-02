@@ -1,4 +1,4 @@
-use crate::patch::{self, FileLayout, Hunk, Selection, SelectionOp};
+use crate::patch::{self, FileDiff, FileLayout, Hunk, Selection, SelectionOp};
 use crate::runner;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -327,6 +327,20 @@ pub struct StashEntry {
     pub message: String,
 }
 
+/// One display-only commit row in a status commit-list section.
+///
+/// The identity is the full commit object ID, never the row position, so a
+/// refresh that inserts or drops commits keeps every surviving row stable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusCommit {
+    /// Full object ID; the stable node identity.
+    pub oid: String,
+    /// Abbreviated commit hash as displayed.
+    pub short: String,
+    /// Subject line of the commit.
+    pub subject: String,
+}
+
 /// Abbreviated-commit summary of one status header ref (`Head:`, `Merge:`,
 /// `Push:`): the ref name as displayed, the full commit it resolves to, and
 /// the abbreviated hash plus subject Git reports for that commit.
@@ -342,6 +356,37 @@ pub struct RefSummary {
     pub subject: String,
 }
 
+/// One Git ref with the commit it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefEntry {
+    /// Full ref name, e.g. `refs/heads/main`.
+    pub full_name: String,
+    /// Short display name, e.g. `main` or `origin/main`.
+    pub name: String,
+    /// Object ID of the commit the ref points at.
+    pub oid: String,
+}
+
+/// One commit that touched a file's line range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineHistoryEntry {
+    /// Object ID of the commit that touched the range.
+    pub oid: String,
+    /// Subject line of the commit.
+    pub subject: String,
+}
+
+/// One HEAD reflog entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflogEntry {
+    /// Object ID of the commit the entry records.
+    pub oid: String,
+    /// Reflog selector, e.g. `HEAD@{0}`; a display label, not an identity.
+    pub selector: String,
+    /// Subject of the operation the reflog entry records.
+    pub subject: String,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -352,6 +397,11 @@ pub struct Status {
     pub head: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    /// Full ref name the unpushed commits are compared against: the resolved
+    /// push destination when it exists, else the upstream; absent when neither
+    /// resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,6 +418,10 @@ pub struct Status {
     /// when no push destination resolves to a commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<RefSummary>,
+    /// Abbreviated tag summary backing the `Tag:` line; absent when no tag
+    /// points at `HEAD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<RefSummary>,
     pub staged: Vec<FileEntry>,
     pub unstaged: Vec<FileEntry>,
     /// Files Git does not track yet; they have no hunks.
@@ -375,6 +429,22 @@ pub struct Status {
     /// Stash entries, oldest last as `git stash list` reports them.
     #[serde(default)]
     pub stashes: Vec<StashEntry>,
+    /// Commits `HEAD` has that its `baseline` lacks, newest first; empty when
+    /// there is no baseline, no commit or a detached HEAD.
+    #[serde(default)]
+    pub unpushed: Vec<StatusCommit>,
+    /// Commits the push destination (`baseline`) has that the upstream lacks,
+    /// newest first; empty when no push destination differs from the upstream.
+    #[serde(default)]
+    pub pushed: Vec<StatusCommit>,
+    /// Commits the upstream has that the push destination (`baseline`) lacks,
+    /// newest first; empty when no push destination differs from the upstream.
+    #[serde(default)]
+    pub unpulled: Vec<StatusCommit>,
+    /// A short recent-commit list for `HEAD`, newest first; empty in a
+    /// repository with no commits.
+    #[serde(default)]
+    pub recent: Vec<StatusCommit>,
 }
 
 impl Status {
@@ -478,6 +548,26 @@ pub struct GitLogPage {
     pub has_more: bool,
     /// Connector-only rows emitted by Git in graph mode.
     pub rows: Vec<GitLogRow>,
+}
+
+/// Structured detail for one revision.
+///
+/// The message is the complete commit body, and each file entry is a parsed
+/// [`FileDiff`], so views read hunks and lines instead of rendered text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionData {
+    /// Full commit object ID.
+    pub oid: String,
+    /// Full parent object IDs, in order.
+    pub parents: Vec<String>,
+    /// Complete commit message body, not just the subject.
+    pub message: String,
+    /// Author name and email display string.
+    pub author: String,
+    /// Author date as an ISO-8601 string.
+    pub date: String,
+    /// Per-file diffs in Git's order, diffed against the first parent.
+    pub files: Vec<FileDiff>,
 }
 
 /// A recorded commit, with any diagnostic from cancellation, output or message reading.
@@ -625,15 +715,21 @@ impl Status {
             branch: "HEAD".to_string(),
             head: None,
             upstream: None,
+            baseline: None,
             ahead: None,
             behind: None,
             head_summary: None,
             merge: None,
             push: None,
+            tag: None,
             staged: Vec::new(),
             unstaged: Vec::new(),
             untracked: Vec::new(),
             stashes: Vec::new(),
+            unpushed: Vec::new(),
+            pushed: Vec::new(),
+            unpulled: Vec::new(),
+            recent: Vec::new(),
         }
     }
 }
@@ -747,12 +843,17 @@ pub(crate) struct RebaseTodoSnapshot {
     pub owner: RebaseTodoOwner,
 }
 
+/// The unified-diff context size used when configuration does not set one.
+pub const DEFAULT_DIFF_CONTEXT: u32 = 3;
+
 /// A Git repository handle, cheap to clone once discovery resolved its identities.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
     root: PathBuf,
     git_dir: PathBuf,
     common_dir: PathBuf,
+    /// Unified-diff context (`-U<n>`) every diff from this handle requests.
+    diff_context: u32,
 }
 
 /// Exact staged state owned by a prepared instant autosquash operation.
@@ -771,6 +872,37 @@ impl Drop for RebaseTodoLock {
     fn drop(&mut self) {
         let _ = &self.file;
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The external executable backing `git absorb`, resolved via `PATH`.
+const GIT_ABSORB_EXECUTABLE: &str = "git-absorb";
+
+/// Where to install the optional `git-absorb` dependency from.
+pub const GIT_ABSORB_REPOSITORY: &str = "https://github.com/tummychow/git-absorb";
+
+/// The user-facing message when `git-absorb` is not on `PATH`.
+pub fn missing_git_absorb_message() -> String {
+    format!(
+        "This command requires git-absorb, which is not installed or available on PATH. \
+         Install it from {GIT_ABSORB_REPOSITORY} and try again."
+    )
+}
+
+/// Whether `candidate` is an executable regular file (PATH probe only).
+fn is_executable(candidate: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        candidate
+            .metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = candidate;
+        true
     }
 }
 
@@ -883,6 +1015,37 @@ impl GitRepo {
         self.rebase_operation("--abort", false)
     }
 
+    /// Run `git absorb` against this repository using the optional external
+    /// `git-absorb` executable; `and_rebase` adds `--and-rebase`.
+    ///
+    /// The `git-absorb` dependency is probed on `PATH` at invoke time only, so
+    /// a missing executable never affects startup or unrelated operations.
+    pub fn absorb(&self, and_rebase: bool) -> Result<()> {
+        if !Self::git_absorb_available() {
+            return Err(Error::new(missing_git_absorb_message()));
+        }
+        if and_rebase {
+            self.run(&["absorb", "--and-rebase"])?;
+        } else {
+            self.run(&["absorb"])?;
+        }
+        Ok(())
+    }
+
+    /// Whether a `git-absorb` executable resolves on `PATH` right now.
+    ///
+    /// This only probes executability; it never installs, downloads or runs
+    /// anything.
+    pub fn git_absorb_available() -> bool {
+        let Some(path) = std::env::var_os("PATH") else {
+            return false;
+        };
+        std::env::split_paths(&path).any(|dir| {
+            let candidate = dir.join(GIT_ABSORB_EXECUTABLE);
+            candidate.is_file() && is_executable(&candidate)
+        })
+    }
+
     fn rebase_operation(&self, operation: &str, noninteractive: bool) -> Result<()> {
         if self.rebase_state()?.is_none() {
             return Err(Error::new("No rebase operation is in progress."));
@@ -950,17 +1113,6 @@ impl GitRepo {
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect())
-    }
-
-    /// Every remote-tracking ref name, excluding each remote's symbolic `HEAD`.
-    pub fn remote_ref_names(&self) -> Result<Vec<String>> {
-        let output = self.run(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"])?;
-        Ok(output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
             .map(str::to_string)
             .collect())
     }
@@ -1121,6 +1273,15 @@ impl GitRepo {
         })
     }
 
+    /// Abbreviated summary of the tag `HEAD` points at, or `None` when no tag
+    /// points at it. A tag name is peeled to its commit through
+    /// [`Self::ref_summary`], so an annotated tag resolves from its tag object.
+    fn head_tag_summary(&self) -> Option<RefSummary> {
+        let tags = self.run(&["tag", "--points-at", "HEAD"]).ok()?;
+        let name = tags.lines().map(str::trim).find(|name| !name.is_empty())?;
+        self.ref_summary(name, name)
+    }
+
     /// Push-destination ref display name for `branch`, or `None` when Git
     /// defines no implicit push destination.
     ///
@@ -1149,12 +1310,17 @@ impl GitRepo {
         Ok(remote.map(|remote| format!("{remote}/{branch}")))
     }
 
-    /// Fill the `Head:`/`Merge:`/`Push:` summaries of a freshly parsed
-    /// status. Resolution is best-effort: anything unconfigured or
+    /// Fill the `Head:`/`Merge:`/`Push:`/`Tag:` summaries and the unpushed
+    /// baseline of a freshly parsed status. Resolution is best-effort: anything
+    /// unconfigured or
     /// unresolvable stays `None` so the header omits the line instead of
     /// showing a stale or invented ref. A detached HEAD has no branch config
-    /// to resolve from, so both remote lines are skipped outright.
+    /// to resolve from, so both remote lines are skipped outright, but a tag
+    /// still points at its commit.
     fn resolve_header_refs(&self, status: &mut Status) {
+        if status.head.is_some() {
+            status.tag = self.head_tag_summary();
+        }
         if status.branch == "HEAD" {
             if let Some(head) = status.head.clone() {
                 status.head_summary = self.ref_summary("HEAD", &head);
@@ -1171,7 +1337,98 @@ impl GitRepo {
             .resolve_push_ref(&status.branch, status.upstream.as_deref())
             .ok()
             .flatten();
-        status.push = push.and_then(|name| self.ref_summary(&name, &name));
+        status.push = push
+            .as_deref()
+            .and_then(|name| self.ref_summary(name, name));
+        // The baseline is the push destination Git would push to, falling back
+        // to the upstream when Git defines no push destination or its
+        // remote-tracking ref does not exist locally. Resolution is a
+        // read-only `rev-parse`/config probe; it never fetches.
+        status.baseline = match &status.push {
+            Some(push) => Some(push.name.clone()),
+            None => status.upstream.clone(),
+        };
+    }
+
+    /// Number of recent commits the status view lists.
+    const RECENT_LIMIT: usize = 10;
+
+    /// Number of pushed commits the status view lists.
+    const PUSHED_LIMIT: usize = 20;
+
+    /// Number of unpulled commits the status view lists.
+    const UNPULLED_LIMIT: usize = 20;
+
+    /// Fill the display-only commit lists of a freshly parsed status.
+    ///
+    /// These are best-effort reads: the unpushed list needs a branch with a
+    /// baseline, the pushed and unpulled lists need a push destination that
+    /// differs from the upstream, and the recent list needs a commit, so an
+    /// unborn, detached or untracked repository simply keeps the empty list its
+    /// section labels.
+    fn read_commit_sections(&self, status: &mut Status) {
+        if status.head.is_some() && status.branch != "HEAD" {
+            if let Some(baseline) = &status.baseline {
+                status.unpushed = self
+                    .commit_rows(&format!("{baseline}..HEAD"), None)
+                    .unwrap_or_default();
+                // Pushed commits are the push destination's commits the
+                // upstream lacks, and unpulled commits are the upstream's
+                // commits the push destination lacks. Equal refs share every
+                // commit, so both sections stay empty.
+                if let Some(upstream) = &status.upstream {
+                    if upstream != baseline {
+                        status.pushed = self
+                            .commit_rows(
+                                &format!("{upstream}..{baseline}"),
+                                Some(Self::PUSHED_LIMIT),
+                            )
+                            .unwrap_or_default();
+                        status.unpulled = self
+                            .commit_rows(
+                                &format!("{baseline}..{upstream}"),
+                                Some(Self::UNPULLED_LIMIT),
+                            )
+                            .unwrap_or_default();
+                    }
+                }
+            }
+        }
+        if status.head.is_some() {
+            status.recent = self
+                .commit_rows("HEAD", Some(Self::RECENT_LIMIT))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Read abbreviated commit rows for `revision`, newest first.
+    fn commit_rows(&self, revision: &str, limit: Option<usize>) -> Result<Vec<StatusCommit>> {
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            "--no-color".to_string(),
+            "--format=%h%x00%H%x00%s".to_string(),
+        ];
+        if let Some(limit) = limit {
+            args.push("-n".to_string());
+            args.push(limit.to_string());
+        }
+        args.push("--end-of-options".to_string());
+        args.push(revision.to_string());
+        let raw = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(raw
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let short = fields.next()?.to_string();
+                let oid = fields.next()?.to_string();
+                let subject = fields.next().unwrap_or_default().to_string();
+                Some(StatusCommit {
+                    oid,
+                    short,
+                    subject,
+                })
+            })
+            .collect())
     }
 
     /// Most recent commit shared by `left` and `right`, or `None` when Git
@@ -1660,6 +1917,15 @@ impl GitRepo {
         Ok(())
     }
 
+    /// The configured Git author identity as `Name <email>`.
+    ///
+    /// Reads the identity Git itself would use for a new commit, including
+    /// environment and repository configuration, so trailers match authorship.
+    pub fn author_ident(&self) -> Result<String> {
+        let ident = Self::command_in(&self.root, &["var", "GIT_AUTHOR_IDENT"])?;
+        parse_author_ident(&ident)
+    }
+
     /// Check an external author-date expression without changing repository state.
     pub fn validate_author_date(&self, date: &str) -> Result<()> {
         Self::command_in_with_env(
@@ -1749,6 +2015,7 @@ impl GitRepo {
                 root,
                 git_dir,
                 common_dir,
+                diff_context: DEFAULT_DIFF_CONTEXT,
             },
             branch,
         )))
@@ -1771,6 +2038,21 @@ impl GitRepo {
     /// The repository's working-tree root.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The unified-diff context size (`-U<n>`) this handle's diffs request.
+    pub fn diff_context(&self) -> u32 {
+        self.diff_context
+    }
+
+    /// Return this handle with `context` as the unified-diff context size.
+    ///
+    /// Configuration is applied once at the boundary that owns it; every diff
+    /// this handle produces then requests the same `-U<n>`, so a displayed
+    /// hunk and the fresh diff that builds its patch never disagree.
+    pub fn with_diff_context(mut self, context: u32) -> Self {
+        self.diff_context = context;
+        self
     }
 
     /// Append an ignore rule to the explicitly selected scope without replacing existing bytes.
@@ -2228,6 +2510,144 @@ impl GitRepo {
         })
     }
 
+    /// Fetch one revision's full message, parents and per-file diffs.
+    ///
+    /// The message comes from the commit object, not the log subject, and each
+    /// file entry is parsed at this boundary through [`patch`], so callers never
+    /// read or re-parse rendered text. A merge is diffed against its first
+    /// parent.
+    pub fn revision_detail(&self, oid: &str) -> Result<RevisionData> {
+        let meta = self.run(&[
+            "show",
+            "-s",
+            "--no-color",
+            "--format=%H%x00%P%x00%an <%ae>%x00%aI%x00%B%x00",
+            "--end-of-options",
+            oid,
+        ])?;
+        let fields: Vec<&str> = meta.split('\0').collect();
+        if fields.len() < 5
+            || fields[0].len() < 40
+            || !fields[0].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::new("unexpected git output for a revision"));
+        }
+        let diff = self.run(&[
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--patch",
+            "--root",
+            "--first-parent",
+            "--no-color",
+            &format!("-U{}", self.diff_context),
+            "--end-of-options",
+            fields[0],
+        ])?;
+        let files = Self::parse_diff_sections(&diff)?;
+        Ok(RevisionData {
+            oid: fields[0].to_string(),
+            parents: fields[1].split_whitespace().map(str::to_string).collect(),
+            message: fields[4].to_string(),
+            author: fields[2].to_string(),
+            date: fields[3].to_string(),
+            files,
+        })
+    }
+
+    /// Read `path`'s committed content at `revision` from the Git object store.
+    ///
+    /// The content always comes from the object named by the revision, never the
+    /// worktree, so a modified or deleted working file leaves it unchanged. An
+    /// unresolvable revision, a path absent from that revision, or a path that
+    /// names something other than a blob is reported as a readable [`Error`]
+    /// message.
+    pub fn file_at_revision(&self, revision: &str, path: &str) -> Result<String> {
+        if path.is_empty() {
+            return Err(Error::new(
+                "The `file-at-revision` view requires a non-empty `path`.",
+            ));
+        }
+        let tree = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{tree}}"),
+            ])
+            .map_err(|_| Error::new(format!("Revision `{revision}` cannot be resolved.")))?;
+        let tree = tree.trim();
+        let object = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{tree}:{path}"),
+            ])
+            .map_err(|_| {
+                Error::new(format!(
+                    "Path `{path}` does not exist at revision `{revision}`."
+                ))
+            })?;
+        let object = object.trim().to_string();
+        let kind = self.run(&["cat-file", "-t", &object])?;
+        if kind.trim() != "blob" {
+            return Err(Error::new(format!(
+                "`{path}` at revision `{revision}` is not a file."
+            )));
+        }
+        self.run(&["cat-file", "blob", &object])
+    }
+
+    /// Parse one `diff --git` section emitted by `git diff-tree` or `git diff`.
+    fn revision_file(section: &str) -> Result<FileDiff> {
+        patch::parse_file_diff(section)
+            .ok_or_else(|| Error::new("unexpected git diff output for a revision"))
+    }
+
+    /// Split a multi-file patch into one parsed [`FileDiff`] per file.
+    fn parse_diff_sections(diff: &str) -> Result<Vec<FileDiff>> {
+        let mut files = Vec::new();
+        let mut section = String::new();
+        for line in diff.split_inclusive('\n') {
+            if line.starts_with("diff --git ") && !section.is_empty() {
+                files.push(Self::revision_file(&section)?);
+                section.clear();
+            }
+            section.push_str(line);
+        }
+        if !section.trim().is_empty() {
+            files.push(Self::revision_file(&section)?);
+        }
+        Ok(files)
+    }
+
+    /// Parsed per-file diff between two endpoints.
+    ///
+    /// `three_dot` selects `from...to` (changes since the merge base) instead
+    /// of `from..to` (the two endpoint trees). Both endpoints are resolved to
+    /// commit object IDs first, so the comparison is explicit and cannot be
+    /// read as an option.
+    pub fn range_diff(&self, from: &str, to: &str, three_dot: bool) -> Result<Vec<FileDiff>> {
+        let left = self.resolve_commit(from)?;
+        let right = self.resolve_commit(to)?;
+        let separator = if three_dot { "..." } else { ".." };
+        let spec = format!("{left}{separator}{right}");
+        let unified = format!("-U{}", self.diff_context);
+        let diff = self.run(&[
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            unified.as_str(),
+            &spec,
+        ])?;
+        Self::parse_diff_sections(&diff)
+    }
+
     /// Resolve a revision expression to its full commit object ID.
     pub fn resolve_commit(&self, revision: &str) -> Result<String> {
         let value = self.run(&[
@@ -2527,6 +2947,91 @@ impl GitRepo {
             .collect())
     }
 
+    /// Every local branch, remote-tracking branch and tag with its commit.
+    ///
+    /// An annotated tag resolves through its peeled object, so `oid` always
+    /// names a commit the revision view can load.
+    pub fn ref_details(&self) -> Result<Vec<RefEntry>> {
+        let output = self.run(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(refname:short)%00%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])?;
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let full_name = fields.next()?.trim().to_string();
+                let name = fields.next()?.trim().to_string();
+                let oid = fields.next()?.trim().to_string();
+                Some(RefEntry {
+                    full_name,
+                    name,
+                    oid,
+                })
+            })
+            .collect())
+    }
+
+    /// Every HEAD reflog entry, newest first.
+    ///
+    /// Each entry carries the full commit object ID so callers open revisions by
+    /// identity; the selector is only a display label.
+    pub fn reflog_entries(&self) -> Result<Vec<ReflogEntry>> {
+        let output = match self.run(&["reflog", "--format=%H%x00%gD%x00%gs"]) {
+            Ok(output) => output,
+            Err(error) => {
+                // An unborn repository has no HEAD and so no reflog; it lists no
+                // entries instead of surfacing Git's "no commits yet" failure.
+                if !self.head_present()? {
+                    return Ok(Vec::new());
+                }
+                return Err(error);
+            }
+        };
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let oid = fields.next()?.trim().to_string();
+                let selector = fields.next()?.trim().to_string();
+                let subject = fields.next()?.trim().to_string();
+                Some(ReflogEntry {
+                    oid,
+                    selector,
+                    subject,
+                })
+            })
+            .collect())
+    }
+
+    /// Commits that touched `start..=end` of `path`, newest first.
+    ///
+    /// A range Git cannot walk - an unborn branch, a path absent from history or
+    /// a line past the file end - has no history to report, so it yields an
+    /// empty list and the view renders its message row rather than an error.
+    pub fn line_history(&self, path: &str, start: u64, end: u64) -> Result<Vec<LineHistoryEntry>> {
+        let range = format!("{start},{end}:{path}");
+        let output = match self.run(&["log", "-s", "--format=%H%x00%s", "-L", &range]) {
+            Ok(output) => output,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                let mut fields = line.split('\0');
+                let oid = fields.next()?.trim().to_string();
+                let subject = fields.next()?.trim().to_string();
+                Some(LineHistoryEntry { oid, subject })
+            })
+            .collect())
+    }
+
     /// Every configured remote name.
     pub fn remote_names(&self) -> Result<Vec<String>> {
         let output = self.run(&["remote"])?;
@@ -2636,6 +3141,7 @@ impl GitRepo {
         let mut status = self.parse_status(&raw, repo_path, presentation_files)?;
         self.resolve_header_refs(&mut status);
         status.stashes = self.list_stashes()?;
+        self.read_commit_sections(&mut status);
         // HEAD presence answers the same for every entry of this read, and the
         // porcelain branch header already carries it, so no per-file
         // `rev-parse --verify HEAD` spawn is needed.
@@ -2896,11 +3402,12 @@ impl GitRepo {
     /// [`RenameOrigins`] lookup.
     fn diff_side(&self, path: &str, staged: bool, origin: Option<&str>) -> Result<String> {
         record_diff_call(&self.root.join(path));
+        let unified = format!("-U{}", self.diff_context);
         let mut args = vec!["-c", "core.quotepath=false", "diff"];
         if staged {
             args.push("--cached");
         }
-        args.extend(["-M", "-U3", "--"]);
+        args.extend(["-M", unified.as_str(), "--"]);
         match origin {
             Some(origin) => {
                 args.push(origin);
@@ -3777,6 +4284,25 @@ fn record_diff_call(path: &Path) {
         .or_insert(0) += 1;
 }
 
+/// Extract `Name <email>` from `git var GIT_AUTHOR_IDENT` output, which appends
+/// a timestamp and timezone after the closing angle bracket.
+fn parse_author_ident(ident: &str) -> Result<String> {
+    let ident = ident.trim();
+    let open = ident
+        .rfind('<')
+        .ok_or_else(|| Error::new("Git author identity has no email address"))?;
+    let close = ident[open + 1..]
+        .find('>')
+        .map(|offset| open + 1 + offset)
+        .ok_or_else(|| Error::new("Git author identity has no closing email bracket"))?;
+    let name = ident[..open].trim();
+    let email = &ident[open + 1..close];
+    if name.is_empty() || email.is_empty() {
+        return Err(Error::new("Git author identity is incomplete"));
+    }
+    Ok(format!("{name} <{email}>"))
+}
+
 /// Build a `git` child that can never write to the server's own stdout and
 /// never prompts on a terminal nobody is reading.
 ///
@@ -3907,6 +4433,7 @@ mod tests {
             root: PathBuf::from("/nonexistent"),
             git_dir: PathBuf::new(),
             common_dir: PathBuf::new(),
+            diff_context: DEFAULT_DIFF_CONTEXT,
         }
     }
 

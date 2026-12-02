@@ -10,7 +10,7 @@ use magit_lsp::menu::{Menu, MenuStatus};
 use magit_lsp::menus;
 use magit_lsp::protocol::{Effect, ViewRender};
 use magit_lsp::semantic_tokens;
-use magit_lsp::view::{Placement, ViewKind, Viewport};
+use magit_lsp::view::{Placement, ViewDescriptor, ViewKind, Viewport};
 
 fn menu_switch(test: &TestSession, view: &str, key: &str) -> bool {
     let menu = test.menu(view).expect("a menu view");
@@ -236,6 +236,192 @@ fn the_commit_menu_reflows_its_action_columns() {
             "no {token_type} token on the continuation line"
         );
     }
+}
+
+#[test]
+fn the_branch_menu_groups_checkout_variants_under_their_own_title() {
+    let menu = menus::named("branch").expect("branch menu");
+    // Sixty columns force the action columns to wrap, so a title that lived
+    // on a neighbouring column would strand its items. Ownership must come
+    // from the items' own group block instead.
+    let tree = menu.render(Viewport { cols: 60, rows: 30 });
+    assert!(
+        tree.lines.iter().any(|line| line.contains("Checkout new")),
+        "the checkout block renders its own title: {:?}",
+        tree.lines
+    );
+
+    // Each group node carries its items as children in document order, so
+    // the owner of an item is structural, not a distant column heading.
+    let owner_of = |key: &str| {
+        tree.nodes
+            .iter()
+            .find(|node| {
+                node.kind == magit_lsp::tree::NodeKind::Section
+                    && node
+                        .children
+                        .iter()
+                        .any(|child| child == &format!("menu:branch/item:{key}"))
+            })
+            .unwrap_or_else(|| panic!("no group owns {key}"))
+            .label
+            .clone()
+    };
+    for key in ["c", "s", "w"] {
+        assert_eq!(owner_of(key), "Checkout new", "{key} checks out");
+    }
+    for key in ["n", "S", "W"] {
+        assert_eq!(owner_of(key), "Create", "{key} only creates");
+    }
+    // The checkout items sit together in one wrap-proof block at any width.
+    for cols in [60u32, 140] {
+        let tree = menus::named("branch")
+            .expect("branch menu")
+            .render(Viewport { cols, rows: 30 });
+        let block: Vec<&str> = tree
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.contains("Checkout new"))
+            .collect();
+        assert_eq!(
+            block.len(),
+            1,
+            "one checkout block at {cols} cols: {block:?}"
+        );
+    }
+}
+
+#[test]
+fn branch_checkout_variants_keep_their_identities_and_statuses() {
+    use magit_lsp::commands::{registry, Availability};
+    use magit_lsp::menu::MenuStatus;
+    use magit_lsp::menus::ItemDef;
+
+    // Keys, commands and magit names come from the static definition; the
+    // runtime model drops the magit mirror, so the statuses are checked on
+    // the built menu below.
+    let def = magit_lsp::menus::branch::definition();
+    let mut seen = std::collections::HashMap::new();
+    for group in &def.groups {
+        for item in &group.items {
+            if let ItemDef::Action {
+                key,
+                command,
+                magit,
+                ..
+            } = item
+            {
+                seen.insert((*key, group.title), (*command, *magit));
+            }
+        }
+    }
+    assert_eq!(
+        seen.get(&("c", "Checkout new")),
+        Some(&("branch.create-and-checkout", "magit-branch-and-checkout")),
+        "c keeps its command and magit name under the checkout group"
+    );
+    assert_eq!(
+        seen.get(&("n", "Create")),
+        Some(&("branch.create", "magit-branch-create")),
+        "n keeps its command and magit name under the create group"
+    );
+    assert_eq!(
+        seen.get(&("w", "Checkout new")),
+        Some(&("branch.worktree-checkout", "magit-worktree-checkout")),
+        "w keeps its command and magit name under the checkout group"
+    );
+    assert_eq!(
+        seen.get(&("W", "Create")),
+        Some(&("branch.worktree-create", "magit-worktree-branch")),
+        "W keeps its command and magit name under the create group"
+    );
+
+    let menu = menus::named("branch").expect("branch menu");
+    let label_of = |key: &str| menu.item(key).expect("branch item").label().to_string();
+    assert_ne!(label_of("c"), label_of("n"), "c and n read distinctly");
+    assert_ne!(label_of("w"), label_of("W"), "w and W read distinctly");
+    assert!(
+        matches!(
+            menu.item("c"),
+            Some(magit_lsp::menu::Item::Action {
+                status: MenuStatus::Implemented,
+                ..
+            })
+        ),
+        "c stays implemented"
+    );
+    assert!(
+        matches!(
+            menu.item("n"),
+            Some(magit_lsp::menu::Item::Action {
+                status: MenuStatus::Implemented,
+                ..
+            })
+        ),
+        "n stays implemented"
+    );
+    for key in ["w", "W"] {
+        assert!(
+            matches!(
+                menu.item(key),
+                Some(magit_lsp::menu::Item::Action {
+                    status: MenuStatus::Planned { roadmap_id },
+                    ..
+                }) if roadmap_id == "R-6.1"
+            ),
+            "{key} stays planned"
+        );
+    }
+    assert_eq!(
+        registry().availability("branch.create-and-checkout"),
+        Some(Availability::Implemented)
+    );
+    for command in ["branch.worktree-checkout", "branch.worktree-create"] {
+        assert!(
+            matches!(
+                registry().availability(command),
+                Some(Availability::Planned(_))
+            ),
+            "{command} stays planned"
+        );
+    }
+
+    // Through the open menu `c` still dispatches while `w`/`W` stay guarded.
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let before = tmp.git(&["status", "--porcelain"]);
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let (descriptor, _render) = test.open_via_command("open.branch");
+    test.ack_view(&descriptor.id);
+    for (key, label) in [("w", label_of("w")), ("W", label_of("W"))] {
+        let outcome = test.press(key);
+        assert_eq!(
+            message_texts(&outcome.effects),
+            vec![format!("Not implemented yet: {label} (roadmap R-6.1)")],
+            "{key} stays planned-guarded"
+        );
+        assert!(outcome.render.is_none(), "{key} re-rendered");
+        assert!(
+            test.session().views().get(&descriptor.id).is_some(),
+            "{key} closed the menu"
+        );
+    }
+    assert_eq!(tmp.git(&["status", "--porcelain"]), before);
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), head.trim());
+
+    test.ui().reply_text(Some("HEAD".to_string()));
+    test.ui().reply_text(Some("created-via-c".to_string()));
+    test.press_ui("c");
+    assert_eq!(
+        tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "created-via-c",
+        "menu c still dispatches create-and-checkout"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "created-via-c"]).trim(), head.trim());
 }
 
 #[test]
@@ -1094,6 +1280,233 @@ fn backspace_with_empty_pending_does_nothing() {
         "the menu stays open"
     );
     assert_eq!(test.keymap_notice().expect("the menu keymap").pending, "");
+}
+
+/// The descriptor pushed by the last key step, if it opened a view.
+fn pushed_view(outcome: &magit_lsp::session::InvokeResult) -> Option<ViewDescriptor> {
+    outcome.effects.iter().find_map(|effect| match effect {
+        Effect::PushView { descriptor } => Some(descriptor.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn backspace_reopens_the_menu_a_submenu_replaced() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (dispatch, _render) = test.open_via_command("open.dispatch");
+    test.ack();
+    let before = test.menu(&dispatch.id).expect("the dispatch menu");
+
+    // `F` opens the pull menu, replacing the dispatch menu.
+    let replaced = test.press("F");
+    let pull = pushed_view(&replaced).expect("the pull menu is pushed");
+    assert_eq!(pull.kind, ViewKind::Menu("menu.pull".to_string()));
+    assert!(
+        replaced
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &dispatch.id)),
+        "the dispatch menu is popped: {:?}",
+        replaced.effects
+    );
+    assert_eq!(test.view_ids(), vec!["v1".to_string(), pull.id.clone()]);
+    assert!(
+        test.keymap_notice()
+            .expect("the pull keymap")
+            .live_keys
+            .contains(&"Backspace".to_string()),
+        "a submenu with a retained parent advertises Backspace"
+    );
+
+    // `Backspace` with nothing pending pops the submenu and reopens the menu
+    // it replaced, with its prior state intact.
+    let back = test.press("Backspace");
+    let reopened = pushed_view(&back).expect("the dispatch menu is reopened");
+    assert_eq!(reopened.kind, ViewKind::Menu("menu.dispatch".to_string()));
+    assert!(back
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &pull.id)));
+    assert_eq!(test.view_ids(), vec!["v1".to_string(), reopened.id.clone()]);
+    assert_eq!(test.view_id(), reopened.id);
+    assert_eq!(
+        test.menu(&reopened.id).expect("the dispatch menu"),
+        before,
+        "pending, switches and arguments are intact"
+    );
+    assert_eq!(
+        test.session()
+            .views()
+            .get(&reopened.id)
+            .expect("view")
+            .pending(),
+        ""
+    );
+}
+
+#[test]
+fn backspace_restores_the_replaced_menu_with_its_switches() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (log, _render) = test.open_via_command("open.log");
+    test.ack();
+
+    // Turn ref decorations off, then replace the log menu with the dispatch.
+    assert!(menu_switch(&test, &log.id, "-d"), "decorations start on");
+    test.press("-d");
+    assert!(!menu_switch(&test, &log.id, "-d"));
+    let expected = test.menu(&log.id).expect("the log menu");
+
+    let replaced = test.press("?");
+    let dispatch = pushed_view(&replaced).expect("the dispatch menu is pushed");
+    assert_eq!(dispatch.kind, ViewKind::Menu("menu.dispatch".to_string()));
+    assert!(replaced
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &log.id)));
+
+    let back = test.press("Backspace");
+    let reopened = pushed_view(&back).expect("the log menu is reopened");
+    assert_eq!(reopened.kind, ViewKind::Menu("menu.log".to_string()));
+    assert_eq!(test.view_ids(), vec!["v1".to_string(), reopened.id.clone()]);
+    assert_eq!(
+        test.menu(&reopened.id).expect("the log menu"),
+        expected,
+        "the switches and arguments survive the return"
+    );
+
+    // A menu that replaced nothing ignores Backspace.
+    let again = test.press("Backspace");
+    assert!(again.effects.is_empty(), "{:?}", again.effects);
+    assert!(again.render.is_none());
+}
+
+#[test]
+fn backspace_keeps_a_restored_menu_expanded() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let (rebase, initial) = test.open_view(
+        "m1",
+        ViewKind::Menu("menu.rebase".to_string()),
+        Placement::Bottom,
+        Viewport { cols: 80, rows: 10 },
+    );
+    let initial_text = initial.text.expect("the collapsed menu renders text");
+    assert!(
+        initial_text
+            .iter()
+            .any(|line| line.contains("arguments hidden (press -)")),
+        "the tall menu opens collapsed: {initial_text:?}"
+    );
+    test.ack();
+
+    // A bare `-` expands the Arguments section.
+    let expanded = test.press("-");
+    assert!(expanded.render.is_some(), "expanding re-renders");
+    assert!(
+        test.text().iter().any(|line| line == " Arguments"),
+        "the Arguments section is shown: {:?}",
+        test.text()
+    );
+
+    // `?` replaces the expanded menu with the dispatch menu.
+    let replaced = test.press("?");
+    let dispatch = pushed_view(&replaced).expect("the dispatch menu is pushed");
+    assert!(replaced
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &rebase.id)));
+
+    // `Backspace` reopens the rebase menu with its arguments still expanded.
+    let back = test.press("Backspace");
+    let reopened = pushed_view(&back).expect("the rebase menu is reopened");
+    assert_eq!(reopened.kind, ViewKind::Menu("menu.rebase".to_string()));
+    assert!(back
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &dispatch.id)));
+    assert!(
+        test.text().iter().any(|line| line == " Arguments"),
+        "the restored menu stays expanded: {:?}",
+        test.text()
+    );
+    assert!(
+        test.text()
+            .iter()
+            .all(|line| !line.contains("arguments hidden")),
+        "the hint stays gone: {:?}",
+        test.text()
+    );
+}
+
+#[test]
+fn backspace_with_a_pending_step_in_a_submenu_pops_only_the_step() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (dispatch, _render) = test.open_via_command("open.dispatch");
+    test.ack();
+    let replaced = test.press("F");
+    let pull = pushed_view(&replaced).expect("the pull menu is pushed");
+    assert!(replaced
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &dispatch.id)));
+
+    test.press("-");
+    assert_eq!(test.keymap_notice().expect("the pull keymap").pending, "-");
+    let popped = test.press("Backspace");
+    assert!(popped.effects.is_empty(), "{:?}", popped.effects);
+    assert!(popped.opened.is_empty(), "no menu is reopened");
+    let render = popped.render.expect("popping a step re-renders");
+    assert_eq!(render.pending, "");
+    assert_eq!(test.view_ids(), vec!["v1".to_string(), pull.id.clone()]);
+    assert_eq!(test.keymap_notice().expect("the pull keymap").pending, "");
+}
+
+#[test]
+fn q_in_a_submenu_still_closes_to_the_document_view() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (dispatch, _render) = test.open_via_command("open.dispatch");
+    test.ack();
+    let replaced = test.press("F");
+    let pull = pushed_view(&replaced).expect("the pull menu is pushed");
+    assert!(replaced
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &dispatch.id)));
+
+    let closed = test.press("q");
+    assert!(closed
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &pull.id)));
+    assert!(
+        closed
+            .effects
+            .iter()
+            .all(|effect| !matches!(effect, Effect::PushView { .. })),
+        "closing never reopens the replaced menu: {:?}",
+        closed.effects
+    );
+    assert_eq!(test.view_ids(), vec!["v1".to_string()]);
+    assert_eq!(closed.keymap.expect("keymap").view_id, "v1");
 }
 
 #[test]

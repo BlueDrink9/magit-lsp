@@ -23,6 +23,22 @@ fn open_with_env(
     keys: bool,
     env: &[(String, String)],
 ) -> (stdio::TestServer, FakeEditor, String) {
+    open_config(
+        repo,
+        client_name,
+        json!({"plain":{"keys":{"default":keys}}}),
+        env,
+    )
+}
+
+/// Open a Plain session with explicit initialization options (for example a
+/// non-default profile) and child environment.
+fn open_config(
+    repo: &fixtures::RepoFixture,
+    client_name: &str,
+    initialization_options: Value,
+    env: &[(String, String)],
+) -> (stdio::TestServer, FakeEditor, String) {
     magit_lsp_test_support::cargo_server_binary!();
     let uri = uri_from_path(&repo.path().join(".magit"))
         .expect("native path has a file URI")
@@ -40,7 +56,7 @@ fn open_with_env(
         "textDocument":{"codeAction":{"dynamicRegistration":true},"general":{"positionEncodings":["utf-16"]}}
     });
     init["params"]["clientInfo"] = json!({"name":client_name,"version":"1"});
-    init["params"]["initializationOptions"] = json!({"plain":{"keys":{"default":keys}}});
+    init["params"]["initializationOptions"] = initialization_options;
     init["params"]["workspaceFolders"] = json!([{"uri":uri_from_path(repo.path()).expect("native path has a file URI").as_str(),"name":"repo"}]);
     server.send(init);
     server.response_with_id(1);
@@ -155,6 +171,82 @@ fn replace(
     message
 }
 
+/// Replace an arbitrary document span and send its ranged didChange.
+fn replace_span(
+    server: &mut stdio::TestServer,
+    editor: &mut FakeEditor,
+    uri: &str,
+    start: (u32, u32),
+    end: (u32, u32),
+    text: &str,
+) -> Value {
+    let document = editor.documents.get_mut(uri).expect("open document");
+    let from = line_offset(&document.text, start.0) + start.1 as usize;
+    let to = line_offset(&document.text, end.0) + end.1 as usize;
+    let mut next = document.text.clone();
+    next.replace_range(from..to, text);
+    document.text = next;
+    document.version += 1;
+    let message = json!({
+        "jsonrpc":"2.0","method":"textDocument/didChange",
+        "params":{
+            "textDocument":{"uri":uri,"version":document.version},
+            "contentChanges":[{
+                "range":{
+                    "start":{"line":start.0,"character":start.1},
+                    "end":{"line":end.0,"character":end.1}
+                },
+                "text":text
+            }]
+        }
+    });
+    server.send(message.clone());
+    message
+}
+
+/// Read the semantic token type rendered at one document position.
+fn token_type_at(
+    server: &mut stdio::TestServer,
+    editor: &mut FakeEditor,
+    uri: &str,
+    line: u32,
+    character: u32,
+    id: i64,
+) -> String {
+    server.send(json!({"jsonrpc":"2.0","id":id,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":uri}}}));
+    let result = loop {
+        let message = server.recv();
+        if message["id"] == json!(id) {
+            break message["result"].clone();
+        }
+        if message["method"] == "workspace/applyEdit" {
+            for frame in editor.dispatch(&message) {
+                server.send(frame);
+            }
+        }
+    };
+    let data: Vec<u64> = result["data"]
+        .as_array()
+        .expect("semantic token data")
+        .iter()
+        .map(|value| value.as_u64().expect("semantic token number"))
+        .collect();
+    let legend = magit_lsp::semantic_tokens::legend();
+    let (mut current_line, mut current_start) = (0u64, 0u64);
+    for token in data.chunks(5) {
+        current_line += token[0];
+        current_start = if token[0] == 0 {
+            current_start + token[1]
+        } else {
+            token[1]
+        };
+        if current_line == u64::from(line) && current_start == u64::from(character) {
+            return legend.token_types[token[3] as usize].as_str().to_owned();
+        }
+    }
+    panic!("no semantic token at {line}:{character}: {data:?}");
+}
+
 /// Replace the whole document with a rangeless change.
 fn replace_all(
     server: &mut stdio::TestServer,
@@ -182,6 +274,31 @@ fn line_of(editor: &FakeEditor, uri: &str, needle: &str) -> u32 {
         .lines()
         .position(|line| line.contains(needle))
         .unwrap_or_else(|| panic!("missing line containing {needle}")) as u32
+}
+
+/// The first line at or after `from` that contains `needle`.
+fn line_from(editor: &FakeEditor, uri: &str, from: u32, needle: &str) -> u32 {
+    editor
+        .text(uri)
+        .lines()
+        .enumerate()
+        .skip(from as usize)
+        .find(|(_, line)| line.contains(needle))
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| panic!("missing {needle} after line {from}")) as u32
+}
+
+/// The nearest line at or above `from` that contains `needle`.
+fn line_upto(editor: &FakeEditor, uri: &str, from: u32, needle: &str) -> u32 {
+    editor
+        .text(uri)
+        .lines()
+        .enumerate()
+        .take(from as usize + 1)
+        .filter(|(_, line)| line.contains(needle))
+        .last()
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| panic!("missing {needle} at or above line {from}")) as u32
 }
 
 fn actions(server: &mut stdio::TestServer, uri: &str, id: i64) -> Vec<Value> {
@@ -581,7 +698,7 @@ fn eligible_key_stages_exactly_and_repairs_authoritative_text() {
         head.starts_with("Head: ") && head.contains(" main "),
         "the repair shows the refreshed enriched Head line: {head}"
     );
-    assert_eq!(&text[hint.len() + 1 + head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\nKeys: on (default)");
+    assert_eq!(&text[hint.len() + 1 + head.len() + 1..], "\nStaged changes (1)\n  M f.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n\nUnstaged changes (0)\n\nUntracked files (0)\n\nStashes (0)\n\nUnpushed (no upstream)\n\nRecent commits (1)\n  41c0d0d init\nKeys: on (default)");
     let repaired_version = editor.documents[&uri].version;
     settle(&mut server, &mut editor);
     assert_eq!(
@@ -894,7 +1011,7 @@ fn plain_stale_key_edit_reports_and_changes_nothing() {
         }
     }
     assert!(
-        menu_text.is_some_and(|text| text != stale_text),
+        menu_text.as_deref().is_some_and(|text| text != stale_text),
         "the commit menu advanced the session"
     );
     // Return to a text the document still matches but the session has moved past.
@@ -919,6 +1036,17 @@ fn plain_stale_key_edit_reports_and_changes_nothing() {
         }
     }
     assert!(reported, "the stale edit reported its refresh");
+    let repaired = apply(&mut server, &mut editor);
+    assert!(
+        repaired.is_empty(),
+        "the refresh itself reports nothing: {repaired:?}"
+    );
+    settle(&mut server, &mut editor);
+    assert_eq!(
+        editor.text(&uri),
+        menu_text.expect("the commit menu text"),
+        "a stale key repairs the document to the exact current view"
+    );
     assert_eq!(
         fixtures::git(repo.path(), &["status", "--porcelain"]),
         before,
@@ -1164,5 +1292,278 @@ fn plain_armed_stage_key_is_refused_while_a_commit_draft_owns_the_repository() {
         repo.git(&["rev-parse", "HEAD"]),
         head,
         "staging after release never commits"
+    );
+}
+
+/// The hunk text with git's function-context suffix dropped from each header.
+fn hunk_text(diff: &str) -> String {
+    let mut out = String::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("@@") {
+            if let Some(end) = rest.find("@@") {
+                out.push_str("@@");
+                out.push_str(&rest[..end + 2]);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The staged hunk header of the only staged section.
+fn staged_hunk_line(editor: &FakeEditor, uri: &str) -> u32 {
+    let staged = line_of(editor, uri, "Staged changes");
+    line_from(editor, uri, staged, "@@")
+}
+
+#[test]
+fn typed_key_stages_and_unstages_one_hunk_with_exact_diff() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("init", [("f.txt", fixtures::lines(40).to_string())])
+        .modify("f.txt", fixtures::two_hunk_changes())
+        .build();
+    let (mut server, mut editor, uri) = open(&repo, "Key Exec Client", true);
+    // The first hunk header is the nearest one above the changed line.
+    let changed = line_of(&editor, &uri, "+line5 CHANGED");
+    let hunk = line_upto(&editor, &uri, changed, "@@");
+
+    replace(&mut server, &mut editor, &uri, hunk, 0, 1, "s");
+    let messages = apply(&mut server, &mut editor);
+    assert!(messages.is_empty(), "{messages:?}");
+    let cached = fixtures::git(repo.path(), &["diff", "--cached", "-U0", "--", "f.txt"]);
+    assert_eq!(
+        hunk_text(&cached[cached.find("@@").expect("staged hunk header")..]),
+        "@@ -5 +5 @@\n-line5\n+line5 CHANGED\n",
+        "the key staged exactly the edited hunk: {cached}"
+    );
+    let unstaged = fixtures::git(repo.path(), &["diff", "-U0", "--", "f.txt"]);
+    assert_eq!(
+        hunk_text(&unstaged[unstaged.find("@@").expect("unstaged hunk header")..]),
+        "@@ -35 +35 @@\n-line35\n+line35 CHANGED\n",
+        "the sibling hunk stays unstaged: {unstaged}"
+    );
+    assert!(
+        !editor.text(&uri).lines().any(|line| line.starts_with('s')),
+        "the typed key was removed by the authoritative repair"
+    );
+    assert!(
+        editor.text(&uri).contains("Staged changes (1)")
+            && editor.text(&uri).contains("Unstaged changes (1)"),
+        "the repair shows both sections: {}",
+        editor.text(&uri)
+    );
+
+    let hunk = staged_hunk_line(&editor, &uri);
+    replace(&mut server, &mut editor, &uri, hunk, 0, 1, "u");
+    let messages = apply(&mut server, &mut editor);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(
+        fixtures::git(repo.path(), &["diff", "--cached", "--name-only"]),
+        "",
+        "the unstage key emptied the index"
+    );
+    let unstaged = fixtures::git(repo.path(), &["diff", "-U0", "--", "f.txt"]);
+    assert_eq!(
+        hunk_text(&unstaged[unstaged.find("@@").expect("unstaged hunk header")..]),
+        "@@ -5 +5 @@\n-line5\n+line5 CHANGED\n@@ -35 +35 @@\n-line35\n+line35 CHANGED\n",
+        "both hunks are unstaged with exactly their content: {unstaged}"
+    );
+    assert!(
+        !editor.text(&uri).lines().any(|line| line.starts_with('u')),
+        "the unstage key was removed by the authoritative repair"
+    );
+    assert!(
+        editor.text(&uri).contains("Staged changes (0)")
+            && editor.text(&uri).contains("Unstaged changes (1)"),
+        "the repair shows the refreshed sections: {}",
+        editor.text(&uri)
+    );
+}
+
+#[test]
+fn visual_selection_key_stages_both_selected_files() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("init", [("f.txt", "one\n"), ("g.txt", "one\n")])
+        .modify("f.txt", "two\n")
+        .modify("g.txt", "two\n")
+        .build();
+    let (mut server, mut editor, uri) = open(&repo, "Key Exec Client", true);
+    let start = line_of(&editor, &uri, "f.txt");
+    let end = line_of(&editor, &uri, "g.txt");
+    let end_column = editor
+        .text(&uri)
+        .lines()
+        .nth(end as usize)
+        .expect("g.txt row")
+        .len() as u32;
+    // A selection replacement is a deletion paired with the one-character key
+    // typed at its start, so both steps keep the displayed selection.
+    replace_span(
+        &mut server,
+        &mut editor,
+        &uri,
+        (start, 0),
+        (end, end_column),
+        "",
+    );
+    replace_span(&mut server, &mut editor, &uri, (start, 0), (start, 0), "s");
+    let messages = apply(&mut server, &mut editor);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(
+        fixtures::git(repo.path(), &["diff", "--cached", "--name-only"]),
+        "f.txt\ng.txt\n",
+        "the selected rows staged exactly both files: {}",
+        server.stderr_text()
+    );
+    assert_eq!(
+        fixtures::git(repo.path(), &["diff", "--name-only"]),
+        "",
+        "no selected change was left unstaged"
+    );
+    assert!(
+        !editor.text(&uri).lines().any(|line| line.starts_with('s')),
+        "the typed key was removed by the authoritative repair"
+    );
+    assert!(
+        editor.text(&uri).contains("Staged changes (2)"),
+        "the repair shows both files staged: {}",
+        editor.text(&uri)
+    );
+}
+
+#[test]
+fn standard_profile_motion_keys_are_admitted_and_repaired_verbatim() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("init", [("f.txt", "one\n")])
+        .modify("f.txt", "two\n")
+        .build();
+    let (mut server, mut editor, uri) = open_config(
+        &repo,
+        "Key Exec Client",
+        json!({"profile":"standard","plain":{"keys":{"default":true}}}),
+        &[],
+    );
+    assert!(editor.text(&uri).contains("Keys: on (default)"));
+    let before = editor.text(&uri).to_owned();
+    let git_before = fixtures::git(repo.path(), &["status", "--porcelain"]);
+    let head = fixtures::git(repo.path(), &["rev-parse", "HEAD"]);
+
+    // `n` and `p` are the standard profile's section motions and are admitted
+    // against the live view rather than refused as unbound.
+    for key in ["n", "p"] {
+        replace(&mut server, &mut editor, &uri, 0, 0, 0, key);
+        let messages = apply(&mut server, &mut editor);
+        assert!(
+            messages.is_empty(),
+            "motion {key} is admitted without a refusal: {messages:?}"
+        );
+        settle(&mut server, &mut editor);
+        assert_eq!(
+            editor.text(&uri),
+            before,
+            "motion {key} repairs the typed character byte for byte"
+        );
+        assert_eq!(
+            fixtures::git(repo.path(), &["status", "--porcelain"]),
+            git_before,
+            "motion {key} never mutates Git"
+        );
+        assert_eq!(fixtures::git(repo.path(), &["rev-parse", "HEAD"]), head);
+    }
+}
+
+#[test]
+fn commit_menu_dash_a_pending_token_toggles_and_quit_restores() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("init", [("f.txt", "one\n")])
+        .modify("f.txt", "two\n")
+        .build();
+    let (mut server, mut editor, uri) = open(&repo, "Key Exec Client", true);
+    let status_before = editor.text(&uri).to_owned();
+    let git_before = fixtures::git(repo.path(), &["status", "--porcelain"]);
+    let head = fixtures::git(repo.path(), &["rev-parse", "HEAD"]);
+    let line = line_of(&editor, &uri, "f.txt");
+    replace(&mut server, &mut editor, &uri, line, 0, 0, "c");
+    apply(&mut server, &mut editor);
+    assert!(
+        editor.text(&uri).lines().any(|row| row == " Commit"),
+        "the commit menu replaced the status document: {}",
+        editor.text(&uri)
+    );
+
+    let row = line_of(&editor, &uri, "-a");
+    replace(&mut server, &mut editor, &uri, row, 0, 0, "-");
+    apply(&mut server, &mut editor);
+    assert_eq!(
+        token_type_at(&mut server, &mut editor, &uri, row, 2, 900),
+        "muted",
+        "the typed `-` is the visible pending prefix of the `-a` item"
+    );
+
+    replace(&mut server, &mut editor, &uri, row, 0, 0, "a");
+    apply(&mut server, &mut editor);
+    let row = line_of(&editor, &uri, "-a");
+    assert_eq!(
+        editor.text(&uri).lines().nth(row as usize),
+        Some("  -a  Stage all modified and deleted files (--all)  [x]"),
+        "the completed `-a` toggles the switch: {}",
+        editor.text(&uri)
+    );
+    assert!(
+        editor.text(&uri).contains("git commit --all"),
+        "the preview reflects --all: {}",
+        editor.text(&uri)
+    );
+
+    replace(&mut server, &mut editor, &uri, 0, 0, 0, "q");
+    apply(&mut server, &mut editor);
+    settle(&mut server, &mut editor);
+    assert!(
+        !editor.text(&uri).lines().any(|row| row == " Commit"),
+        "q closed the menu: {}",
+        editor.text(&uri)
+    );
+    assert_eq!(
+        editor.text(&uri).lines().skip(1).collect::<Vec<_>>(),
+        status_before.lines().skip(1).collect::<Vec<_>>(),
+        "quitting the menu restores the status document"
+    );
+    assert_eq!(
+        fixtures::git(repo.path(), &["status", "--porcelain"]),
+        git_before,
+        "the toggled and cancelled menu never mutates Git"
+    );
+    assert_eq!(fixtures::git(repo.path(), &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn unbound_key_sends_one_line_and_repairs_without_changes() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("init", [("f.txt", "one\n")])
+        .modify("f.txt", "two\n")
+        .build();
+    let (mut server, mut editor, uri) = open(&repo, "Key Exec Client", true);
+    let before = editor.text(&uri).to_owned();
+    let git_before = fixtures::git(repo.path(), &["status", "--porcelain"]);
+    let line = line_of(&editor, &uri, "f.txt");
+    replace(&mut server, &mut editor, &uri, line, 0, 0, ";");
+    let messages = apply(&mut server, &mut editor);
+    assert_eq!(
+        messages,
+        vec!["key is not bound in the active profile".to_string()],
+        "an unbound key reports exactly one line"
+    );
+    assert_eq!(
+        editor.text(&uri),
+        before,
+        "the authoritative repair removed the typed character"
+    );
+    assert_eq!(
+        fixtures::git(repo.path(), &["status", "--porcelain"]),
+        git_before,
+        "an unbound key changes nothing"
     );
 }

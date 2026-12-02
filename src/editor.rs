@@ -23,6 +23,9 @@ use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock};
 #[cfg(unix)]
 pub mod draft;
 
+/// Advisory commit-message lint and Signed-off-by trailer helpers.
+pub mod lint;
+
 /// Bounded per-repository commit-message history, independent of Git log.
 mod history;
 

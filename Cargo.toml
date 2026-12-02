@@ -20,6 +20,7 @@ name = "magit-lsp"
 path = "src/main.rs"
 
 [dependencies]
+dirs = "6"
 libc = "0.2"
 getrandom = "0.4"
 same-file = "1.0"

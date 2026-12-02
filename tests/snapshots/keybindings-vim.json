@@ -581,6 +581,102 @@
     "args": {
       "command": "common.cancel"
     },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'revision' && !magit.textMode"
+  },
+  {
+    "key": "ctrl+c",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'revision' && !magit.textMode"
+  },
+  {
+    "key": "enter",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.confirm"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'revision' && !magit.textMode"
+  },
+  {
+    "key": "g shift+/",
+    "command": "magit.invoke",
+    "args": {
+      "command": "open.dispatch"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'revision' && !magit.textMode"
+  },
+  {
+    "key": "escape",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'diff' && !magit.textMode"
+  },
+  {
+    "key": "ctrl+c",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'diff' && !magit.textMode"
+  },
+  {
+    "key": "enter",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.confirm"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'diff' && !magit.textMode"
+  },
+  {
+    "key": "g shift+/",
+    "command": "magit.invoke",
+    "args": {
+      "command": "open.dispatch"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'diff' && !magit.textMode"
+  },
+  {
+    "key": "escape",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "ctrl+c",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "enter",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.confirm"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "g shift+/",
+    "command": "magit.invoke",
+    "args": {
+      "command": "open.dispatch"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'refs' && !magit.textMode"
+  },
+  {
+    "key": "escape",
+    "command": "magit.invoke",
+    "args": {
+      "command": "common.cancel"
+    },
     "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'select' && !magit.textMode"
   },
   {

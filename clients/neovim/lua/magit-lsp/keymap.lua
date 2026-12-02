@@ -163,6 +163,29 @@ function M.apply(bufnr, notice, handlers, opts)
   for _, entry in ipairs(M.applied[bufnr] or {}) do
     pcall(vim.keymap.del, entry.mode, entry.lhs, { buffer = bufnr })
   end
+
+  -- `vim.lsp.buf_attach_client` installs its own buffer-local defaults (notably
+  -- `K` for hover) when the server advertises the capability. A magit view is
+  -- server-owned, so those defaults must not leak into its keymap. Real file
+  -- edit buffers (`only_commands`) keep them so hover still works there.
+  if not opts.only_commands then
+    local keep = {}
+    for _, entry in ipairs(entries) do
+      keep[entry.mode .. "\0" .. entry.lhs] = true
+    end
+    for _, mode in ipairs({ "n", "x" }) do
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(bufnr, mode)) do
+        local desc = map.desc or ""
+        if
+          (desc:match("^vim%.lsp%.") or desc:match("^vim%.diagnostic%."))
+          and not keep[mode .. "\0" .. map.lhs]
+        then
+          pcall(vim.keymap.del, mode, map.lhs, { buffer = bufnr })
+        end
+      end
+    end
+  end
+
   for _, entry in ipairs(entries) do
     vim.keymap.set(entry.mode, entry.lhs, entry.fn, {
       buffer = bufnr,

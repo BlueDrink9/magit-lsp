@@ -389,6 +389,10 @@ fn status_open_config_open_streams_to_the_complete_buffer() {
 #[test]
 fn status_open_large_promise_observes_expanded_install() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
@@ -451,6 +455,10 @@ fn status_open_large_promise_observes_expanded_install() {
 #[test]
 fn status_open_refresh_inside_promise_rearms_background_fetch() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
@@ -1461,6 +1469,10 @@ fn status_open_arms_watcher_after_open_response() {
 #[test]
 fn status_open_text_mode_defers_held_completion_until_exit() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
@@ -1595,6 +1607,10 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
 #[test]
 fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .modify_standard()
@@ -4203,6 +4219,71 @@ fn shutdown_and_exit(server: &mut TestServer) {
     let response = server.response_with_id(99);
     assert_eq!(response["result"], Value::Null);
     server.send(json!({"jsonrpc": "2.0", "method": "exit", "params": null}));
+}
+
+/// The release shape exposes no testing knobs: it refuses the test-only
+/// `--open-promise-ms` seam in both spellings while this suite's debug/test
+/// shape keeps accepting it (the deferred-open tests above depend on the
+/// accepting half). `--config` stays a shipped option in both shapes.
+#[test]
+fn release_shape_refuses_the_test_only_open_promise_flag() {
+    assert!(
+        magit_lsp::cli::TEST_ONLY_KNOBS,
+        "cargo test builds the debug shape, which keeps the seam"
+    );
+    for args in [
+        &["--open-promise-ms".to_string(), "0".to_string()][..],
+        &["--open-promise-ms=0".to_string()][..],
+    ] {
+        let error = magit_lsp::cli::parse_server_args(&args, false)
+            .expect_err("a release-shaped build must reject the test-only flag");
+        assert_eq!(error, format!("unknown option `{}`", args[0]));
+        assert_eq!(
+            magit_lsp::cli::parse_server_args(&args, magit_lsp::cli::TEST_ONLY_KNOBS)
+                .expect("the debug/test shape accepts the seam")
+                .open_promise_ms,
+            Some(0)
+        );
+    }
+    let shipped = ["--config".to_string(), "magit.toml".to_string()];
+    assert_eq!(
+        magit_lsp::cli::parse_server_args(&shipped, false)
+            .expect("a shipped option parses in the release shape")
+            .config_path,
+        Some(std::path::PathBuf::from("magit.toml"))
+    );
+}
+
+/// The usage text is a release-shape surface too: it never advertises the
+/// test-only flag, so a shipped binary documents no testing knobs.
+#[test]
+fn the_usage_text_never_advertises_the_test_only_flag() {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let outcome = magit_lsp::cli::run(["--help".to_string()].into_iter(), &mut out, &mut err);
+    assert!(matches!(outcome, magit_lsp::cli::Outcome::Done(0)));
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.contains("Usage: magit-lsp"), "stdout: {text}");
+    assert!(!text.contains("open-promise-ms"), "stdout: {text}");
+}
+
+/// A refused option is a usage error: the CLI reports it and exits 2 without
+/// running a server (a `Server` outcome is what would start one).
+#[test]
+fn an_unknown_server_option_is_a_usage_error_without_a_server() {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let outcome = magit_lsp::cli::run(
+        ["--not-a-server-option".to_string()].into_iter(),
+        &mut out,
+        &mut err,
+    );
+    assert!(matches!(outcome, magit_lsp::cli::Outcome::Done(2)));
+    assert!(
+        String::from_utf8_lossy(&err).contains("unknown option `--not-a-server-option`"),
+        "stderr: {}",
+        String::from_utf8_lossy(&err)
+    );
 }
 
 #[test]

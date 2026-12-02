@@ -49,6 +49,19 @@ macro_rules! cargo_server_binary {
     };
 }
 
+/// Whether a spawn resolves the Cargo-built dev server rather than an explicit
+/// artifact selection.
+///
+/// Only the dev server is a debug/test build, so only it accepts the test-only
+/// command-line options and environment overrides (`--open-promise-ms`, the
+/// Plain draft deadlines, the watcher debounce). `make test-rust-artifact`
+/// selects a release-shaped binary through [`SERVER_BINARY_ENV`], which refuses
+/// the flag and ignores the overrides, so a test whose *assertion* depends on
+/// one of those seams must skip when this returns `false`.
+pub fn dev_binary_selected() -> bool {
+    std::env::var_os(SERVER_BINARY_ENV).is_none()
+}
+
 /// Resolve the server executable a real-pipe spawn must run.
 ///
 /// An explicit [`SERVER_BINARY_ENV`] selection is used verbatim; only without
@@ -179,7 +192,9 @@ const RECEIVED_FRAME_HISTORY: usize = 8;
 /// The production default is short enough that an arm-time rescan can fire a
 /// refresh inside a test's offer-to-execute window; pinning it past the test's
 /// lifetime makes plain-server tests deterministic. Tests that exercise watcher
-/// timing pass their own small value, and opt-outs pass one too.
+/// timing pass their own small value, and opt-outs pass one too. The override
+/// is a test-only seam: a release binary ignores it, so the pinned value only
+/// takes effect in the dev-server lane.
 pub const DEFAULT_WATCH_DEBOUNCE_MS: &str = "60000";
 
 impl TestServer {
@@ -201,6 +216,10 @@ impl TestServer {
 
     /// Spawn the real binary with explicit server arguments, such as
     /// `--config <path>` or `--open-promise-ms <ms>`.
+    ///
+    /// `--open-promise-ms` is a test-only seam: only the Cargo-built dev server
+    /// accepts it, so a caller that passes it must check [`dev_binary_selected`]
+    /// first and skip in the artifact lane.
     pub fn spawn_with_args(args: &[&str], extra_env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(server_binary());
         command.args(args);

@@ -44,13 +44,13 @@ impl Default for WatcherConfig {
 impl WatcherConfig {
     /// Production timing, with the debounce overridable for tests.
     ///
-    /// `MAGIT_LSP_WATCH_DEBOUNCE_MS` overrides the default debounce so tests can
-    /// wait for a real refresh without a production-length quiet period; an
-    /// absent or invalid value keeps the default.
+    /// `MAGIT_LSP_WATCH_DEBOUNCE_MS` overrides the default debounce in debug and
+    /// test builds so tests can wait for a real refresh without a
+    /// production-length quiet period; an absent or invalid value keeps the
+    /// default, and a release build ignores the override entirely.
     pub fn from_env() -> Self {
         let mut config = Self::default();
-        if let Some(debounce) = std::env::var("MAGIT_LSP_WATCH_DEBOUNCE_MS")
-            .ok()
+        if let Some(debounce) = crate::cli::test_only_env("MAGIT_LSP_WATCH_DEBOUNCE_MS")
             .and_then(|value| value.trim().parse::<u64>().ok())
             .map(Duration::from_millis)
         {

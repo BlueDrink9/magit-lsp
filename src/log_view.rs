@@ -1,7 +1,7 @@
 //! Cached, server-rendered Git history and commit selection metadata.
 
 use crate::git::{GitCommit, GitLogOptions, GitLogPage, GitLogRow, GitRepo};
-use crate::tree::{LineNode, Node, NodeKind, Token, Tree};
+use crate::tree::{LineNode, Link, LinkTarget, Node, NodeKind, Token, Tree};
 use crate::view::{Ctx, Scope, View, ViewKind};
 use crate::Result;
 use std::collections::HashSet;
@@ -234,6 +234,13 @@ fn render(
         None,
         0,
     ));
+    tree.tokens.push(Token {
+        line: 0,
+        start: 0,
+        length: heading.len(),
+        token_type: "heading".into(),
+        modifiers: Vec::new(),
+    });
     if let Some(selection) = selection {
         let text = format!(
             "{}{}",
@@ -315,10 +322,25 @@ fn render(
 fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
     let id = format!("log:commit:{}", c.oid);
     let n = tree.lines.len();
+    // One span per decoration so each ref is clickable on its own name; the
+    // commit's full object ID is the target, never the eight-character prefix.
+    let mut decoration_spans: Vec<(usize, usize, &str)> = Vec::new();
     let decorations = if c.decorations.is_empty() {
         String::new()
     } else {
-        format!(" ({})", c.decorations.join(", "))
+        let mut rendered = String::from(" (");
+        let mut offset = 2;
+        for (index, decoration) in c.decorations.iter().enumerate() {
+            if index > 0 {
+                rendered.push_str(", ");
+                offset += 2;
+            }
+            decoration_spans.push((offset, decoration.len(), decoration.as_str()));
+            rendered.push_str(decoration);
+            offset += decoration.len();
+        }
+        rendered.push(')');
+        rendered
     };
     let mark = if show_marks {
         if marked {
@@ -350,13 +372,38 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
     tree.nodes.push(commit_node);
     // The rendered prefix has a separator between the mark and the hash.
     let hash_start = c.graph_prefix.len() + mark.len() + 1;
+    // A marked row in a multi-selection is the active log selection, so every
+    // token on it carries the `selected` modifier; unmarked rows stay plain.
+    let row_modifiers = if show_marks && marked {
+        vec!["selected".to_string()]
+    } else {
+        Vec::new()
+    };
     tree.tokens.push(Token {
         line: n,
         start: hash_start,
         length: 8.min(c.oid.len()),
         token_type: "identifier".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers.clone(),
     });
+    tree.links.push(Link {
+        line: n,
+        start: hash_start,
+        length: 8.min(c.oid.len()),
+        target: LinkTarget::Revision(c.oid.clone()),
+    });
+    let hash_end = hash_start + 8.min(c.oid.len());
+    for (offset, length, name) in decoration_spans {
+        tree.links.push(Link {
+            line: n,
+            start: hash_end + offset,
+            length,
+            target: LinkTarget::Ref {
+                name: name.to_string(),
+                oid: c.oid.clone(),
+            },
+        });
+    }
     if !decorations.is_empty() {
         let start = hash_start + 8.min(c.oid.len());
         tree.tokens.push(Token {
@@ -364,7 +411,7 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
             start,
             length: decorations.len(),
             token_type: "ref".into(),
-            modifiers: Vec::new(),
+            modifiers: row_modifiers.clone(),
         });
     }
     let author_start = prefix.len() + c.subject.len() + 2;
@@ -374,14 +421,14 @@ fn commit_node(tree: &mut Tree, c: &GitCommit, show_marks: bool, marked: bool) {
         start: author_start,
         length: c.author.len(),
         token_type: "muted".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers.clone(),
     });
     tree.tokens.push(Token {
         line: n,
         start: date_start,
         length: c.date.len(),
         token_type: "muted".into(),
-        modifiers: Vec::new(),
+        modifiers: row_modifiers,
     });
 }
 /// A commit node: [`Node::new`] plus the full commit identity for selection.

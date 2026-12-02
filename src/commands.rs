@@ -289,7 +289,10 @@ impl Command {
         !matches!(self.scope, Scope::MenuAction)
             && !matches!(
                 self.id,
-                "rebase.todo-set-action" | "rebase.todo-move-before"
+                "rebase.todo-set-action"
+                    | "rebase.todo-move-before"
+                    | "commit.absorb-and-rebase"
+                    | "select.inspect"
             )
     }
 
@@ -656,7 +659,7 @@ pub fn resume_prompt(
             if !matches!(answer, PromptValue::Bool(true)) {
                 return Ok(CommandOutcome::default());
             }
-            let repo = GitRepo::open(ctx.repo_path)?;
+            let repo = GitRepo::open(ctx.repo_path)?.with_diff_context(ctx.diff_context);
             if RepositoryFingerprint::capture(&repo)? != fingerprint {
                 ctx.info("Repository changed while the prompt was open; try again");
                 return Ok(CommandOutcome::default());
@@ -685,7 +688,7 @@ pub fn resume_prompt(
             if !matches!(answer, PromptValue::Bool(true)) {
                 return Ok(CommandOutcome::default());
             }
-            let repo = GitRepo::open(ctx.repo_path)?;
+            let repo = GitRepo::open(ctx.repo_path)?.with_diff_context(ctx.diff_context);
             if RepositoryFingerprint::capture(&repo)? != fingerprint {
                 ctx.info("Repository changed while the prompt was open; nothing discarded");
                 return Ok(CommandOutcome::default());
@@ -808,7 +811,7 @@ pub fn resume_prompt(
             }
             let repo = GitRepo::open(ctx.repo_path)?;
             if repo.is_local_branch(&label) {
-                return checkout_action(
+                return report_git_result(
                     ctx,
                     repo.checkout_branch(&label),
                     format!("Checked out branch {label}"),
@@ -823,7 +826,7 @@ pub fn resume_prompt(
                 ));
                 return Ok(CommandOutcome::default());
             }
-            checkout_action(
+            report_git_result(
                 ctx,
                 repo.checkout_detached(&label),
                 format!("Checked out {label} (detached HEAD)"),
@@ -853,12 +856,12 @@ pub fn resume_prompt(
             }
             let repo = GitRepo::open(ctx.repo_path)?;
             match repo.checkout_remote_ref(&remote_ref) {
-                Ok(local) => checkout_action(
+                Ok(local) => report_git_result(
                     ctx,
                     Ok(()),
                     format!("Checked out {local} tracking {remote_ref}"),
                 ),
-                Err(err) => checkout_action(ctx, Err(err), String::new()),
+                Err(err) => report_git_result(ctx, Err(err), String::new()),
             }
         }
         PromptAction::BranchSpinoff => spin_answered(ctx, answer, SpinMode::Spinoff),
@@ -1583,6 +1586,8 @@ pub struct CommandCtx<'a> {
     pub args: Option<&'a Value>,
     /// The canonical chord that triggered the command through `view/key`.
     pub key: Option<String>,
+    /// The configured unified-diff context for diffs this action re-reads.
+    pub diff_context: u32,
     /// Ask the user a question; `NullUi` when no interactive client is attached.
     pub ui: &'a dyn crate::ui::PromptUi,
     effects: Vec<Effect>,
@@ -1598,6 +1603,7 @@ impl<'a> CommandCtx<'a> {
         selection: Option<Selection>,
         args: Option<&'a Value>,
         key: Option<String>,
+        diff_context: u32,
         ui: &'a dyn crate::ui::PromptUi,
     ) -> Self {
         Self {
@@ -1608,6 +1614,7 @@ impl<'a> CommandCtx<'a> {
             selection,
             args,
             key,
+            diff_context,
             ui,
             effects: Vec::new(),
         }
@@ -1892,7 +1899,7 @@ fn build() -> Registry {
         command! { id: "tag.create", scope: Scope::MenuAction, doc: "Create a lightweight tag at a revision", status: CommandStatus::Implemented, run: tag_create, effects: &[] },
         command! { id: "tag.delete", scope: Scope::MenuAction, doc: "Delete a tag", status: CommandStatus::Implemented, run: tag_delete, destructive: true, effects: &[] },
         command! { id: "remote.add", scope: Scope::MenuAction, doc: "Add a remote", status: CommandStatus::Implemented, run: remote_add, effects: &[] },
-        command! { id: "remote.remove", scope: Scope::MenuAction, doc: "Remove a remote", status: CommandStatus::Implemented, run: remote_remove, effects: &[] },
+        command! { id: "remote.remove", scope: Scope::MenuAction, doc: "Remove a remote", status: CommandStatus::Implemented, run: remote_remove, destructive: true, effects: &[] },
         command! { id: "remote.rename", scope: Scope::MenuAction, doc: "Rename a remote", status: CommandStatus::Implemented, run: remote_rename, effects: &[] },
         command! { id: "remote.configure", scope: Scope::MenuAction, doc: "Configure remote URLs", status: CommandStatus::Implemented, run: remote_configure, effects: &[] },
         command! { id: "remote.prune", scope: Scope::MenuAction, doc: "Prune stale tracking branches of a remote", status: CommandStatus::Implemented, run: remote_prune, effects: &[] },
@@ -2108,6 +2115,22 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "commit.absorb",
+            scope: Scope::MenuAction,
+            doc: "Absorb staged changes with git-absorb",
+            status: CommandStatus::Implemented,
+            run: commit_absorb,
+            effects: &[],
+        },
+        command! {
+            id: "commit.absorb-and-rebase",
+            scope: Scope::Status,
+            doc: "Absorb staged changes with git-absorb and rebase",
+            status: CommandStatus::Implemented,
+            run: commit_absorb_and_rebase,
+            effects: &[],
+        },
+        command! {
             id: "commit.instant-fixup",
             scope: Scope::MenuAction,
             doc: "Instantly fix up a selected commit",
@@ -2176,7 +2199,7 @@ fn build() -> Registry {
         command! { id: "notes.read", scope: Scope::MenuAction, doc: "Read a note on an explicit commit", status: CommandStatus::Implemented, run: notes_read, effects: &[] },
         command! { id: "notes.add", scope: Scope::MenuAction, doc: "Add a note to an explicit commit", status: CommandStatus::Implemented, run: notes_add, effects: &[] },
         command! { id: "notes.edit", scope: Scope::MenuAction, doc: "Edit a note on an explicit commit", status: CommandStatus::Implemented, run: notes_edit, effects: &[] },
-        command! { id: "notes.remove", scope: Scope::MenuAction, doc: "Remove a note from an explicit commit", status: CommandStatus::Implemented, run: notes_remove, effects: &[] },
+        command! { id: "notes.remove", scope: Scope::MenuAction, doc: "Remove a note from an explicit commit", status: CommandStatus::Implemented, run: notes_remove, destructive: true, effects: &[] },
         command! { id: "ignore.topdir", scope: Scope::MenuAction, doc: "Ignore the selected file in the root .gitignore", status: CommandStatus::Implemented, run: ignore_topdir, effects: &[] },
         command! { id: "ignore.subdir", scope: Scope::MenuAction, doc: "Ignore the selected file in its parent .gitignore", status: CommandStatus::Implemented, run: ignore_subdir, effects: &[] },
         command! { id: "ignore.gitdir", scope: Scope::MenuAction, doc: "Ignore the selected file in repository info/exclude", status: CommandStatus::Implemented, run: ignore_gitdir, effects: &[] },
@@ -2236,6 +2259,14 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "select.inspect",
+            scope: Scope::Select,
+            doc: "Open the commit at point in a revision view, keeping the selection",
+            status: CommandStatus::Implemented,
+            run: inspect_commit,
+            effects: &[],
+        },
+        command! {
             id: "menu.save-args",
             scope: Scope::Menu,
             doc: "Save the menu arguments",
@@ -2265,12 +2296,14 @@ fn build() -> Registry {
             "Recall the next commit message",
             "R-EDIT-HISTORY",
         ),
-        planned(
-            "commit-message.add-signoff",
-            Scope::CommitMessage,
-            "Add a Signed-off-by trailer",
-            "R-4.2",
-        ),
+        command! {
+            id: "commit-message.add-signoff",
+            scope: Scope::CommitMessage,
+            doc: "Add a Signed-off-by trailer",
+            status: CommandStatus::Implemented,
+            run: add_signoff,
+            effects: &[],
+        },
     ]);
 
     // Every menu action is a registry command too: the menu item carries the
@@ -2296,7 +2329,11 @@ fn build() -> Registry {
                 if let Some(registered) = commands.last_mut() {
                     registered.destructive = matches!(
                         *command,
-                        "reset.hard" | "branch.delete" | "tag.delete" | "worktree.delete"
+                        "reset.hard"
+                            | "branch.delete"
+                            | "tag.delete"
+                            | "worktree.delete"
+                            | "stash.drop"
                     ) || command.starts_with("push.");
                 }
             }
@@ -2594,37 +2631,25 @@ fn rebase_action(
     })
 }
 
-/// Run a branch operation, reporting Git failures as a readable message.
+/// Run a branch operation, reporting the Git result as a readable message.
 fn branch_action(
     ctx: &mut CommandCtx<'_>,
     action: impl FnOnce(&GitRepo) -> Result<()>,
     success: String,
 ) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
-    match action(&repo) {
-        Ok(()) => ctx.info(success),
-        Err(err) => ctx.effects.push(Effect::Message {
-            level: MessageLevel::Warn,
-            text: err.to_string(),
-            hint: None,
-            detail: None,
-        }),
-    }
-    Ok(CommandOutcome {
-        refresh: true,
-        ..Default::default()
-    })
+    let result = action(&repo);
+    report_git_result(ctx, result, success)
 }
 
-/// Report a completed checkout, or its Git failure, as a readable message.
-fn checkout_action(
+/// Report a completed Git operation, or its failure, as a readable message.
+fn report_git_result(
     ctx: &mut CommandCtx<'_>,
     result: Result<()>,
     success: String,
 ) -> Result<CommandOutcome> {
     match result {
-        Ok(()) if !success.is_empty() => ctx.info(success),
-        Ok(()) => {}
+        Ok(()) => ctx.info(success),
         Err(err) => ctx.effects.push(Effect::Message {
             level: MessageLevel::Warn,
             text: err.to_string(),
@@ -3651,6 +3676,38 @@ fn commit_instant_fixup(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Fixup)
 }
 
+/// Absorb staged changes into their commits with the external git-absorb.
+fn commit_absorb(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    absorb_action(ctx, false)
+}
+
+/// Absorb staged changes and autosquash them via the external git-absorb.
+fn commit_absorb_and_rebase(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    absorb_action(ctx, true)
+}
+
+/// Run one git-absorb absorption, reporting failures as a readable message.
+fn absorb_action(ctx: &mut CommandCtx<'_>, and_rebase: bool) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    match repo.absorb(and_rebase) {
+        Ok(()) => ctx.info(if and_rebase {
+            "Absorbed staged changes and rebased"
+        } else {
+            "Absorbed staged changes"
+        }),
+        // Git failures keep their stderr through the shared error effect; the
+        // missing-dependency error is a plain message, never a spawn error.
+        Err(err) => ctx.effects.push(
+            Effect::from_error(&err)
+                .unwrap_or_else(|| Effect::message(MessageLevel::Warn, err.to_string())),
+        ),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
 fn commit_instant_squash(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Squash)
 }
@@ -4027,6 +4084,35 @@ fn toggle_commit_mark(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     Ok(CommandOutcome::default())
 }
 
+/// Open the commit at point in a revision view, leaving the selection alone.
+///
+/// A picker keeps its marks and cursor: inspecting pushes a revision view above
+/// it and the existing quit path returns to it unchanged.
+fn inspect_commit(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let cursor_commit = ctx.cursor.and_then(|cursor| {
+        let source = ctx
+            .view
+            .command_source_tree()
+            .cloned()
+            .unwrap_or_else(|| ctx.view.tree().clone());
+        source
+            .line_nodes
+            .get(cursor.line)
+            .and_then(|line| source.node(&line.node))
+            .filter(|node| node.kind == NodeKind::Commit)
+            .and_then(|node| node.commit.clone())
+    });
+    let Some(oid) = cursor_commit else {
+        ctx.info("Place the cursor on a commit to inspect it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+        open_args: Some(serde_json::json!({ "oid": oid })),
+        ..Default::default()
+    })
+}
+
 /// Prompt for a revision and return its validated full commit object ID.
 fn enter_revision(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     if !ctx
@@ -4251,11 +4337,42 @@ fn confirm(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
             ..Default::default()
         });
     }
+    let cursor_commit = ctx.cursor.and_then(|cursor| {
+        let source = ctx
+            .view
+            .command_source_tree()
+            .cloned()
+            .unwrap_or_else(|| ctx.view.tree().clone());
+        source
+            .line_nodes
+            .get(cursor.line)
+            .and_then(|line| source.node(&line.node))
+            .filter(|node| node.kind == NodeKind::Commit)
+            .and_then(|node| node.commit.clone())
+    });
+    if let Some(oid) = cursor_commit {
+        return Ok(CommandOutcome {
+            open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+            open_args: Some(serde_json::json!({ "oid": oid })),
+            ..Default::default()
+        });
+    }
     if ctx.draft_run_id().is_none() {
         ctx.info("Nothing to confirm");
         return Ok(CommandOutcome::default());
     }
     ctx.info("Use magit.command common.confirm with the exact synchronized commit message version");
+    Ok(CommandOutcome::default())
+}
+
+/// Add-signoff is delivered by the commit draft lane as a versioned
+/// `workspace/applyEdit`; an ordinary view invocation only explains that.
+fn add_signoff(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if ctx.draft_run_id().is_none() {
+        ctx.info("Open a commit message draft to add a Signed-off-by trailer");
+        return Ok(CommandOutcome::default());
+    }
+    ctx.info("Use magit.command commit-message.add-signoff with the exact synchronized commit message version");
     Ok(CommandOutcome::default())
 }
 
@@ -4489,8 +4606,14 @@ fn stage_or_unstage(
     } else {
         Vec::new()
     };
-    let (effects, prompt) =
-        stage_or_unstage_at(ctx.view, ctx.repo_path, command, ctx.cursor, selection)?;
+    let (effects, prompt) = stage_or_unstage_at(
+        ctx.view,
+        ctx.repo_path,
+        ctx.diff_context,
+        command,
+        ctx.cursor,
+        selection,
+    )?;
     let succeeded = effects.is_empty();
     let move_cursor = succeeded && prompt.is_none();
     ctx.extend(effects);
@@ -4565,6 +4688,7 @@ fn section_cursor(view: &OpenView, cursor: Option<Cursor>, forward: bool) -> Opt
 fn stage_or_unstage_at(
     view: &OpenView,
     repo_path: &str,
+    diff_context: u32,
     command: dispatch::Command,
     cursor: Option<Cursor>,
     selection: Option<dispatch::LineRange>,
@@ -4631,7 +4755,7 @@ fn stage_or_unstage_at(
         dispatch::resolve(command, dispatch_target(node), None)
     };
 
-    let repo = GitRepo::open(repo_path)?;
+    let repo = GitRepo::open(repo_path)?.with_diff_context(diff_context);
     if let Some(path) = match &resolution {
         dispatch::Resolution::StageFile { path } | dispatch::Resolution::UnstageFile { path } => {
             Some(path.as_str())

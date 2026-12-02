@@ -227,6 +227,8 @@ fn status_stash_section_conforms_to_the_queue_contract() {
             "section:unstaged",
             "section:untracked",
             "section:stash",
+            "section:unpushed",
+            "section:recent",
         ]
     );
     assert!(

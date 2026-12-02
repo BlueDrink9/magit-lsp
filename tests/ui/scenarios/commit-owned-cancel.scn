@@ -1,8 +1,14 @@
 # R-EDIT-2: cancel a real commit while its owned pre-commit hook is waiting.
 # The hook records TERM and readiness; cancellation uses the observed native token.
 fixture: staged-one-file
+env: MAGIT_LSP_SERVER_WRAPPER=scripts/open-promise-zero.sh
 ---
-wait screen contains "+line3 CHANGED"
+# Zero open promise: the deferred fetch is discarded, so there is no deferred
+# expansion to race the first action. Show-all loads the hunks inline.
+wait settled
+keys vim: z R
+keys standard: M-4
+wait settled
 sh: git rev-parse HEAD > .git/cancel-before; printf '%s\n' '#!/bin/sh' 'trap '\''echo terminated > .git/cancel-terminated; exit 1'\'' TERM' 'echo ready > .git/cancel-ready' 'while :; do sleep 0.02; done' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit
 keys: c
 wait

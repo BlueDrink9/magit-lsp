@@ -1,9 +1,15 @@
 # Bug 1: the standard profile also opens the dispatch with `h`.
 fixture: modified-two-files
+env: MAGIT_LSP_SERVER_WRAPPER=scripts/open-promise-zero.sh
 profile: standard
 profile-only: true
 ---
-wait screen contains "+line3 CHANGED"
+# Zero open promise: the deferred fetch is discarded, so there is no deferred
+# expansion to race the first action. Show-all loads the hunks inline.
+wait settled
+keys vim: z R
+keys standard: M-4
+wait settled
 keys: h
 wait
 expect screen contains "Transient and dwim commands"

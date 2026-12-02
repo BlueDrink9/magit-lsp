@@ -206,12 +206,12 @@ pub fn definition() -> MenuDef {
                 ],
             ),
             group(
-                "",
+                "Checkout new",
                 vec![
                     action(
                         "c",
                         "branch.create-and-checkout",
-                        "new branch",
+                        "checkout new branch",
                         "magit-branch-and-checkout",
                         "",
                     ),
@@ -225,7 +225,7 @@ pub fn definition() -> MenuDef {
                     action(
                         "w",
                         "branch.worktree-checkout",
-                        "new worktree",
+                        "checkout new worktree",
                         "magit-worktree-checkout",
                         "R-6.1",
                     ),

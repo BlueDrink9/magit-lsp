@@ -674,7 +674,7 @@ fn an_identical_offer_executes_after_an_unrelated_version_bump() {
     assert_ne!(test.version(), initial.version);
     assert_eq!(test.acked_version(), None);
 
-    let outcome = dispatch_offer(&mut test, initial.version, &offered);
+    let outcome = dispatch_offer(&mut test, initial.version, &offered, "status.stage");
     assert!(
         message_texts(&outcome.effects).is_empty(),
         "{:?}",
@@ -716,7 +716,7 @@ fn a_changed_offer_is_refused_with_the_stale_offer_message() {
     test.refresh().expect("refresh after hunk change");
     assert_ne!(test.version(), initial.version);
 
-    let outcome = dispatch_offer(&mut test, initial.version, &offered);
+    let outcome = dispatch_offer(&mut test, initial.version, &offered, "status.stage");
     assert_eq!(
         outcome.effects,
         vec![Effect::message(MessageLevel::Warn, errors::STALE_OFFER)],
@@ -732,17 +732,67 @@ fn a_changed_offer_is_refused_with_the_stale_offer_message() {
     );
 }
 
+#[test]
+fn an_acked_toggle_mark_offer_is_refused_after_a_version_bump() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("old", [("f.txt", "old\n")])
+        .commit("new", [("f.txt", "new\n")])
+        .build();
+    let (mut test, _) =
+        TestSession::open_status_at(&tmp, magit_lsp::config::Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    test.invoke("log.select-and-copy");
+    test.ack();
+    let picker = test.view_id().to_string();
+    let node_id = test
+        .acked_tree()
+        .nodes
+        .iter()
+        .find(|node| node.commit.is_some())
+        .expect("commit node in picker")
+        .id
+        .clone();
+    let offered = dispatch::offer_target(test.acked_tree(), "select.toggle-mark", &node_id)
+        .expect("toggle-mark offer at the displayed commit");
+    let version = test.acked_version().expect("acknowledged coordinates");
+    write(&tmp.path().join("f.txt"), "reordered\n");
+    tmp.git(&["add", "f.txt"]);
+    tmp.git(&["commit", "-m", "reordered"]);
+    test.refresh().expect("refresh after new head");
+    assert_ne!(test.version(), version);
+    test.ack();
+    let outcome = dispatch_offer(&mut test, version, &offered, "select.toggle-mark");
+    assert_eq!(
+        outcome.effects,
+        vec![Effect::message(MessageLevel::Warn, errors::STALE_OFFER)],
+        "an ack-gated offer must not rebind to a newer render"
+    );
+    let render = outcome.render.as_ref().expect("refusal refreshes the view");
+    assert_eq!(render.view_id, picker);
+    assert_ne!(render.version, version);
+    assert!(
+        test.session()
+            .views()
+            .get(&picker)
+            .expect("picker remains open")
+            .selected_commits(None)
+            .is_empty(),
+        "a refused mark must not mutate selection"
+    );
+}
+
 /// Dispatch an offered content target the way a Plain client executes it.
 fn dispatch_offer(
     test: &mut TestSession,
     version: u64,
     offered: &ActionTarget,
+    command: &str,
 ) -> magit_lsp::session::InvokeResult {
     let view_id = test.view_id().to_string();
     test.session_mut()
         .dispatch(
             magit_lsp::dispatch::DispatchRequest {
-                command: "status.stage".to_string(),
+                command: command.to_string(),
                 target: magit_lsp::dispatch::DispatchTarget {
                     view_id,
                     version: Some(version),

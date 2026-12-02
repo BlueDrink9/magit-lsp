@@ -632,12 +632,12 @@ fn commit_fixup_action_is_implemented() {
 }
 
 #[test]
-fn commit_absorb_action_is_planned_and_changes_nothing() {
+fn commit_absorb_action_is_implemented() {
     let menu = magit_lsp::menus::named("commit").expect("commit menu");
     assert!(matches!(
         menu.item("b"),
-        Some(Item::Action { command, label, status: MenuStatus::Planned { roadmap_id }, .. })
-            if command == "commit.absorb" && label == "Absorb" && roadmap_id == "R-4.1"
+        Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
+            if command == "commit.absorb" && label == "Absorb"
     ));
     let rendered = menu.render(Viewport {
         cols: 120,
@@ -650,23 +650,6 @@ fn commit_absorb_action_is_planned_and_changes_nothing() {
             .any(|line| line.contains("  b  Absorb")),
         "commit menu renders `b Absorb`"
     );
-
-    let (tmp, _repo) = RepoFixture::new()
-        .commit("init", [("f.txt", TEN_LINES)])
-        .modify_standard()
-        .build();
-    let before = git_state(tmp.path());
-    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
-    test.ack();
-    let (descriptor, _render) = test.open_via_command("open.commit");
-    test.ack_view(&descriptor.id);
-    let outcome = test.press("b");
-    assert_eq!(
-        message_texts(&outcome.effects),
-        vec!["Not implemented yet: Absorb (roadmap R-4.1)"]
-    );
-    assert!(outcome.render.is_none(), "planned absorb re-rendered");
-    assert_eq!(git_state(tmp.path()), before, "absorb touched git");
 }
 
 #[test]

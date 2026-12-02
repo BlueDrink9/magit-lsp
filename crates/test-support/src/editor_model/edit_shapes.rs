@@ -1,4 +1,8 @@
-//! Reconstructed Plain-key edit-shape profiles; this module does not implement policy.
+//! Plain-key edit-shape profiles; this module does not implement policy.
+//!
+//! Every profile is a reconstructed structural input except `batched-changes`,
+//! which is the captured Plain Neovim `NATIVE-DIVERGENCE` packet. The captured
+//! status is recorded per profile so the evidence cannot drift from the fixtures.
 
 use serde_json::Value;
 
@@ -10,6 +14,8 @@ pub struct Profile {
     pub shape: Shape,
     /// Newline-delimited exact LSP notification records.
     pub trace: &'static str,
+    /// `true` only for a captured editor trace; `false` for a reconstructed profile.
+    pub captured: bool,
 }
 
 /// The three candidate shapes, plus all other edit shapes.
@@ -33,6 +39,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/selection-replace-pair.jsonl"
         ),
+        captured: false,
     },
     Profile {
         name: "selection-replace-single",
@@ -40,6 +47,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/selection-replace-single.jsonl"
         ),
+        captured: false,
     },
     Profile {
         name: "rangeless-full-text",
@@ -47,6 +55,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/rangeless-full-text.jsonl"
         ),
+        captured: false,
     },
     Profile {
         name: "batched-changes",
@@ -54,6 +63,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/batched-changes.jsonl"
         ),
+        captured: true,
     },
     Profile {
         name: "paste-multichar",
@@ -61,6 +71,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/paste-multichar.jsonl"
         ),
+        captured: false,
     },
     Profile {
         name: "undo-after-repair",
@@ -68,6 +79,7 @@ pub const PROFILES: &[Profile] = &[
         trace: include_str!(
             "../../../../tests/fixtures/lsp_traces/plain_keys/undo-after-repair.jsonl"
         ),
+        captured: false,
     },
 ];
 

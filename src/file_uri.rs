@@ -78,7 +78,7 @@ fn has_valid_percent_escapes(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{LineNode, Link, NodeKind, Tree};
+    use crate::tree::{LineNode, Link, LinkTarget, NodeKind, Tree};
     use lsp_types::Position;
 
     #[test]
@@ -124,7 +124,7 @@ mod tests {
                 line: 0,
                 start: 0,
                 length: relative.len(),
-                path: relative.to_owned(),
+                target: LinkTarget::File(relative.to_owned()),
             }],
         };
         let expected = uri_for_repo_path(&root, relative).expect("native path has a file URI");

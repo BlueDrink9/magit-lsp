@@ -121,6 +121,9 @@ unbind  = ["x"]          # remove the profile's binding for x
 Layers, includes, per-repository config and the Neovim client's `setup()`
 options are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+Colours come from semantic token roles. The shipped roles and how to recolour
+them in Neovim or VS Code are in [docs/THEMING.md](docs/THEMING.md).
+
 ## Troubleshooting
 
 - **Logs.** `MAGIT_LSP_LOG=debug MAGIT_LSP_LOG_FILE=/tmp/magit-lsp.log` logs
@@ -144,7 +147,11 @@ However, adding more client side configuration or plugins allows for richer inte
 
 A plugin-free Neovim configuration is in the docs. The Helix configuration there
 is a reference, not a fully tested client. Typing keys directly in plain mode (no client-side plugin) is
-experimental because it's a bit hacky (it reads text entered into the buffer as key commands), so it's off by default ([plain keys](docs/PLAIN_KEYS.md)).
+optional and off by default: it is experimental because it is a bit hacky (it
+reads text entered into the buffer as key commands). It recovers only implemented,
+non-destructive, bound keys — never in prompts, log selection or the commit
+message — and accepts only narrow single-key edit shapes
+([plain keys](docs/PLAIN_KEYS.md), [client specification](docs/CLIENT_SPEC.md#plain-keys)).
 
 Steel helix, Zed and JetBrains clients are welcome contributions.
 
@@ -174,6 +181,8 @@ server is available to every client, so it only has to be built once.
 The real reason magit-lsp exists is that Git is the first backend, not the last:
 the server keeps VCS work behind a boundary so another backend can be added
 without a plugin per editor ([architecture](docs/ARCHITECTURE.md#319-backend-boundary-and-jj)).
+What a new backend reuses, adds and must not break is in
+[forking for another VCS](docs/FORKING.md).
 The real goal is to create magit for jj; and I don't want to do that for every possible editor.
 jj support is not yet built; the boundary keeps future jj support possible without
 a jj backend or a speculative wire protocol, and no other VCS implementation is

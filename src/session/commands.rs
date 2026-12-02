@@ -141,7 +141,8 @@ impl Session {
                 }
             }
             let targets = crate::dispatch::displayed_targets(source, command_id, cursor, selection);
-            let repo = crate::git::GitRepo::open(&self.repo_path)?;
+            let repo =
+                crate::git::GitRepo::open(&self.repo_path)?.with_diff_context(self.diff_context);
             let mut rejection = None;
             for target in &targets {
                 match crate::dispatch::target_is_current(&repo, source, command_id, target) {
@@ -279,7 +280,15 @@ impl Session {
 
             let keymaps = Arc::clone(&self.keymaps);
             let mut ctx = commands::CommandCtx::new(
-                view, &repo_path, &keymaps, cursor, selection, args, key, ui,
+                view,
+                &repo_path,
+                &keymaps,
+                cursor,
+                selection,
+                args,
+                key,
+                self.diff_context,
+                ui,
             );
             let outcome = (command.run)(&mut ctx)?;
             let effects = ctx.into_effects();
@@ -706,12 +715,17 @@ impl Session {
             // A menu opened from a menu replaces it: a top-level menu is a
             // sibling of the current one, not a child. Deliberate sub-menus
             // (none yet) will need an explicit nesting flag.
+            let mut replaced_menu = None;
             if self
                 .views
                 .get(view_id)
                 .map(|view| view.is_menu())
                 .unwrap_or(false)
             {
+                replaced_menu = self
+                    .views
+                    .get(view_id)
+                    .and_then(|view| view.menu_parent_snapshot());
                 let popped = self.pop_view(view_id)?;
                 all.extend(popped.effects);
                 if let Some(previous) = self.views.iter().last() {
@@ -722,7 +736,17 @@ impl Session {
                 .views
                 .get(&parent_id)
                 .and_then(|v| v.menu_origin.clone());
-            let (descriptor, render) = self.push_menu(&parent_id, menu, inherited.or(origin))?;
+            // A command run against a menu (the `View` target) records that
+            // transient menu as its origin. The coordinates that menu carries
+            // came from the view it was opened from, so a menu opened in its
+            // place (`?` chaining into the dispatch) inherits that retained
+            // context, not the menu view about to be popped.
+            let replaced_origin = replaced_menu.as_ref().and_then(|menu| menu.origin.clone());
+            let (descriptor, render) =
+                self.push_menu(&parent_id, menu, inherited.or(replaced_origin).or(origin))?;
+            if let Some(view) = self.views.get_mut(&descriptor.id) {
+                view.menu_parent = replaced_menu;
+            }
             all.push(Effect::PushView { descriptor });
             let keymap = self.keymap_notice(&render.view_id);
             return Ok(InvokeResult {

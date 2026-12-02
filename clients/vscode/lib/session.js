@@ -121,6 +121,38 @@ function serverInfoCommand() {
 }
 
 /**
+ * The config file path the live server resolves and reports.
+ *
+ * The server resolves `--config`, then `MAGIT_LSP_CONFIG`, then the OS default,
+ * so the client never guesses a platform location.
+ *
+ * @returns {Promise<string|undefined>}
+ */
+async function resolvedConfigPath() {
+  if (!store.client) return undefined;
+  const result = await store.client.sendRequest("magit/configPath");
+  const configPath = result?.path;
+  return typeof configPath === "string" && configPath !== "" ? configPath : undefined;
+}
+
+/**
+ * Open the server-resolved config file for editing, creating its directory.
+ *
+ * @returns {Promise<string|undefined>} the path opened, or undefined without a session
+ */
+async function openConfigCommand() {
+  const configPath = await resolvedConfigPath();
+  if (!configPath) {
+    vscode.window.showErrorMessage("magit-lsp: no active magit-lsp server");
+    return undefined;
+  }
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(configPath));
+  await vscode.window.showTextDocument(document);
+  return configPath;
+}
+
+/**
  * Install or reinstall the managed server at the pinned extension version.
  *
  * The managed release is always the target, independent of `server.source`, and
@@ -189,6 +221,7 @@ function activate(context) {
       return text;
     }),
     vscode.commands.registerCommand("magit.installServer", () => installManagedServer(context)),
+    vscode.commands.registerCommand("magit.openConfig", openConfigCommand),
     vscode.workspace.onDidCloseTextDocument(onDocumentClosed),
     vscode.workspace.onDidChangeTextDocument(onChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),

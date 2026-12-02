@@ -73,6 +73,7 @@ fn open(
 fn plain_key_header_toggle_and_user_edit_are_repaired() {
     let (repo, _) = fixtures::RepoFixture::new()
         .commit("initial", [("f.txt", "one\n")])
+        .modify("f.txt", "two\n")
         .build();
     let (mut server, mut editor, uri) = open(&repo, "Plain Test Client");
     assert!(editor.text(&uri).contains("Keys: off (client)"));
@@ -107,6 +108,29 @@ fn plain_key_header_toggle_and_user_edit_are_repaired() {
     for frame in editor.dispatch(&repair) {
         server.send(frame);
     }
+    assert!(editor.text(&uri).contains("Keys: on (document)"));
+    // Pushing a child view and returning keeps the per-document override.
+    let file_line = editor
+        .text(&uri)
+        .lines()
+        .position(|line| line.contains("f.txt"))
+        .expect("status lists the changed file") as u32;
+    server.send(json!({"jsonrpc":"2.0","id":4,"method":"textDocument/codeAction","params":{"textDocument":{"uri":uri},"range":{"start":{"line":file_line,"character":0},"end":{"line":file_line,"character":0}},"context":{"diagnostics":[]}}}));
+    let open_commit = server.response_with_id(4)["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["command"]["arguments"][0]["command"] == "open.commit")
+        .expect("status offers the commit menu")["command"]["arguments"][0]
+        .clone();
+    execute(&mut server, &mut editor, open_commit, 5);
+    assert!(editor.text(&uri).contains("Keys: on (document)"));
+    let back = crate::actions(&mut server, &uri, 6)
+        .iter()
+        .find(|action| action["command"]["arguments"][0]["command"] == "common.cancel")
+        .expect("the menu offers a return action")["command"]["arguments"][0]
+        .clone();
+    execute(&mut server, &mut editor, back, 7);
     assert!(editor.text(&uri).contains("Keys: on (document)"));
     server.send(editor.close(&uri));
     server.send(editor.open(&uri, "old"));
@@ -164,6 +188,10 @@ fn prompt_and_commit_draft_never_offer_plain_key_toggle() {
     assert!(
         editor.text(&uri).contains("Submit"),
         "document prompt opened"
+    );
+    assert!(
+        !editor.text(&uri).contains("Keys: "),
+        "prompt must not render the key-policy header"
     );
     assert!(
         actions(&mut server, &uri, 14)

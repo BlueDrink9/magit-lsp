@@ -17,8 +17,17 @@ pub enum Outcome {
     Done(i32),
 }
 
+/// Whether this build accepts test-only command-line options and environment
+/// overrides.
+///
+/// Debug and test builds accept them; a release build must not, so a shipped
+/// server exposes no testing knobs (`--open-promise-ms`, the draft deadline and
+/// watcher-debounce overrides). See `test_only_env` and the inventory in
+/// `docs/evidence/test-only-surface-gating.md`.
+pub const TEST_ONLY_KNOBS: bool = cfg!(debug_assertions);
+
 const USAGE: &str = "\
-Usage: magit-lsp [--config <path>] [--open-promise-ms <ms>]
+Usage: magit-lsp [--config <path>]
        magit-lsp keymap [--format json|vscode|neovim|markdown] [--profile standard|vim] [--config <path>] [--check]
        magit-lsp parity [--format markdown|json]
        magit-lsp --editor-helper <path>
@@ -75,7 +84,7 @@ fn dispatch(args: Vec<String>, out: &mut impl Write, err: &mut impl Write) -> Ou
             let _ = write!(out, "{USAGE}");
             Outcome::Done(0)
         }
-        Some(flag) if flag.starts_with('-') => match parse_server_args(&args) {
+        Some(flag) if flag.starts_with('-') => match parse_server_args(&args, TEST_ONLY_KNOBS) {
             Ok(options) => Outcome::Server(options),
             Err(message) => {
                 let _ = writeln!(err, "{message}\n\n{USAGE}");
@@ -89,9 +98,22 @@ fn dispatch(args: Vec<String>, out: &mut impl Write, err: &mut impl Write) -> Ou
     }
 }
 
-/// The server accepts `--config` and `--open-promise-ms`; anything else is a
-/// usage error.
-fn parse_server_args(args: &[String]) -> Result<ServerOptions, String> {
+/// Read an environment variable that exists only for tests.
+///
+/// Debug and test builds return the variable's value; a release build always
+/// returns `None`, so a shipped server exposes no test-only tuning knobs.
+pub(crate) fn test_only_env(name: &str) -> Option<String> {
+    if TEST_ONLY_KNOBS {
+        std::env::var(name).ok()
+    } else {
+        None
+    }
+}
+
+/// The server accepts `--config`; `--open-promise-ms` is a test-only seam that
+/// only a debug or test build (`test_only`) accepts. Anything else is a usage
+/// error.
+pub fn parse_server_args(args: &[String], test_only: bool) -> Result<ServerOptions, String> {
     let mut options = ServerOptions::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -100,11 +122,15 @@ fn parse_server_args(args: &[String]) -> Result<ServerOptions, String> {
             options.config_path = Some(PathBuf::from(value));
         } else if let Some(value) = arg.strip_prefix("--config=") {
             options.config_path = Some(PathBuf::from(value));
-        } else if arg == "--open-promise-ms" {
-            let value = iter.next().ok_or("`--open-promise-ms` needs a value")?;
-            options.open_promise_ms = Some(parse_promise_ms(value)?);
-        } else if let Some(value) = arg.strip_prefix("--open-promise-ms=") {
-            options.open_promise_ms = Some(parse_promise_ms(value)?);
+        } else if test_only {
+            if arg == "--open-promise-ms" {
+                let value = iter.next().ok_or("`--open-promise-ms` needs a value")?;
+                options.open_promise_ms = Some(parse_promise_ms(value)?);
+            } else if let Some(value) = arg.strip_prefix("--open-promise-ms=") {
+                options.open_promise_ms = Some(parse_promise_ms(value)?);
+            } else {
+                return Err(format!("unknown option `{arg}`"));
+            }
         } else {
             return Err(format!("unknown option `{arg}`"));
         }

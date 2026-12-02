@@ -26,7 +26,7 @@
 | `magit-rebase-reword-commit` | `c R` | `commit.reword-past` | Planned R-4.1 | commit |
 | `magit-commit-autofixup` | `c x` | `commit.autofixup` | Planned R-4.1 | commit |
 | `magit-commit-absorb-modules` | `c X` | `commit.absorb-modules` | Planned R-4.1 | commit |
-| `magit-commit-absorb` | `c b` | `commit.absorb` | Planned R-4.1 | commit |
+| `magit-commit-absorb` | `c b` | `commit.absorb` | Implemented | commit |
 | `-` | `?` | `open.dispatch` | Implemented | commit |
 | `-` | `-m` | `-` | Implemented | branch |
 | `-` | `-r` | `-` | Implemented | branch |

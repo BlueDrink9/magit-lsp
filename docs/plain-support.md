@@ -52,7 +52,8 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `commit-message.add-signoff` | commit-message | Planned (R-4.2) | — | — | Planned (R-4.2) | Planned (R-4.2) | Planned (R-4.2) | — |
 | `commit-message.history-next` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit-message.history-prev` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
-| `commit.absorb` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
+| `commit.absorb` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `commit.absorb-and-rebase` | status | Implemented | — | — | Available | Available | Available | — |
 | `commit.absorb-modules` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.alter` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.amend` | menu-action | Implemented | editDocument | `workspace.applyEdit` | Unavailable — workspace.applyEdit is required | Available | Available | workspace.applyEdit is required |
@@ -243,6 +244,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `revert.changes` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `revert.commit` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `select.enter-rev` | select | Implemented | — | — | Available | Available | Available | — |
+| `select.inspect` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.toggle-mark` | select | Implemented | — | — | Available | Available | Available | — |
 | `stash.apply` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |

@@ -139,13 +139,7 @@ pub fn definition() -> MenuDef {
                     // Key `b` is an explicitly project-local placeholder: Magit has
                     // no commit-menu absorb key (`magit-commit-absorb` is a separate
                     // transient requiring the `git-absorb` executable).
-                    action(
-                        "b",
-                        "commit.absorb",
-                        "Absorb",
-                        "magit-commit-absorb",
-                        "R-4.1",
-                    ),
+                    action("b", "commit.absorb", "Absorb", "magit-commit-absorb", ""),
                 ],
             ),
         ],

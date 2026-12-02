@@ -24,7 +24,7 @@ use crate::status_view::StatusView;
 use crate::tree::{Node, NodeKind, Tree};
 use crate::ui::PromptUi;
 use crate::view::{
-    Ctx, Placement, View, ViewDescriptor, ViewKind, ViewMode, Viewport, VisibilityCommand,
+    Ctx, Placement, Scope, View, ViewDescriptor, ViewKind, ViewMode, Viewport, VisibilityCommand,
 };
 use crate::{Error, Result};
 use serde_json::Value;
@@ -267,6 +267,8 @@ pub struct OpenView {
     request_tree: Option<Tree>,
     /// Original positional input retained by a transient menu opened here.
     pub(crate) menu_origin: Option<MenuOrigin>,
+    /// The menu this submenu replaced, restored by `Backspace`.
+    pub(crate) menu_parent: Option<Box<MenuParent>>,
     acked_version: Option<u64>,
     /// Chord steps collected for this view since the last complete match.
     pending: PendingChord,
@@ -311,6 +313,20 @@ pub(crate) struct MenuOrigin {
     pub(crate) version: u64,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) selection: Option<crate::protocol::Selection>,
+}
+
+/// A menu a submenu replaced, kept so `Backspace` can reopen it in place.
+///
+/// The snapshot carries everything the menu owned as a view: its arguments and
+/// switches (inside `menu`), its typed steps, the collapsed Arguments section
+/// and the menu it itself replaced, so chained returns keep working.
+#[derive(Clone)]
+pub(crate) struct MenuParent {
+    pub(crate) menu: Menu,
+    pub(crate) origin: Option<MenuOrigin>,
+    pub(crate) pending: Vec<String>,
+    pub(crate) args_collapsed: bool,
+    pub(crate) parent: Option<Box<MenuParent>>,
 }
 
 impl OpenView {
@@ -387,6 +403,17 @@ impl OpenView {
     /// The menu steps typed so far, in canonical notation (`-`, `g`, …).
     pub fn pending(&self) -> String {
         self.menu_pending.join(" ")
+    }
+
+    /// Snapshot this menu as the parent a submenu can return to on `Backspace`.
+    pub(crate) fn menu_parent_snapshot(&self) -> Option<Box<MenuParent>> {
+        Some(Box::new(MenuParent {
+            menu: self.menu()?,
+            origin: self.menu_origin.clone(),
+            pending: self.menu_pending.clone(),
+            args_collapsed: self.menu_args_collapsed,
+            parent: self.menu_parent.clone(),
+        }))
     }
 
     /// Record a refresh for later: it is applied when text mode ends.
@@ -691,6 +718,7 @@ fn initialize_open_view(
         acked: None,
         request_tree: None,
         menu_origin: None,
+        menu_parent: None,
         acked_version: None,
         pending: PendingChord::default(),
         menu_pending: Vec::new(),
@@ -786,6 +814,8 @@ pub struct Session {
     keymaps: Arc<BTreeMap<String, Keymap>>,
     /// Whether newly opened status views render the key-hint line.
     status_key_hints: bool,
+    /// The configured unified-diff context (`-U<n>`) new views and actions use.
+    diff_context: u32,
     /// The next prompt id handed to a prompt request.
     next_prompt: u64,
     pending_prompt: Option<PendingPrompt>,
@@ -1205,6 +1235,7 @@ impl Session {
             views: ViewStack::new(),
             keymaps: Arc::new(BTreeMap::new()),
             status_key_hints: true,
+            diff_context: crate::git::DEFAULT_DIFF_CONTEXT,
             next_prompt: 0,
             pending_prompt: None,
             pending_selections: BTreeMap::new(),
@@ -1285,6 +1316,15 @@ impl Session {
         for view in self.views.iter_mut() {
             view.status_hints = enabled;
         }
+    }
+
+    /// Set the unified-diff context (`-U<n>`) used by future views and actions.
+    ///
+    /// A view's loaded hunks keep the context they were read with; views opened
+    /// after this call, and the patch-building diffs their actions re-read,
+    /// request the new size.
+    pub fn set_diff_context(&mut self, context: u32) {
+        self.diff_context = context;
     }
 
     /// The complete keymap to push for `view_id`, if the scope resolves.
@@ -1411,7 +1451,11 @@ impl Session {
         branch: String,
         opening: crate::status_view::StatusOpening,
     ) -> Result<(ViewDescriptor, ViewRender)> {
-        let view = StatusView::loading_with_branch_opening(repo, branch, opening);
+        let view = StatusView::loading_with_branch_opening(
+            repo.with_diff_context(self.diff_context),
+            branch,
+            opening,
+        );
         let level = view.level();
         let opened = self.open_provider_view(id, placement, viewport, Box::new(view))?;
         // Track the seeded level so key/cycle detail starts where the seeding put
@@ -1455,7 +1499,14 @@ impl Session {
         if self.views.get(&id).is_some() {
             return Err(Error::new(format!("view already open: {id}")));
         }
-        let mut view = create_view(&self.repo_path, &kind, args, &self.keymaps, repo)?;
+        let mut view = create_view(
+            &self.repo_path,
+            &kind,
+            args,
+            &self.keymaps,
+            repo,
+            self.diff_context,
+        )?;
         if let Some(limit) = section_line_limit {
             view.set_section_line_limit(Some(limit));
         }
@@ -1757,6 +1808,25 @@ impl Session {
             });
             let node = source.and_then(|tree| tree.node(&offered.node_id));
             if valid {
+                // Mirrors the requires-ack policy in `run_versioned_command`:
+                // ack-gated commands never rebind to a different render.
+                let requires_ack = request.command == "select.toggle-mark"
+                    || (request.command == "common.confirm" && view.commit_selection().is_some());
+                if rederived && requires_ack && view.acked_version().is_some() {
+                    return Ok(InvokeResult {
+                        effects: vec![Effect::message(
+                            MessageLevel::Warn,
+                            crate::errors::STALE_OFFER,
+                        )],
+                        render: Some(
+                            self.views
+                                .get_mut(&target.view_id)
+                                .expect("target view was checked above")
+                                .refresh_and_render(None)?,
+                        ),
+                        ..InvokeResult::empty()
+                    });
+                }
                 if rederived {
                     // Coordinates were re-derived against the current tree, so
                     // bind the command to it rather than the vanished render.
@@ -1912,6 +1982,13 @@ impl Session {
                             None => crate::presentation::keys::KeyPreflight::Unbound,
                         }
                     }
+                    // Closing the menu changes only view state, so it is a safe
+                    // key; the session pops the view once the key runs.
+                    MenuResolution::Pop => crate::presentation::keys::KeyPreflight::Allowed {
+                        command: None,
+                        key: params.key.clone(),
+                        menu: true,
+                    },
                     _ => crate::presentation::keys::KeyPreflight::Unbound,
                 },
             );
@@ -2748,6 +2825,7 @@ impl Session {
                     None,
                     None,
                     None,
+                    self.diff_context,
                     &crate::ui::NullUi,
                 );
                 let outcome = commands::resume_prompt(&mut ctx, action, answer)?;
@@ -2864,7 +2942,14 @@ impl Session {
         placement: Placement,
         args: Option<&Value>,
     ) -> Result<(ViewDescriptor, ViewRender)> {
-        let view = create_view(&self.repo_path, &kind, args, &self.keymaps, None)?;
+        let view = create_view(
+            &self.repo_path,
+            &kind,
+            args,
+            &self.keymaps,
+            None,
+            self.diff_context,
+        )?;
         self.push_view(parent_id, kind, placement, view)
     }
 
@@ -3163,11 +3248,14 @@ fn create_view(
     args: Option<&Value>,
     keymaps: &BTreeMap<String, Keymap>,
     repo: Option<GitRepo>,
+    diff_context: u32,
 ) -> Result<Box<dyn View>> {
     match kind {
         ViewKind::Status => Ok(Box::new(match repo {
-            Some(repo) => StatusView::open_repo(repo)?,
-            None => StatusView::open(repo_path)?,
+            Some(repo) => StatusView::open_repo(repo.with_diff_context(diff_context))?,
+            None => {
+                StatusView::open_repo(GitRepo::open(repo_path)?.with_diff_context(diff_context))?
+            }
         })),
         ViewKind::Log => {
             let options = match args {
@@ -3203,9 +3291,172 @@ fn create_view(
             }
             Ok(Box::new(MenuView::new(menu)))
         }
+        ViewKind::Other(name) if name == "diff" => {
+            let from = args
+                .and_then(|args| args.get("from"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `diff` view requires a `from` argument."))?;
+            let to = args
+                .and_then(|args| args.get("to"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `diff` view requires a `to` argument."))?;
+            let three_dot = match args
+                .and_then(|args| args.get("operator"))
+                .and_then(Value::as_str)
+            {
+                None | Some("..") => false,
+                Some("...") => true,
+                Some(other) => {
+                    return Err(Error::new(format!(
+                        "The `diff` view operator must be `..` or `...`, not `{other}`."
+                    )))
+                }
+            };
+            let range = crate::diff_view::DiffRange {
+                from: from.to_string(),
+                to: to.to_string(),
+                three_dot,
+            };
+            let title = format!("Diff {}", range.spec());
+            Ok(read_view_or_message(
+                kind,
+                title,
+                "diff",
+                crate::diff_view::DiffView::new(
+                    GitRepo::open(repo_path)?.with_diff_context(diff_context),
+                    range,
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
+            ))
+        }
+        ViewKind::Other(name) if name == "refs" => Ok(read_view_or_message(
+            kind,
+            "Refs".to_string(),
+            "refs",
+            crate::refs_view::RefsView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
+        )),
+        ViewKind::Other(name) if name == "reflog" => Ok(read_view_or_message(
+            kind,
+            "Reflog".to_string(),
+            "refs",
+            crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
+        )),
+        ViewKind::Other(name) if name == "line-history" => {
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `line-history` view requires a `path` argument."))?;
+            let start = args
+                .and_then(|args| args.get("start"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    Error::new("The `line-history` view requires a `start` argument.")
+                })?;
+            let end = args
+                .and_then(|args| args.get("end"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::new("The `line-history` view requires an `end` argument."))?;
+            Ok(Box::new(crate::line_history_view::LineHistoryView::new(
+                GitRepo::open(repo_path)?,
+                path,
+                start,
+                end,
+            )?))
+        }
+        ViewKind::Other(name) if name == "revision" => {
+            let oid = args
+                .and_then(|args| args.get("oid"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `revision` view requires an `oid` argument."))?;
+            Ok(read_view_or_message(
+                kind,
+                format!("Revision {oid}"),
+                "revision",
+                crate::revision_view::RevisionView::new(
+                    GitRepo::open(repo_path)?.with_diff_context(diff_context),
+                    oid,
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
+            ))
+        }
+        ViewKind::Other(name) if name == "file-at-revision" => {
+            let revision = args
+                .and_then(|args| args.get("revision"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new("The `file-at-revision` view requires a `revision` argument.")
+                })?;
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new("The `file-at-revision` view requires a `path` argument.")
+                })?;
+            Ok(Box::new(
+                crate::file_at_revision_view::FileAtRevisionView::new(
+                    GitRepo::open(repo_path)?,
+                    revision,
+                    path,
+                ),
+            ))
+        }
         ViewKind::Other(name) => Err(Error::new(format!(
             "The `{name}` view is not implemented yet."
         ))),
+    }
+}
+
+/// Keep a read view's Git factory failure as its rendered message.
+///
+/// Argument validation has already run, so a failure here is a bad revision,
+/// endpoint or repository read. Rendering it as the view's message matches
+/// [`crate::file_at_revision_view::FileAtRevisionView`] and keeps a mistyped
+/// revision from surfacing as a protocol error.
+fn read_view_or_message(
+    kind: &ViewKind,
+    title: String,
+    scope: &str,
+    view: Result<Box<dyn View>>,
+) -> Box<dyn View> {
+    match view {
+        Ok(view) => view,
+        Err(error) => Box::new(UnavailableView {
+            kind: kind.clone(),
+            title,
+            scope: Scope::new(scope),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// A read view whose Git factory failed, holding the failure as its message.
+struct UnavailableView {
+    kind: ViewKind,
+    title: String,
+    scope: Scope,
+    message: String,
+}
+
+impl View for UnavailableView {
+    fn kind(&self) -> ViewKind {
+        self.kind.clone()
+    }
+
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope.clone()
+    }
+
+    fn render(&mut self, _ctx: &Ctx<'_>) -> Tree {
+        let mut tree = crate::diff_view::empty_tree();
+        let id = format!("{}:message", self.kind.as_str());
+        crate::diff_view::push_line(&mut tree, &id, NodeKind::Message, &self.message);
+        tree
     }
 }
 
@@ -3275,7 +3526,7 @@ fn menu_live_keys(view: &OpenView) -> Vec<String> {
             }
         }
     }
-    if !pending.is_empty() {
+    if !pending.is_empty() || view.menu_parent.is_some() {
         keys.push("Backspace".to_string());
     }
     for control in ["Escape", "ctrl+c", "q", "ctrl+s", "ctrl+r"] {

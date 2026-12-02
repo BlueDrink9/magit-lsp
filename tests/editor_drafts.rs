@@ -6,10 +6,22 @@ use magit_lsp::editor::{Reply, COMMIT_MESSAGE_KIND};
 use magit_lsp::file_uri::uri_from_path;
 use magit_lsp::git::GitRepo;
 use magit_lsp::protocol::DraftFinishReason::{Confirm, NormalClose};
+use magit_lsp::server::CommitDiffView;
+use magit_lsp::tree::NodeKind;
+use magit_lsp::view::{Ctx, View};
+use magit_lsp_test_support as fixtures;
+use magit_lsp_test_support::client_pump;
+use magit_lsp_test_support::client_pump::Transcript;
+use magit_lsp_test_support::editor_model;
+use magit_lsp_test_support::editor_model::presets::{profile_model, NamedProfile};
+use magit_lsp_test_support::fake_editor;
+use magit_lsp_test_support::stdio;
+use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const TEMPLATE: &str = "\n# initial template\n# café 🦀\n";
@@ -758,4 +770,709 @@ fn linked_worktree_uses_actual_gitdir_not_common_or_dotgit_file() {
     assert_eq!(fs::read(&target).unwrap(), b"linked only");
     assert_eq!(fs::read_to_string(main.target).unwrap(), TEMPLATE);
     assert!(linked.join(".git").is_file());
+}
+
+fn diff_ctx() -> Ctx<'static> {
+    Ctx {
+        viewport: Default::default(),
+        pending: &[],
+    }
+}
+
+fn numbered_lines(count: usize) -> String {
+    (1..=count).map(|line| format!("line {line}\n")).collect()
+}
+
+fn numbered_lines_with(count: usize, changed: usize, text: &str) -> String {
+    (1..=count)
+        .map(|line| {
+            if line == changed {
+                format!("{text}\n")
+            } else {
+                format!("line {line}\n")
+            }
+        })
+        .collect()
+}
+
+fn committed_repo() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["config", "user.email", "test@example.com"]);
+    git(dir.path(), &["config", "user.name", "Test"]);
+    fs::write(dir.path().join("lines.txt"), numbered_lines(10)).unwrap();
+    git(dir.path(), &["add", "lines.txt"]);
+    git(dir.path(), &["commit", "-qm", "base"]);
+    dir
+}
+
+fn staged_fixture(context: Option<u32>) -> (TempDir, GitRepo) {
+    let dir = committed_repo();
+    fs::write(
+        dir.path().join("lines.txt"),
+        numbered_lines_with(10, 5, "changed"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "lines.txt"]);
+    let repo = GitRepo::open(dir.path()).unwrap();
+    let repo = match context {
+        Some(context) => repo.with_diff_context(context),
+        None => repo,
+    };
+    (dir, repo)
+}
+
+#[test]
+fn commit_diff_companion_renders_staged_hunks_and_a_labeled_empty_state() {
+    let (_dir, repo) = staged_fixture(None);
+    let mut view = CommitDiffView::new(repo).unwrap();
+    let tree = view.render(&diff_ctx());
+    let text = tree.lines.join("\n");
+    assert_eq!(text.lines().next(), Some("Staged changes"), "{text}");
+    assert!(text.contains("lines.txt"), "{text}");
+    assert!(text.contains("+changed"), "{text}");
+    assert!(
+        tree.line_nodes.iter().any(|line| {
+            line.section.as_deref() == Some("staged")
+                && line.path.as_deref() == Some("lines.txt")
+                && line.kind == NodeKind::File
+        }),
+        "the staged file row carries file identity: {tree:#?}"
+    );
+    assert_eq!(view.files().len(), 1, "one staged file");
+
+    let empty_dir = committed_repo();
+    let mut empty = CommitDiffView::new(GitRepo::open(empty_dir.path()).unwrap()).unwrap();
+    let text = empty.render(&diff_ctx()).lines.join("\n");
+    assert_eq!(text, "Staged changes\nNo staged changes");
+    assert!(
+        !text.contains("fatal"),
+        "the empty state is not an error: {text}"
+    );
+}
+
+#[test]
+fn commit_diff_companion_honors_the_configured_diff_context() {
+    let (_default_dir, default_repo) = staged_fixture(None);
+    assert_eq!(default_repo.diff_context(), 3, "default context is three");
+    let mut default_view = CommitDiffView::new(default_repo).unwrap();
+    let default_text = default_view.render(&diff_ctx()).lines.join("\n");
+    assert!(
+        default_text.contains("@@ -2,7 +2,7 @@"),
+        "default context shows three lines each side: {default_text}"
+    );
+    let hunk = &default_view.files()[0].hunks[0];
+    assert_eq!((hunk.old_count, hunk.new_count), (7, 7));
+
+    let (_narrow_dir, narrow_repo) = staged_fixture(Some(1));
+    assert_eq!(narrow_repo.diff_context(), 1);
+    let mut narrow_view = CommitDiffView::new(narrow_repo).unwrap();
+    let narrow_text = narrow_view.render(&diff_ctx()).lines.join("\n");
+    assert!(
+        narrow_text.contains("@@ -4,3 +4,3 @@"),
+        "configured context shows one line each side: {narrow_text}"
+    );
+    let hunk = &narrow_view.files()[0].hunks[0];
+    assert_eq!((hunk.old_count, hunk.new_count), (3, 3));
+}
+
+#[test]
+fn commit_diff_companion_refresh_is_stable_and_tracks_new_staging() {
+    let (dir, repo) = staged_fixture(None);
+    let mut view = CommitDiffView::new(repo).unwrap();
+    let first = view.render(&diff_ctx()).lines;
+    view.on_refresh().unwrap();
+    let second = view.render(&diff_ctx()).lines;
+    assert_eq!(first, second, "an unchanged refresh rewrites nothing");
+
+    fs::write(dir.path().join("new.txt"), "new file\n").unwrap();
+    git(dir.path(), &["add", "new.txt"]);
+    view.on_refresh().unwrap();
+    let updated = view.render(&diff_ctx()).lines.join("\n");
+    assert!(updated.contains("new.txt"), "{updated}");
+    assert_eq!(
+        updated.matches("Staged changes").count(),
+        1,
+        "refresh does not duplicate the companion header: {updated}"
+    );
+}
+
+fn open_rich_status(
+    repo: &fixtures::RepoFixture,
+    env: &[(&str, &str)],
+) -> (client_pump::ClientPump, String) {
+    fixtures::cargo_server_binary!();
+    let model = profile_model(NamedProfile::RichNative);
+    let mut client = client_pump::ClientPump::with_model(
+        stdio::TestServer::spawn(env),
+        fake_editor::Profile::Standard,
+        &model,
+    );
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/open",
+        "params": {
+            "kind": "status",
+            "args": {"repo_path": repo.path().to_string_lossy()},
+            "viewport": {"cols": 100, "rows": 30}
+        }
+    }));
+    let opened = client.until_response(id);
+    let view = opened["result"]["id"]
+        .as_str()
+        .expect("status view opened")
+        .to_owned();
+    client.until(|client| {
+        client
+            .rich
+            .as_ref()
+            .and_then(|rich| rich.views.get(&view))
+            .is_some_and(|state| {
+                state.version > 0
+                    && !state.lines.is_empty()
+                    && !state
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("Loading repository status"))
+            })
+    });
+    (client, view)
+}
+
+/// Start a commit draft and return the pushed companion's view id and lines.
+fn start_commit_companion(client: &mut client_pump::ClientPump, view: &str) -> (String, String) {
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/invoke",
+        "params": {"viewId": view, "command": "commit.create"}
+    }));
+    let response = client.until_response(id);
+    assert!(
+        response["error"].is_null(),
+        "commit.create failed: {response}"
+    );
+    let descriptor = response["result"]["effects"]
+        .as_array()
+        .expect("invoke effects")
+        .iter()
+        .find(|effect| effect["type"] == "pushView" && effect["descriptor"]["kind"] == "diff")
+        .map(|effect| &effect["descriptor"])
+        .unwrap_or_else(|| panic!("a staged-diff companion is pushed: {response}"));
+    let companion = descriptor["id"]
+        .as_str()
+        .expect("companion view id")
+        .to_owned();
+    assert_ne!(companion, view, "the companion is a separate view");
+    client.until(|client| {
+        client
+            .rich
+            .as_ref()
+            .and_then(|rich| rich.views.get(&companion))
+            .is_some_and(|state| {
+                state.lines.first().map(String::as_str) == Some("Staged changes")
+                    && state.lines.iter().any(|line| line.contains("f.txt"))
+            })
+    });
+    let lines = client
+        .rich
+        .as_ref()
+        .and_then(|rich| rich.views.get(&companion))
+        .expect("companion rendered")
+        .lines
+        .join("\n");
+    (companion, lines)
+}
+
+#[test]
+fn opening_a_commit_draft_presents_the_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let (mut client, view) = open_rich_status(&repo, &[]);
+    let (_, lines) = start_commit_companion(&mut client, &view);
+    assert!(
+        lines.contains("f.txt"),
+        "the staged file is listed: {lines}"
+    );
+    assert!(lines.contains('+'), "staged hunk lines are shown: {lines}");
+    client.finish();
+}
+
+#[test]
+fn the_companion_uses_the_configured_diff_context() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file(
+            "f.txt",
+            fixtures::lines(10).with(5, "line5 CHANGED").to_string(),
+        )
+        .build();
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    fs::write(&config_path, "[diff]\ncontext = 1\n").unwrap();
+    let config = config_path.to_string_lossy().to_string();
+    let (mut client, view) = open_rich_status(&repo, &[("MAGIT_LSP_CONFIG", &config)]);
+    let (_, lines) = start_commit_companion(&mut client, &view);
+    assert!(
+        lines.contains("@@ -4,3 +4,3 @@"),
+        "the companion honours the configured context: {lines}"
+    );
+    client.finish();
+}
+
+/// Identity the fixture environment pins for every Git commit.
+const TEST_IDENT: &str = "Test User <test@example.com>";
+
+/// Plain client that declares the optional draft transport capabilities and
+/// roots the repository so a preopened commit message belongs to its workspace.
+fn plain_commit_client(repo: &fixtures::RepoFixture) -> client_pump::ClientPump {
+    fixtures::cargo_server_binary!();
+    let model = profile_model(NamedProfile::Plain).with_module(editor_model::EXTRA_DECLARATIONS);
+    let mut params = stdio::initialize_message()["params"].clone();
+    params["workspaceFolders"] = json!([{
+        "uri": uri_from_path(&repo.path()).expect("native path has a file URI").as_str(),
+        "name": "repo",
+    }]);
+    client_pump::ClientPump::with_model_params(
+        stdio::TestServer::spawn(&[]),
+        fake_editor::Profile::Standard,
+        &model,
+        params,
+    )
+}
+
+/// Open the repository's `.magit` status document as the Plain client.
+fn open_plain_status(client: &mut client_pump::ClientPump, repo: &fixtures::RepoFixture) -> String {
+    let uri = uri_from_path(&repo.path().join(".magit"))
+        .expect("native path has a file URI")
+        .as_str()
+        .to_owned();
+    let frame = client.editor.open(&uri, "stale\n");
+    client.send(frame);
+    client.until(|client| client.editor.text(&uri).contains("f.txt"));
+    uri
+}
+
+/// Request the code actions offered for one line.
+fn request_actions(client: &mut client_pump::ClientPump, uri: &str, line: u32) -> Vec<Value> {
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 0}},
+            "context": {"diagnostics": []}
+        }
+    }));
+    let response = client.until_response(id);
+    assert!(
+        response["error"].is_null(),
+        "code actions failed: {response}"
+    );
+    response["result"].as_array().cloned().unwrap_or_default()
+}
+
+/// The semantic command arguments of an offered action, if present.
+fn action_args(actions: &[Value], command: &str) -> Option<Value> {
+    actions.iter().find_map(|action| {
+        let args = &action["command"]["arguments"][0];
+        (args["command"] == command).then(|| args.clone())
+    })
+}
+
+/// Poll code actions until the status document offers `command` for `needle`.
+fn wait_status_action(
+    client: &mut client_pump::ClientPump,
+    uri: &str,
+    needle: &str,
+    command: &str,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let line = client
+            .editor
+            .text(uri)
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("status view shows {needle}: {}", client.editor.text(uri)));
+        if let Some(args) = action_args(&request_actions(client, uri, line as u32), command) {
+            return args;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{command} was not offered for {needle}"
+        );
+    }
+}
+
+/// Execute one semantic action through `magit.command`.
+fn run_command(client: &mut client_pump::ClientPump, args: Value) -> Value {
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "workspace/executeCommand",
+        "params": {"command": "magit.command", "arguments": [args]}
+    }));
+    client.until_response(id)
+}
+
+/// Poll every rendered line until the commit menu offers an item.
+fn wait_commit_menu(client: &mut client_pump::ClientPump, uri: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let lines = client.editor.text(uri).lines().count() as u32;
+        for line in 0..lines {
+            if let Some(args) = action_args(&request_actions(client, uri, line), "menu.run-action")
+            {
+                if args["target"]["itemKey"].is_string() {
+                    return args;
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "the commit menu was not offered");
+    }
+}
+
+/// Stage `f.txt`, open the commit menu and start the commit draft.
+fn start_plain_commit(
+    client: &mut client_pump::ClientPump,
+    status_uri: &str,
+    draft_uri: &str,
+    draft_path: &Path,
+) -> String {
+    let stage = wait_status_action(client, status_uri, "f.txt", "status.stage");
+    assert!(
+        run_command(client, stage)["error"].is_null(),
+        "staging failed"
+    );
+    let open = wait_status_action(client, status_uri, "f.txt", "open.commit");
+    assert!(
+        run_command(client, open)["error"].is_null(),
+        "opening the commit menu failed"
+    );
+    let create = wait_commit_menu(client, status_uri);
+    assert!(
+        run_command(client, create)["error"].is_null(),
+        "starting the commit draft failed"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(template) = fs::read_to_string(draft_path) {
+            if client.editor.text(draft_uri) == template {
+                return template;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the draft template was not applied: {}",
+            client.editor.text(draft_uri)
+        );
+        client.step();
+    }
+}
+
+/// Poll the draft's confirm action until its version catches up with the editor.
+fn wait_draft_args(client: &mut client_pump::ClientPump, draft_uri: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let version = client.editor.documents[draft_uri].version;
+        if let Some(args) = action_args(&request_actions(client, draft_uri, 0), "common.confirm") {
+            if args["version"].as_i64() == Some(version as i64) {
+                return args;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the draft did not catch up with the editor"
+        );
+    }
+}
+
+/// Whether a workspace edit targets `uri`.
+fn edit_targets(edit: &Value, uri: &str) -> bool {
+    edit["documentChanges"].as_array().is_some_and(|changes| {
+        changes
+            .iter()
+            .any(|change| change["textDocument"]["uri"] == uri)
+    }) || edit["changes"].get(uri).is_some()
+}
+
+/// Every received `workspace/applyEdit` that targets `uri`, in order.
+fn draft_apply_edits(client: &client_pump::ClientPump, uri: &str) -> Vec<Value> {
+    client
+        .transcript
+        .iter()
+        .filter_map(|entry| match entry {
+            Transcript::Received(message)
+                if message["method"] == "workspace/applyEdit"
+                    && edit_targets(&message["params"]["edit"], uri) =>
+            {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many diagnostic publications the server has sent for `uri`.
+fn diagnostics_count(client: &client_pump::ClientPump, uri: &str) -> usize {
+    client
+        .server
+        .notifications
+        .iter()
+        .filter(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        })
+        .count()
+}
+
+/// The most recent diagnostics the server published for `uri`.
+fn latest_diagnostics(client: &client_pump::ClientPump, uri: &str) -> Vec<Value> {
+    client
+        .server
+        .notifications
+        .iter()
+        .rev()
+        .find(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri
+        })
+        .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// Apply one change and wait for the diagnostics publication it triggers.
+fn change_and_wait_diagnostics(
+    client: &mut client_pump::ClientPump,
+    uri: &str,
+    text: &str,
+) -> Vec<Value> {
+    let before = diagnostics_count(client, uri);
+    let frame = client.editor.edit(uri, text);
+    client.send(frame);
+    client.until(|client| diagnostics_count(client, uri) > before);
+    latest_diagnostics(client, uri)
+}
+
+/// Start a Plain commit draft with a preopened commit buffer.
+fn preopened_commit(
+    repo: &fixtures::RepoFixture,
+) -> (client_pump::ClientPump, String, String, PathBuf) {
+    let mut client = plain_commit_client(repo);
+    let status_uri = open_plain_status(&mut client, repo);
+    let draft_path = repo.path().join(".git/COMMIT_EDITMSG");
+    let draft_uri = uri_from_path(&draft_path)
+        .expect("native path has a file URI")
+        .as_str()
+        .to_owned();
+    let frame = client.editor.open(&draft_uri, "Previous commit message\n");
+    client.send(frame);
+    start_plain_commit(&mut client, &status_uri, &draft_uri, &draft_path);
+    // Wait until the template echo is processed so lint publications for later
+    // edits cannot race the draft's attach publication.
+    wait_draft_args(&mut client, &draft_uri);
+    (client, status_uri, draft_uri, draft_path)
+}
+
+#[test]
+fn signoff_is_pushed_as_a_versioned_apply_edit_and_stays_idempotent() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", "before\n")])
+        .modify_standard()
+        .build();
+    let (mut client, _status_uri, draft_uri, draft_path) = preopened_commit(&repo);
+    let template = fs::read_to_string(&draft_path).expect("commit template");
+
+    // A real body sits above Git's retained comment block.
+    let body = format!("Subject line\n\nBody paragraph.\n{template}");
+    let diagnostics = change_and_wait_diagnostics(&mut client, &draft_uri, &body);
+    assert!(
+        diagnostics.is_empty(),
+        "the body is clean: {diagnostics:#?}"
+    );
+    let confirm = wait_draft_args(&mut client, &draft_uri);
+
+    let edits_before = draft_apply_edits(&client, &draft_uri).len();
+    let response = run_command(
+        &mut client,
+        json!({
+            "command": "commit-message.add-signoff",
+            "runId": confirm["runId"],
+            "uri": draft_uri,
+            "version": confirm["version"],
+        }),
+    );
+    assert!(
+        response["error"].is_null(),
+        "add-signoff failed: {response}"
+    );
+    client.until(|client| draft_apply_edits(client, &draft_uri).len() > edits_before);
+    let push = draft_apply_edits(&client, &draft_uri)
+        .pop()
+        .expect("a signoff push");
+    let new_text = push["params"]["edit"]["documentChanges"][0]["edits"][0]["newText"]
+        .as_str()
+        .expect("whole-document text")
+        .to_owned();
+    let expected = format!(
+        "Subject line\n\nBody paragraph.\n\nSigned-off-by: {TEST_IDENT}\n\n{}",
+        template.trim_start_matches('\n')
+    );
+    assert_eq!(new_text, expected, "body and comments are preserved");
+    assert_eq!(
+        client.editor.text(&draft_uri),
+        new_text,
+        "the client applied exactly the pushed text"
+    );
+    let signed_confirm = wait_draft_args(&mut client, &draft_uri);
+    assert_ne!(
+        signed_confirm["version"], confirm["version"],
+        "the signoff advanced the synchronized version"
+    );
+
+    // Repeating the command with the new version pushes nothing.
+    let edits_before = draft_apply_edits(&client, &draft_uri).len();
+    let response = run_command(
+        &mut client,
+        json!({
+            "command": "commit-message.add-signoff",
+            "runId": signed_confirm["runId"],
+            "uri": draft_uri,
+            "version": signed_confirm["version"],
+        }),
+    );
+    assert!(
+        response["error"].is_null(),
+        "repeat signoff failed: {response}"
+    );
+    assert_eq!(
+        draft_apply_edits(&client, &draft_uri).len(),
+        edits_before,
+        "a present trailer is not duplicated"
+    );
+    assert_eq!(
+        client
+            .editor
+            .text(&draft_uri)
+            .matches(&format!("Signed-off-by: {TEST_IDENT}"))
+            .count(),
+        1,
+        "exactly one signoff trailer"
+    );
+    client.finish();
+}
+
+#[test]
+fn each_commit_lint_rule_publishes_on_the_draft_uri() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", "before\n")])
+        .modify_standard()
+        .build();
+    let (mut client, _status_uri, draft_uri, _draft_path) = preopened_commit(&repo);
+    let cases = [
+        ("x".repeat(60), "Summary line is longer than 50 characters"),
+        (
+            "Summary\nbody on the second line\n".to_string(),
+            "Second line must be blank",
+        ),
+        (
+            format!("Summary\n\n{}\n", "b".repeat(73)),
+            "Body line is longer than 72 characters",
+        ),
+        (
+            "Summary\n\nSigned-off-by Test User\n".to_string(),
+            "Malformed trailer; expected `Token: value`",
+        ),
+        (
+            "Summary\n\n<<<<<<< HEAD\n".to_string(),
+            "Unresolved conflict marker",
+        ),
+    ];
+    for (text, expected) in cases {
+        let diagnostics = change_and_wait_diagnostics(&mut client, &draft_uri, &text);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["message"] == expected),
+            "expected {expected:?} for {text:?}; got {diagnostics:#?}"
+        );
+    }
+    client.finish();
+}
+
+#[test]
+fn a_clean_message_has_no_lint_and_closing_clears_it() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", "before\n")])
+        .modify_standard()
+        .build();
+    let (mut client, _status_uri, draft_uri, draft_path) = preopened_commit(&repo);
+    let clean = format!("Clean summary\n\nBody under the limit.\n\nSigned-off-by: {TEST_IDENT}\n");
+    let diagnostics = change_and_wait_diagnostics(&mut client, &draft_uri, &clean);
+    assert!(
+        diagnostics.is_empty(),
+        "valid trailers are clean: {diagnostics:#?}"
+    );
+
+    let dirty = "This summary line is deliberately longer than fifty characters.\n";
+    let diagnostics = change_and_wait_diagnostics(&mut client, &draft_uri, dirty);
+    assert!(!diagnostics.is_empty(), "the dirty edit is flagged");
+
+    fs::write(&draft_path, &clean).expect("write the saved message");
+    let before_close = diagnostics_count(&client, &draft_uri);
+    let save = client.editor.save(&draft_uri);
+    client.send(save);
+    let close = client.editor.close(&draft_uri);
+    client.send(close);
+    client.until(|client| diagnostics_count(client, &draft_uri) > before_close);
+    assert!(
+        latest_diagnostics(&client, &draft_uri).is_empty(),
+        "closing the draft clears its diagnostics"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while repo.git(&["log", "-1", "--format=%B"]).trim() != clean.trim() {
+        assert!(
+            Instant::now() < deadline,
+            "the clean saved message must still commit"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client.finish();
+}
+
+#[test]
+fn cancelling_the_commit_draft_clears_its_diagnostics() {
+    let (repo, _) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", "before\n")])
+        .modify_standard()
+        .build();
+    let (mut client, _status_uri, draft_uri, _draft_path) = preopened_commit(&repo);
+    let dirty = "This summary line is deliberately longer than fifty characters.\n";
+    let diagnostics = change_and_wait_diagnostics(&mut client, &draft_uri, dirty);
+    assert!(!diagnostics.is_empty(), "the dirty edit is flagged");
+
+    let confirm = wait_draft_args(&mut client, &draft_uri);
+    let before_cancel = diagnostics_count(&client, &draft_uri);
+    let response = run_command(
+        &mut client,
+        json!({
+            "command": "common.cancel",
+            "runId": confirm["runId"],
+            "uri": draft_uri,
+            "version": confirm["version"],
+        }),
+    );
+    assert!(response["error"].is_null(), "cancel failed: {response}");
+    client.until(|client| diagnostics_count(client, &draft_uri) > before_cancel);
+    assert!(
+        latest_diagnostics(&client, &draft_uri).is_empty(),
+        "cancelling the draft clears its diagnostics"
+    );
+    client.finish();
 }

@@ -3,10 +3,13 @@
 //! The text format is the one the Neovim client has always shown, so clients
 //! only replace buffer lines and never compose the view themselves.
 
-use crate::git::{FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status};
+use crate::git::{
+    FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status, StatusCommit,
+};
 use crate::patch::Hunk;
 use crate::tree::{
-    last_nonblank, LineNode, Link, Node, NodeKind, Symbol, Token, Tree, Visibility, VisibilityState,
+    last_nonblank, LineNode, Link, LinkTarget, Node, NodeKind, Symbol, Token, Tree, Visibility,
+    VisibilityState,
 };
 use crate::view::{Ctx, Scope, StatusHint, View, ViewKind, VisibilityCommand};
 use crate::Result;
@@ -183,7 +186,7 @@ impl RenameMaps {
     }
 }
 
-/// The opening visibility: every file section starts closed.
+/// The opening visibility: every section with a fetched body starts closed.
 ///
 /// The states are recorded explicitly rather than left implicit, because an
 /// unknown node is expanded: without them a refresh that adds a section would
@@ -193,10 +196,22 @@ fn default_visibility() -> Visibility {
     for section in ["staged", "unstaged", "untracked", "stash"] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
-    // The rebase section has no files to load, so it opens with the view.
+    // The rebase and commit sections have no files to fetch, so their rows open
+    // with the view: an opening must not hide them behind a background fetch
+    // that only ever loads file bodies.
     visibility.set("section:rebase", VisibilityState::Expanded);
+    visibility.set("section:unpushed", VisibilityState::Expanded);
+    visibility.set("section:recent", VisibilityState::Expanded);
+    // Older unpushed commits and the already-pushed list load lazily: both stay
+    // closed until the user asks for them.
+    visibility.set("section:unpushed:more", VisibilityState::Collapsed);
+    visibility.set("section:pushed", VisibilityState::Collapsed);
     visibility
 }
+
+/// Newest unpushed commits rendered directly; older ones sit in a lazy `More`
+/// group that only renders when the user explicitly expands it.
+const UNPUSHED_VISIBLE: usize = 20;
 
 impl StatusView {
     /// Read the repository status and prepare a view for it.
@@ -624,7 +639,16 @@ impl StatusView {
         } else {
             VisibilityState::Collapsed
         };
-        for section in ["staged", "unstaged", "untracked", "stash"] {
+        for section in [
+            "staged",
+            "unstaged",
+            "untracked",
+            "stash",
+            "unpushed",
+            "pushed",
+            "unpulled",
+            "recent",
+        ] {
             self.visibility
                 .set(format!("section:{section}"), section_state);
         }
@@ -780,8 +804,19 @@ mod reuse_tests {
             pending: &[],
         });
         // The deferred install publishes the closed render: hint line, headers
-        // and counts only, with no file row and no hunk.
+        // and counts, plus the commit rows that need no fetch, with no file row
+        // and no hunk.
         assert!(live.lines[1].starts_with("Head: "), "{:?}", live.lines);
+        let short = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "--short", "HEAD"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let recent_row = format!("  {} base", short.trim());
         let body: Vec<&str> = live.lines[2..].iter().map(String::as_str).collect();
         assert_eq!(
             body,
@@ -794,6 +829,11 @@ mod reuse_tests {
                 "Untracked files (1)",
                 "",
                 "Stashes (0)",
+                "",
+                "Unpushed (no upstream)",
+                "",
+                "Recent commits (1)",
+                recent_row.as_str(),
             ]
         );
         // Opening the section renders its files.
@@ -1179,6 +1219,10 @@ impl View for StatusView {
                     self.visibility
                         .set(section.id.clone(), VisibilityState::Expanded);
                 }
+                // The lazy More group exists only while its parent section is
+                // expanded, so reveal it even when it was out of the tree.
+                self.visibility
+                    .set("section:unpushed:more", VisibilityState::Expanded);
                 self.level = LEVEL_MAX;
                 true
             }
@@ -1309,13 +1353,14 @@ where
     builder.finish()
 }
 
-/// Append the `Head:`/`Merge:`/`Push:` lines and their stable header nodes to
-/// a status tree.
+/// Append the `Head:`/`Merge:`/`Push:`/`Tag:` lines and their stable header
+/// nodes to a status tree.
 ///
 /// A missing summary renders as the branch-only `Head:` line, and missing
-/// Merge/Push configuration omits those lines outright: the header never
-/// shows a stale or invented ref. A detached HEAD carries no branch ref and
-/// no tracking, so only its abbreviated commit and subject render.
+/// Merge/Push configuration or an untagged `HEAD` omits those lines outright:
+/// the header never shows a stale or invented ref. A detached HEAD carries no
+/// branch ref and no tracking, so only its abbreviated commit and subject
+/// render beyond any `Tag:` line.
 fn push_head_header(tree: &mut Tree, status: &Status) {
     let head = match (&status.head_summary, status.branch.as_str()) {
         (Some(summary), branch) if branch != "HEAD" && !branch.is_empty() => {
@@ -1339,6 +1384,14 @@ fn push_head_header(tree: &mut Tree, status: &Status) {
             "push",
             "Push",
             &format!("Push: {} {} {}", push.short, push.name, push.subject),
+        );
+    }
+    if let Some(tag) = &status.tag {
+        push_header_line(
+            tree,
+            "tag",
+            "Tag",
+            &format!("Tag: {} {} {}", tag.short, tag.name, tag.subject),
         );
     }
 }
@@ -1405,6 +1458,82 @@ where
             self.message();
         }
         self.stash_section(&status.stashes);
+        let (unpushed_title, unpushed_suffix) = Self::unpushed_heading(status);
+        self.commit_section(
+            "unpushed",
+            &unpushed_title,
+            &unpushed_suffix,
+            &status.unpushed,
+        );
+        if !status.pushed.is_empty() {
+            let (pushed_title, pushed_suffix) = Self::pushed_heading(status);
+            self.commit_section_pushed("pushed", &pushed_title, &pushed_suffix, &status.pushed);
+        }
+        if !status.unpulled.is_empty() {
+            let (unpulled_title, unpulled_suffix) = Self::unpulled_heading(status);
+            self.commit_section_pushed(
+                "unpulled",
+                &unpulled_title,
+                &unpulled_suffix,
+                &status.unpulled,
+            );
+        }
+        let (recent_title, recent_suffix) = Self::recent_heading(status);
+        self.commit_section("recent", &recent_title, &recent_suffix, &status.recent);
+    }
+
+    /// Heading title and suffix for the unpushed section: the baseline the
+    /// commits are compared against (the push destination, else the upstream),
+    /// or a labeled fallback naming why no comparison exists. It never invents
+    /// a ref for a repository with no baseline, a detached HEAD or no commits.
+    fn unpushed_heading(status: &Status) -> (String, String) {
+        if status.head.is_none() {
+            ("Unpushed".to_string(), "(unborn branch)".to_string())
+        } else if status.branch == "HEAD" {
+            ("Unpushed".to_string(), "(detached HEAD)".to_string())
+        } else if let Some(baseline) = &status.baseline {
+            (
+                format!("Unpushed to {baseline}"),
+                format!("({})", status.unpushed.len()),
+            )
+        } else {
+            ("Unpushed".to_string(), "(no upstream)".to_string())
+        }
+    }
+
+    /// Heading title and suffix for the pushed section: the push destination the
+    /// upstream lacks. The section only renders when such commits exist, so the
+    /// destination is always resolved.
+    fn pushed_heading(status: &Status) -> (String, String) {
+        let title = match &status.push {
+            Some(push) => format!("Pushed to {}", push.name),
+            None => "Pushed".to_string(),
+        };
+        (title, format!("({})", status.pushed.len()))
+    }
+
+    /// Heading title and suffix for the unpulled section: the upstream whose
+    /// commits the push destination lacks. The section only renders when such
+    /// commits exist, so the upstream is always resolved.
+    fn unpulled_heading(status: &Status) -> (String, String) {
+        let title = match &status.upstream {
+            Some(upstream) => format!("Unpulled from {upstream}"),
+            None => "Unpulled".to_string(),
+        };
+        (title, format!("({})", status.unpulled.len()))
+    }
+
+    /// Heading title and suffix for the recent-commits section, labeled when
+    /// HEAD has no commits.
+    fn recent_heading(status: &Status) -> (String, String) {
+        if status.head.is_none() {
+            ("Recent commits".to_string(), "(no commits)".to_string())
+        } else {
+            (
+                "Recent commits".to_string(),
+                format!("({})", status.recent.len()),
+            )
+        }
     }
 
     fn header(&mut self, status: &Status) {
@@ -1540,6 +1669,162 @@ where
         entry_id
     }
 
+    fn commit_section(&mut self, key: &str, title: &str, suffix: &str, commits: &[StatusCommit]) {
+        self.commit_section_inner(key, title, suffix, commits, true);
+    }
+
+    /// Render the pushed section, whose capped rows stay hidden until the user
+    /// explicitly expands it. The unpulled section reuses the same default.
+    fn commit_section_pushed(
+        &mut self,
+        key: &str,
+        title: &str,
+        suffix: &str,
+        commits: &[StatusCommit],
+    ) {
+        self.commit_section_inner(key, title, suffix, commits, false);
+    }
+
+    fn commit_section_inner(
+        &mut self,
+        key: &str,
+        title: &str,
+        suffix: &str,
+        commits: &[StatusCommit],
+        open_by_default: bool,
+    ) {
+        let section_id = format!("section:{key}");
+
+        self.tree.lines.push(String::new());
+        self.tree
+            .line_nodes
+            .push(LineNode::new(&section_id, NodeKind::Blank));
+
+        let line = self.tree.lines.len();
+        let text = format!("{title} {suffix}");
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&section_id, NodeKind::Section);
+        entry.section = Some(key.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut section = Node::new(&section_id, NodeKind::Section, &text, line);
+        section.section = Some(key.to_string());
+        self.tree.nodes.push(section);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: title.len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: title.len() + 1,
+            length: text.len() - title.len() - 1,
+            token_type: "muted".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        let expanded = if open_by_default {
+            self.visibility.is_expanded(&section_id)
+        } else {
+            // A lazy section has no rows until the user records an expansion,
+            // so even a bare build keeps it closed.
+            self.visibility.explicit_state(&section_id) == Some(VisibilityState::Expanded)
+        };
+        if !expanded {
+            return;
+        }
+        let children = if key == "unpushed" && commits.len() > UNPUSHED_VISIBLE {
+            let (visible, older) = commits.split_at(UNPUSHED_VISIBLE);
+            let mut children = visible
+                .iter()
+                .map(|commit| self.commit_row(key, commit))
+                .collect::<Vec<_>>();
+            children.push(self.commit_more(key, older));
+            children
+        } else {
+            commits
+                .iter()
+                .map(|commit| self.commit_row(key, commit))
+                .collect::<Vec<_>>()
+        };
+        self.tree.nodes[index].children = children;
+    }
+
+    /// Render the lazy `More` group holding the unpushed commits older than
+    /// [`UNPUSHED_VISIBLE`]. Its rows render only when the group is explicitly
+    /// expanded, and its identity is the section, never a row index.
+    fn commit_more(&mut self, section: &str, older: &[StatusCommit]) -> String {
+        let more_id = format!("section:{section}:more");
+        let line = self.tree.lines.len();
+        let text = format!("More ({})", older.len());
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&more_id, NodeKind::Section);
+        entry.section = Some(section.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut node = Node::new(&more_id, NodeKind::Section, &text, line);
+        node.section = Some(section.to_string());
+        self.tree.nodes.push(node);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: "More".len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: "More".len() + 1,
+            length: text.len() - "More".len() - 1,
+            token_type: "muted".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        if self.visibility.explicit_state(&more_id) == Some(VisibilityState::Expanded) {
+            let children = older
+                .iter()
+                .map(|commit| self.commit_row(section, commit))
+                .collect::<Vec<_>>();
+            self.tree.nodes[index].children = children;
+        }
+        more_id
+    }
+
+    fn commit_row(&mut self, section: &str, commit: &StatusCommit) -> String {
+        // The identity is the commit object, never the row position, so a
+        // refresh that inserts or drops commits keeps every surviving row.
+        let entry_id = format!("{section}/{}", commit.oid);
+        let line = self.tree.lines.len();
+        let text = format!("  {} {}", commit.short, commit.subject);
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&entry_id, NodeKind::Message);
+        entry.section = Some(section.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let mut node = Node::new(&entry_id, NodeKind::Message, text, line);
+        node.section = Some(section.to_string());
+        // Display-only until commit navigation arrives: no mutation identity or
+        // link, so file and hunk actions refuse these rows.
+        self.tree.nodes.push(node);
+        self.tree.tokens.push(Token {
+            line,
+            start: 2,
+            length: commit.short.len(),
+            token_type: "identifier".to_string(),
+            modifiers: Vec::new(),
+        });
+        entry_id
+    }
+
     fn file(&mut self, section: &str, file: &FileEntry) -> String {
         let file_id = format!("{section}/{}", file.path);
         let line = self.tree.lines.len();
@@ -1589,7 +1874,7 @@ where
             line,
             start: path_start,
             length: file.path.len(),
-            path: file.path.clone(),
+            target: LinkTarget::File(file.path.clone()),
         });
 
         if self.visibility.is_expanded(&file_id) {

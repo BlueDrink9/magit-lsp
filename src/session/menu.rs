@@ -1,7 +1,8 @@
 //! Menu key resolution, option readers and retained Plain menu actions.
 
 use super::{
-    unbound, unsupported_menu_item, Execution, InvokeResult, Session, SessionContinuation,
+    unbound, unsupported_menu_item, Execution, InvokeResult, RenderDelivery, Session,
+    SessionContinuation,
 };
 use crate::commands::{self, SelectionOperation, SelectionRequest};
 use crate::git::{GitLogOptions, GitRepo};
@@ -79,7 +80,7 @@ impl Session {
 
         match resolution {
             MenuResolution::Pending => self.menu_rerender(&params.view_id, params.cursor),
-            MenuResolution::Ignored => Ok(InvokeResult::empty()),
+            MenuResolution::Ignored => self.menu_back(&params.view_id),
             MenuResolution::Pop => self.pop_view(&params.view_id),
             MenuResolution::SaveArgs => {
                 let mut result = self.run_command(
@@ -130,6 +131,49 @@ impl Session {
             render: Some(render),
             keymap,
             ..InvokeResult::empty()
+        })
+    }
+
+    /// Reopen the menu this submenu replaced, restoring its typed state.
+    ///
+    /// A menu with no retained parent ignores `Backspace`. Opening still
+    /// replaces the previous menu, so the reopened menu sits where the loop
+    /// stands now and keeps its own parent for further returns.
+    fn menu_back(&mut self, view_id: &str) -> Result<InvokeResult> {
+        let Some(parent) = self
+            .views
+            .get(view_id)
+            .and_then(|view| view.menu_parent.clone())
+        else {
+            return Ok(InvokeResult::empty());
+        };
+        let Some(below) = self
+            .views
+            .previous_of(view_id)
+            .map(|view| view.descriptor().id.clone())
+        else {
+            return Ok(InvokeResult::empty());
+        };
+        let args_collapsed = parent.args_collapsed;
+        let mut effects = self.pop_view(view_id)?.effects;
+        let (descriptor, mut render) = self.push_menu(&below, parent.menu, parent.origin)?;
+        if let Some(view) = self.views.get_mut(&descriptor.id) {
+            let collapsed_changed = view.menu_args_collapsed != args_collapsed;
+            view.menu_pending = parent.pending;
+            view.menu_args_collapsed = args_collapsed;
+            view.menu_parent = parent.parent;
+            if collapsed_changed {
+                render = view.render_with_delivery(None, None, RenderDelivery::Full)?;
+            }
+        }
+        effects.push(Effect::PushView { descriptor });
+        let keymap = self.keymap_notice(&render.view_id);
+        Ok(InvokeResult {
+            effects,
+            render: None,
+            keymap: None,
+            opened: vec![(render, keymap)],
+            commit: None,
         })
     }
 
@@ -578,6 +622,7 @@ impl Session {
 
                 let mut effects = Vec::new();
                 let mut keymap = None;
+                let mut replaced_menu = None;
                 let mut next_top = self
                     .views
                     .iter()
@@ -586,6 +631,12 @@ impl Session {
                 while let Some(top) = next_top.take() {
                     if top == target {
                         break;
+                    }
+                    if replaced_menu.is_none() {
+                        replaced_menu = self
+                            .views
+                            .get(&top)
+                            .and_then(|view| view.menu_parent_snapshot());
                     }
                     let popped = self.pop_view(&top)?;
                     effects.extend(popped.effects);
@@ -628,6 +679,19 @@ impl Session {
                 run.effects = effects;
                 if run.keymap.is_none() {
                     run.keymap = keymap;
+                }
+                // The menu this action replaced can return on `Backspace`; only
+                // a menu opened in its place carries the retained state.
+                if let Some(parent) = replaced_menu {
+                    if let Some(view_id) =
+                        run.opened.first().map(|(render, _)| render.view_id.clone())
+                    {
+                        if let Some(view) = self.views.get_mut(&view_id) {
+                            if view.is_menu() {
+                                view.menu_parent = Some(parent);
+                            }
+                        }
+                    }
                 }
                 Ok(run)
             }

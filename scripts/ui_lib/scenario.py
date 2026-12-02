@@ -317,6 +317,8 @@ def parse_statement(line: str, where: str) -> Statement:
         return Statement(kind="wait")
     if line == "wait prompt":
         return Statement(kind="wait-prompt")
+    if line == "wait settled":
+        return Statement(kind="wait-settled")
     if line == "wait status entered":
         return Statement(kind="wait-status-entered")
     if line == "release status":
@@ -1070,6 +1072,19 @@ def _run_live(
                     return ComboResult(
                         ok=False,
                         reason="wait timed out for a prompt",
+                        screen=driver.capture(run),
+                        profile=profile,
+                        size=size,
+                    )
+            elif statement.kind == "wait-settled":
+                pending = driver.wait_barriers(
+                    run, settled=True, timeout_ms=WAIT_TIMEOUT_MS
+                )
+                if pending:
+                    return ComboResult(
+                        ok=False,
+                        reason="wait timed out for a settled render: "
+                        + ", ".join(pending),
                         screen=driver.capture(run),
                         profile=profile,
                         size=size,

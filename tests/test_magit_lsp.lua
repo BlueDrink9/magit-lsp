@@ -654,6 +654,59 @@ T["the :Magit command delegates to the public open path"] = function()
   MiniTest.expect.equality(child.lua_get("CALLS"), { repo, "default" })
 end
 
+T[":MagitConfig opens the server-resolved config file"] = function()
+  local config_path = vim.fn.tempname() .. "/magit-lsp/config.toml"
+  child.lua(string.format(
+    [[
+    vim.cmd('runtime plugin/magit-lsp.lua')
+    CONFIG_PATH = %q
+    local root = vim.fn.tempname()
+    vim.fn.mkdir(root, 'p')
+    local client = require('magit-lsp')
+    client.setup({
+      root_dir = root,
+      cmd = function()
+        local rpc = {}
+        function rpc.request(method, params, callback)
+          if method == 'initialize' then
+            callback(nil, {
+              capabilities = { experimental = { magit = { protocolVersion = 1 } } },
+              serverInfo = { version = require('magit-lsp.version').version },
+            })
+          elseif method == 'magit/configPath' then
+            callback(nil, { path = CONFIG_PATH })
+          elseif method == 'view/open' then
+            callback(nil, {
+              id = 'fake-status',
+              kind = 'status',
+              uri = 'magit://fake',
+              title = 'Status',
+              placement = 'main',
+              mode = 'interactive',
+              scope = 'status',
+            })
+          end
+          return true, 1
+        end
+        function rpc.notify() end
+        function rpc.is_closing() return false end
+        function rpc.terminate() end
+        return rpc
+      end,
+    })
+    OPENED = vim.wait(5000, function() return client.status_view() ~= nil end, 10)
+    vim.cmd('MagitConfig')
+    vim.wait(5000, function() return vim.api.nvim_buf_get_name(0) == CONFIG_PATH end, 10)
+    EDITED = vim.api.nvim_buf_get_name(0)
+    DIR_EXISTS = vim.fn.isdirectory(vim.fn.fnamemodify(CONFIG_PATH, ':h'))
+  ]],
+    config_path
+  ))
+  MiniTest.expect.equality(child.lua_get("OPENED"), true, "the fake server initialized")
+  MiniTest.expect.equality(child.lua_get("EDITED"), config_path, "the config file is open")
+  MiniTest.expect.equality(child.lua_get("DIR_EXISTS"), 1, "the config directory was created")
+end
+
 T["bare :Magit starts a session for the current directory without setup"] = function()
   child.lua(string.format("vim.cmd('cd ' .. vim.fn.fnameescape(%q))", repo))
   child.cmd("runtime plugin/magit-lsp.lua")
@@ -1690,7 +1743,7 @@ T["navigation jumps use server-owned structured headers"] = function()
   -- and hunk header rows are present to scan.
   open_section("Unstaged changes (1)")
 
-  local staged_line, unstaged_section_line, unstaged_line, hunk_line, untracked_section_line
+  local staged_line, unstaged_section_line, unstaged_line, hunk_line, recent_section_line
   for i, line in ipairs(child.lua_get("STATUS.lines")) do
     if line == "Staged changes (0)" then
       staged_line = i
@@ -1700,8 +1753,8 @@ T["navigation jumps use server-owned structured headers"] = function()
       unstaged_line = i
     elseif line == "    @@ -1,10 +1,10 @@" then
       hunk_line = i
-    elseif line == "Untracked files (0)" then
-      untracked_section_line = i
+    elseif line:find("Recent commits", 1, true) == 1 then
+      recent_section_line = i
     end
   end
 
@@ -1723,7 +1776,7 @@ T["navigation jumps use server-owned structured headers"] = function()
   jump_at("section", 1, "1, 0", staged_line)
   jump_at("file", 1, "1, 0", unstaged_line)
   jump_at("hunk", 1, "1, 0", hunk_line)
-  jump_at("section", -1, 'vim.fn.line("$"), 0', untracked_section_line)
+  jump_at("section", -1, 'vim.fn.line("$"), 0', recent_section_line)
   jump_at("section", -1, hunk_line .. ", 0", unstaged_section_line)
 end
 

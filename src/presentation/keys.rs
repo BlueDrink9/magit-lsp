@@ -1,5 +1,5 @@
 //! Pure classification of Plain-presentation edits as key input.
-use crate::docstore::{Change, Encoding};
+use crate::docstore::{offset, Change, Encoding};
 use crate::{
     commands::{Command, CommandStatus},
     keymap::Keymap,
@@ -23,6 +23,8 @@ pub struct NetEdit {
     pub inserted: String,
     /// Whether the authoritative tree identifies the edited line as a header.
     pub header: bool,
+    /// Whether the notification is not one resolvable range or rangeless diff.
+    pub complex: bool,
 }
 
 /// State of a plain key edit classifier.
@@ -171,6 +173,36 @@ pub fn text_hash(text: &str) -> u64 {
     h.finish()
 }
 
+/// Detect one notification that batches a pure deletion with the one-grapheme
+/// key inserted at the deleted range's start.
+///
+/// Real editors can coalesce a visual-substitute deletion and the typed key
+/// into one `didChange`. Later changes apply in post-delete coordinates, so the
+/// insert start must equal the deletion start. Every other multi-change
+/// notification stays complex.
+fn batched_pair(changes: &[Change]) -> Option<(((u32, u32), (u32, u32)), String)> {
+    let [deletion, insertion] = changes else {
+        return None;
+    };
+    let (Some(start), Some(end)) = (deletion.start, deletion.end) else {
+        return None;
+    };
+    let (Some(insert_start), Some(insert_end)) = (insertion.start, insertion.end) else {
+        return None;
+    };
+    if !deletion.text.is_empty()
+        || start >= end
+        || insert_start != insert_end
+        || insert_start != start
+        || insertion.text.chars().count() != 1
+        || insertion.text.contains('\n')
+        || insertion.text.contains('\r')
+    {
+        return None;
+    }
+    Some(((insert_start, insert_end), insertion.text.clone()))
+}
+
 /// Derive the net edit produced by ordered LSP changes applied to `pre`.
 pub fn derive_edit(
     pre: &str,
@@ -182,6 +214,7 @@ pub fn derive_edit(
     let mut result = pre.to_owned();
     let mut simple = None;
     let mut complex = false;
+    let paired = batched_pair(changes);
     for c in changes {
         match (c.start, c.end) {
             (Some(a), Some(b)) => {
@@ -202,15 +235,24 @@ pub fn derive_edit(
             }
             (None, None) => {
                 result.clone_from(&c.text);
-                complex = true
             }
             _ => complex = true,
         }
     }
+    // Only one submitted change that resolves to a range, or one rangeless
+    // change compared by its common prefix and suffix, is a single net edit.
+    // A pure delete batched with the key inserted at its start is the same
+    // paired edit two separate notifications produce; every other batched or
+    // malformed change set is Complex and cannot be a key.
+    let complex = complex || (changes.len() != 1 && paired.is_none());
     // A supported single ranged change is keyed by its submitted payload: a
     // whole-document delta can trim overlapping prefix/suffix text and turn a
     // multi-character replacement into an unintended single key.
-    let (range, inserted) = if complex || simple.is_none() {
+    let (range, inserted) = if complex {
+        (None, delta(pre, &result))
+    } else if let Some((range, text)) = paired {
+        (Some(range), text)
+    } else if simple.is_none() {
         (None, delta(pre, &result))
     } else {
         (simple, changes[0].text.clone())
@@ -223,36 +265,10 @@ pub fn derive_edit(
         pre_range: range,
         inserted,
         header: false,
+        complex,
     }
 }
 
-fn offset(s: &str, p: (u32, u32), enc: Encoding) -> Option<usize> {
-    let mut line_start = 0;
-    for _ in 0..p.0 {
-        line_start = s[line_start..].find('\n').map(|i| line_start + i + 1)?;
-    }
-    let tail = &s[line_start..];
-    let line = tail.split('\n').next()?;
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let mut units = 0;
-    let mut bytes = 0;
-    for c in line.chars() {
-        if units == p.1 {
-            return Some(line_start + bytes);
-        }
-        let n = match enc {
-            Encoding::Utf8 => c.len_utf8() as u32,
-            Encoding::Utf16 => c.len_utf16() as u32,
-            Encoding::Utf32 => 1,
-        };
-        if units + n > p.1 {
-            return None;
-        }
-        units += n;
-        bytes += c.len_utf8();
-    }
-    (units == p.1).then_some(line_start + bytes)
-}
 fn delta(a: &str, b: &str) -> String {
     let aa: Vec<char> = a.chars().collect();
     let bb: Vec<char> = b.chars().collect();
@@ -297,6 +313,10 @@ pub fn classify(state: &mut State, edit: NetEdit, now_ms: u64, timeout_ms: u64) 
         return Outcome::Reject { repair: true };
     }
     if edit.header {
+        *state = State::Ready;
+        return Outcome::Reject { repair: true };
+    }
+    if edit.complex {
         *state = State::Ready;
         return Outcome::Reject { repair: true };
     }

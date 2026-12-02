@@ -13,7 +13,9 @@ The server reads TOML. Layers, lowest to highest precedence:
 
 The config path is, in order: `--config <path>`, the `MAGIT_LSP_CONFIG`
 environment variable, then `<config>/magit-lsp/config.toml` where `<config>` is
-`$XDG_CONFIG_HOME` or `~/.config` on Unix (`%APPDATA%` on Windows).
+`$XDG_CONFIG_HOME` or `~/.config` on Linux and other Unix, `~/Library/Application
+Support` on macOS (`dirs`), and `%APPDATA%` on Windows. Both bundled clients'
+root commands open this resolved path.
 
 ```toml
 profile = "vim"                 # "standard" | "vim"

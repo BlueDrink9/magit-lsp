@@ -122,6 +122,13 @@ remove asks for confirmation.
 | `menu.save-args` | `ctrl+s` | `ctrl+s` |
 | `menu.reset-args` | `ctrl+r` | `ctrl+r` |
 | `open.dispatch` (toggle help) | `?` | `?` |
+| Return to the menu a submenu replaced | `Backspace` | same |
+
+`Backspace` first pops one typed step while a switch, option or chord prefix is
+pending. With nothing pending it reopens the menu a submenu replaced, with that
+menu's arguments, switches and pending state intact; in a menu that replaced
+nothing it does nothing. `Escape`, `q` and `ctrl+c` still close the submenu to
+its document view instead of returning.
 
 #### 5.4.1 Log menu: supported subset
 
@@ -142,9 +149,11 @@ profiles; set filters before choosing an action.
 | `- g`, `- d` | Toggle graph and ref decorations |
 
 Filters compose with each supported history variant. Other displayed log menu
-entries remain planned, including reflogs, other/related revisions and matching
-refs. In a normal log, `/` and motion keys stay native to Neovim; `q` returns to
-the caller. No new revision or reflog view is implied by these variants.
+entries remain planned, including reflog object lists, other/related revisions and
+matching refs. In a normal log, `/` and motion keys stay native to Neovim; `q`
+returns to the caller, and `Enter` (`common.confirm`) on a commit row opens its
+revision view. The refs, reflog and line-history views share the `refs` scope and
+open the revision view from their commit rows the same way.
 
 #### 5.4.2 Branch menu: supported subset
 

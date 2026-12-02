@@ -840,6 +840,10 @@ fn rich_text_prompt_submit_row_answers_with_the_reconciled_field() {
 #[test]
 fn rich_full_caps_delivers_clipboard_and_visit_file() {
     magit_lsp_test_support::cargo_server_binary!();
+    // `--open-promise-ms` is a test-only seam, which only the dev build accepts.
+    if !dev_binary_selected() {
+        return;
+    }
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", "initial\n")])
         .modify("f.txt", "changed\n")

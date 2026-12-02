@@ -1,0 +1,151 @@
+# T067 native conformance: branch checkout and create-and-checkout.
+#
+# One rich-client run drives the four branch-menu checkout rows: `b b` checks
+# out the `topic` revision, `b l` switches to local `main` through the native
+# picker, `b r` creates the tracking `remote-topic` from `origin/remote-topic`,
+# and `b c` creates `feature` from a revision startpoint. Each step asserts
+# the rendered `Head:` header plus the matching `git rev-parse --abbrev-ref
+# HEAD`, branch tip and upstream; only the remote row leaves a tracking branch.
+# Prompt cancellation and a conflicting dirty checkout/create then prove HEAD,
+# index, refs and file bytes stay untouched.
+#
+# The remote exists only through this scenario's `sh:` setup: a bare
+# repository inside `.git`, pushed and fetched once.
+fixture: modified-two-files
+# One wide pane so the flattened refusal notification keeps its readable
+# "Your local changes" wording instead of being clipped after the command.
+size: 100x30
+---
+wait screen contains "+line3 CHANGED"
+# Commit the fixture changes, make `topic` diverge from `main`, and leave
+# `main` checked out with a clean worktree for the checkout steps.
+sh: git commit -am base && git branch topic && git checkout -q topic && echo topic-line >> f.txt && git commit -am topic-tip && git checkout -q main
+sh: git init -q --bare .git/remote.git && git remote add origin .git/remote.git && git push -q origin topic:refs/heads/remote-topic && git fetch -q origin
+# Let the watcher debounce the setup checkouts, then refresh explicitly so the
+# menu's retained origin cannot go stale.
+sh: sleep 3
+keys: g
+wait
+expect screen matches /Head: \S+ main base/
+
+# Row 1: `b b` checks out the `topic` revision.
+keys: b
+wait
+expect screen contains "checkout new branch"
+keys: b
+wait prompt
+expect screen contains "Check out branch or revision"
+keys: topic Enter
+wait
+expect screen contains "Checked out branch topic"
+expect screen matches /Head: \S+ topic topic-tip/
+sh: test "$(git rev-parse --abbrev-ref HEAD)" = topic && test "$(git rev-parse HEAD)" = "$(git rev-parse topic)" && test -z "$(git rev-parse --abbrev-ref 'topic@{upstream}' 2>/dev/null || true)"
+
+# Row 2: `b l` picks the existing local branch `main` from the native picker.
+keys: b
+wait
+keys: l
+wait prompt
+expect screen contains "Check out local branch"
+expect screen contains "1: main"
+keys: 1 Enter
+wait
+expect screen contains "Checked out branch main"
+expect screen matches /Head: \S+ main base/
+sh: test "$(git rev-parse --abbrev-ref HEAD)" = main && test "$(git rev-parse HEAD)" = "$(git rev-parse main)" && test -z "$(git rev-parse --abbrev-ref 'main@{upstream}' 2>/dev/null || true)"
+
+# Row 3: `b r` creates and checks out the tracking branch `remote-topic`.
+keys: b
+wait
+keys: r
+wait prompt
+expect screen contains "Check out remote ref"
+keys: origin/remote-topic Enter
+wait
+expect screen contains "Checked out remote-topic tracking origin/remote-topic"
+expect screen matches /Head: \S+ remote-topic topic-tip/
+sh: test "$(git rev-parse --abbrev-ref HEAD)" = remote-topic && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/remote-topic)" && test "$(git rev-parse HEAD)" = "$(git rev-parse remote-topic)" && test "$(git rev-parse --abbrev-ref 'remote-topic@{upstream}')" = origin/remote-topic
+
+# Row 4: `b c` asks for a startpoint, then for the new name. A revision
+# startpoint creates without tracking.
+keys: b
+wait
+keys: c
+wait prompt
+expect screen contains "Starting point"
+keys: HEAD~1 Enter
+wait prompt
+expect screen contains "Create branch"
+keys: feature Enter
+wait
+expect screen contains "Created and checked out branch feature"
+expect screen matches /Head: \S+ feature base/
+sh: test "$(git rev-parse --abbrev-ref HEAD)" = feature && test "$(git rev-parse HEAD)" = "$(git rev-parse feature)" && test "$(git rev-parse HEAD)" = "$(git rev-parse main)" && test -z "$(git rev-parse --abbrev-ref 'feature@{upstream}' 2>/dev/null || true)"
+# Only the remote row produced a tracking branch.
+sh: test "$(git for-each-ref --format='%(refname:short)=%(upstream:short)' refs/heads | grep -v '=$' || true)" = "remote-topic=origin/remote-topic"
+snapshot: checkout-rows
+
+# Cancelling the create prompts (both stages) and the revision prompt changes
+# nothing and leaves no stray branch behind.
+sh: git rev-parse HEAD > .git/t2-head && git write-tree > .git/t2-index && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t2-refs && git hash-object f.txt g.txt > .git/t2-bytes && git status --porcelain > .git/t2-status
+keys: b
+wait
+keys: c
+wait prompt
+expect screen contains "Starting point"
+keys: Escape
+wait
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/t2-head)" && test "$(git write-tree)" = "$(cat .git/t2-index)" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t2-refs-after && diff -u .git/t2-refs .git/t2-refs-after && git hash-object f.txt g.txt > .git/t2-bytes-after && diff -u .git/t2-bytes .git/t2-bytes-after && git status --porcelain > .git/t2-status-after && diff -u .git/t2-status .git/t2-status-after
+keys: b
+wait
+keys: c
+wait prompt
+expect screen contains "Starting point"
+keys: HEAD~1 Enter
+wait prompt
+expect screen contains "Create branch"
+keys: Escape
+wait
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/t2-head)" && test "$(git write-tree)" = "$(cat .git/t2-index)" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t2-refs-after && diff -u .git/t2-refs .git/t2-refs-after && git hash-object f.txt g.txt > .git/t2-bytes-after && diff -u .git/t2-bytes .git/t2-bytes-after && git status --porcelain > .git/t2-status-after && diff -u .git/t2-status .git/t2-status-after
+keys: b
+wait
+keys: b
+wait prompt
+expect screen contains "Check out branch or revision"
+keys: Escape
+wait
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/t2-head)" && test "$(git write-tree)" = "$(cat .git/t2-index)" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t2-refs-after && diff -u .git/t2-refs .git/t2-refs-after && git hash-object f.txt g.txt > .git/t2-bytes-after && diff -u .git/t2-bytes .git/t2-bytes-after && git status --porcelain > .git/t2-status-after && diff -u .git/t2-status .git/t2-status-after
+
+# A conflicting dirty file makes the checkout and the create fail readably
+# while HEAD, index, refs and the user's bytes stay unchanged.
+sh: printf 'conflict-line\n' >> f.txt && git rev-parse HEAD > .git/t3-head && git write-tree > .git/t3-index && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t3-refs && git hash-object f.txt g.txt > .git/t3-bytes && git status --porcelain > .git/t3-status
+sh: sleep 3
+keys: g
+wait
+expect screen contains "+conflict-line"
+keys: b
+wait
+keys: b
+wait prompt
+expect screen contains "Check out branch or revision"
+keys: topic Enter
+wait
+expect screen contains "Your local changes"
+expect screen not-contains "Checked out branch topic"
+snapshot: checkout-refused
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/t3-head)" && test "$(git write-tree)" = "$(cat .git/t3-index)" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t3-refs-after && diff -u .git/t3-refs .git/t3-refs-after && git hash-object f.txt g.txt > .git/t3-bytes-after && diff -u .git/t3-bytes .git/t3-bytes-after && git status --porcelain > .git/t3-status-after && diff -u .git/t3-status .git/t3-status-after
+keys: b
+wait
+keys: c
+wait prompt
+expect screen contains "Starting point"
+keys: remote-topic Enter
+wait prompt
+expect screen contains "Create branch"
+keys: stray Enter
+wait
+expect screen contains "Your local changes"
+expect screen not-contains "Created and checked out branch stray"
+sh: test -z "$(git for-each-ref --format='%(refname:short)' refs/heads/stray)"
+sh: test "$(git rev-parse HEAD)" = "$(cat .git/t3-head)" && test "$(git write-tree)" = "$(cat .git/t3-index)" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes > .git/t3-refs-after && diff -u .git/t3-refs .git/t3-refs-after && git hash-object f.txt g.txt > .git/t3-bytes-after && diff -u .git/t3-bytes .git/t3-bytes-after && git status --porcelain > .git/t3-status-after && diff -u .git/t3-status .git/t3-status-after
+snapshot: create-refused

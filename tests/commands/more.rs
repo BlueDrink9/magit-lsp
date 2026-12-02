@@ -1172,22 +1172,8 @@ fn branch_create_and_checkout_menu_flow_creates_tracking_branch_and_switches() {
     assert!(!test.session.has_pending_prompt());
 }
 
-/// Start the two-prompt create-and-checkout flow on the focused view.
-fn start_create_and_checkout(test: &mut TestSession) -> magit_lsp::session::Execution {
-    test.session
-        .start_invoke(&magit_lsp::protocol::ViewInvokeParams {
-            view_id: test.view_id().to_string(),
-            command: "branch.create-and-checkout".into(),
-            version: Some(test.version()),
-            cursor: None,
-            selection: None,
-            args: None,
-        })
-        .unwrap()
-}
-
 #[test]
-fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
+fn branch_create_and_checkout_startpoint_tracking_semantics() {
     use magit_lsp::protocol::PromptValue;
     use magit_lsp::session::Execution;
     let (tmp, _) = RepoFixture::new()
@@ -1196,17 +1182,16 @@ fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
         .build();
     let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
     let earlier = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+    tmp.git(&["remote", "add", "origin", "."]);
+    tmp.git(&["update-ref", "refs/remotes/origin/topic", &head]);
     let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
     test.ack();
 
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Prompt(name) = test
-        .session
-        .resume_prompt(&start.prompt_id, Some(PromptValue::Text("HEAD".into())))
-        .unwrap()
-    else {
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("HEAD".into())),
+    ) else {
         panic!("expected branch name prompt after the starting point");
     };
     let Execution::Done(result) = test
@@ -1237,14 +1222,11 @@ fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
         "a HEAD startpoint must not set an upstream"
     );
 
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Prompt(name) = test
-        .session
-        .resume_prompt(&start.prompt_id, Some(PromptValue::Text("HEAD~1".into())))
-        .unwrap()
-    else {
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("HEAD~1".into())),
+    ) else {
         panic!("expected branch name prompt after the starting point");
     };
     let Execution::Done(result) = test
@@ -1279,6 +1261,44 @@ fn branch_create_and_checkout_default_and_revision_startpoints_do_not_track() {
         "a revision startpoint must not set an upstream"
     );
     assert!(!tmp.path().join("second.txt").exists());
+
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("origin/topic".into())),
+    ) else {
+        panic!("expected branch name prompt after the starting point");
+    };
+    let Execution::Done(result) = test
+        .session
+        .resume_prompt(
+            &name.prompt_id,
+            Some(PromptValue::Text("fromremote".into())),
+        )
+        .unwrap()
+    else {
+        panic!("expected completion");
+    };
+    assert!(
+        message_texts(&result.effects).contains(&"Created and checked out branch fromremote"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "fromremote"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "fromremote"]).trim(), head);
+    assert_eq!(
+        tmp.git(&[
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            "refs/heads/fromremote",
+        ])
+        .trim(),
+        "origin/topic",
+        "a remote-tracking startpoint must become the new branch's upstream"
+    );
     assert!(!test.session.has_pending_prompt());
 }
 
@@ -1310,10 +1330,7 @@ fn branch_create_and_checkout_cancellation_and_invalid_answers_preserve_state() 
     let before = state(&tmp);
 
     // Cancellation at the starting-point prompt.
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Done(cancelled) = test.session.resume_prompt(&start.prompt_id, None).unwrap()
+    let Execution::Done(cancelled) = checkout_invoke(&mut test, "branch.create-and-checkout", None)
     else {
         panic!("cancellation must complete");
     };
@@ -1330,14 +1347,11 @@ fn branch_create_and_checkout_cancellation_and_invalid_answers_preserve_state() 
     assert!(!test.session.has_pending_prompt());
 
     // Cancellation at the name prompt.
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Prompt(name) = test
-        .session
-        .resume_prompt(&start.prompt_id, Some(PromptValue::Text("HEAD".into())))
-        .unwrap()
-    else {
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("HEAD".into())),
+    ) else {
         panic!("expected branch name prompt after the starting point");
     };
     let Execution::Done(cancelled) = test.session.resume_prompt(&name.prompt_id, None).unwrap()
@@ -1362,14 +1376,11 @@ fn branch_create_and_checkout_cancellation_and_invalid_answers_preserve_state() 
         ("HEAD", "bad name"),
         ("HEAD", "other"),
     ] {
-        let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-            panic!("expected starting point prompt");
-        };
-        let Execution::Prompt(name_prompt) = test
-            .session
-            .resume_prompt(&start.prompt_id, Some(PromptValue::Text(startpoint.into())))
-            .unwrap()
-        else {
+        let Execution::Prompt(name_prompt) = checkout_invoke(
+            &mut test,
+            "branch.create-and-checkout",
+            Some(PromptValue::Text(startpoint.into())),
+        ) else {
             panic!("{startpoint}: expected branch name prompt");
         };
         let Execution::Done(result) = test
@@ -1402,14 +1413,11 @@ fn branch_create_and_checkout_cancellation_and_invalid_answers_preserve_state() 
 
     // Invalid starting-point answers stop before the name prompt.
     for answer in ["", "   ", "-D"] {
-        let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-            panic!("expected starting point prompt");
-        };
-        let Execution::Done(result) = test
-            .session
-            .resume_prompt(&start.prompt_id, Some(PromptValue::Text(answer.into())))
-            .unwrap()
-        else {
+        let Execution::Done(result) = checkout_invoke(
+            &mut test,
+            "branch.create-and-checkout",
+            Some(PromptValue::Text(answer.into())),
+        ) else {
             panic!("{answer:?}: an invalid starting point must stop before the name");
         };
         assert!(
@@ -1456,14 +1464,11 @@ fn branch_create_and_checkout_conflicting_dirty_refused_and_permitted_dirty_pres
         .to_owned();
     let dirty = std::fs::read_to_string(tmp.path().join("base.txt")).unwrap();
 
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Prompt(name) = test
-        .session
-        .resume_prompt(&start.prompt_id, Some(PromptValue::Text("other".into())))
-        .unwrap()
-    else {
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("other".into())),
+    ) else {
         panic!("expected branch name prompt after the starting point");
     };
     let Execution::Done(result) = test
@@ -1522,14 +1527,11 @@ fn branch_create_and_checkout_conflicting_dirty_refused_and_permitted_dirty_pres
     std::fs::write(tmp.path().join("base.txt"), "dirty\n").unwrap();
     let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
     test.ack();
-    let Execution::Prompt(start) = start_create_and_checkout(&mut test) else {
-        panic!("expected starting point prompt");
-    };
-    let Execution::Prompt(name) = test
-        .session
-        .resume_prompt(&start.prompt_id, Some(PromptValue::Text("HEAD~1".into())))
-        .unwrap()
-    else {
+    let Execution::Prompt(name) = checkout_invoke(
+        &mut test,
+        "branch.create-and-checkout",
+        Some(PromptValue::Text("HEAD~1".into())),
+    ) else {
         panic!("expected branch name prompt after the starting point");
     };
     let Execution::Done(result) = test
@@ -6857,7 +6859,7 @@ fn skip_worktree_commands_index_lock_failure_is_readable() {
     );
 }
 
-/// Invoke a checkout command and answer its single prompt, or cancel it.
+/// Invoke a checkout-family command and answer its first prompt, or cancel it.
 fn checkout_invoke(
     test: &mut TestSession,
     command: &str,
