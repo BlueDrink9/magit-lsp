@@ -578,6 +578,7 @@ fn rich_command_requirement_uses_every_declared_effect() {
         [
             EffectKind::Clipboard,
             EffectKind::EditDocument,
+            EffectKind::OpenMergeTool,
             EffectKind::VisitFile
         ]
     );
