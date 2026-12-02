@@ -426,6 +426,11 @@ pub enum PromptAction {
     },
     /// Delete the answered branch.
     BranchDelete,
+    /// Create a branch from the stash entry at this stable commit.
+    StashBranch {
+        /// The stash commit selected when the prompt opened.
+        commit: String,
+    },
     /// Set a description on the answered branch.
     BranchDescription,
     /// Second half of a description set: store it for this validated branch.
@@ -961,6 +966,23 @@ pub fn resume_prompt(
                 ctx,
                 |repo| repo.delete_branch(&name),
                 format!("Deleted branch {name}"),
+            )
+        }
+        PromptAction::StashBranch { commit } => {
+            let PromptValue::Text(name) = answer else {
+                return Err(crate::Error::new("Expected a branch name"));
+            };
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                ctx.info("A branch name is required");
+                return Ok(CommandOutcome::default());
+            }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            report_stash_result(
+                ctx,
+                &repo,
+                repo.stash_branch(&commit, &name),
+                format!("Created branch {name} from stash"),
             )
         }
         PromptAction::BranchDescription => {
@@ -2279,6 +2301,10 @@ fn build() -> Registry {
         menu("open.stash", "Open the stash menu", open_stash),
         command! { id: "stash.list", scope: Scope::MenuAction, doc: "List stashes", status: CommandStatus::Implemented, run: stash_list, effects: &[] },
         command! { id: "stash.show", scope: Scope::MenuAction, doc: "Show the stash at point", status: CommandStatus::Implemented, run: stash_show, effects: &[] },
+        command! { id: "stash.apply", scope: Scope::MenuAction, doc: "Apply the stash at point", status: CommandStatus::Implemented, run: stash_apply, effects: &[] },
+        command! { id: "stash.pop", scope: Scope::MenuAction, doc: "Pop the stash at point", status: CommandStatus::Implemented, run: stash_pop, effects: &[] },
+        command! { id: "stash.drop", scope: Scope::MenuAction, doc: "Drop the stash at point", status: CommandStatus::Implemented, run: stash_drop, destructive: true, effects: &[] },
+        command! { id: "stash.branch", scope: Scope::MenuAction, doc: "Create a branch from the stash at point", status: CommandStatus::Implemented, run: stash_branch, effects: &[] },
         menu("open.tag", "Open the tag menu", open_tag),
         menu("open.reset", "Open the reset menu", open_reset),
         menu("open.revert", "Open the revert menu", open_revert),
@@ -2753,6 +2779,47 @@ fn report_git_result(
             hint: None,
             detail: None,
         }),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// Report a stash mutation, reusing the Git failure mapping so a refusal keeps
+/// its hint and a conflicted apply or pop uses the shared conflict advice. The
+/// view always refreshes: entries renumber on push/pop/drop and a conflict
+/// leaves markers in the worktree.
+fn report_stash_result(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    result: Result<()>,
+    success: String,
+) -> Result<CommandOutcome> {
+    match result {
+        Ok(()) => ctx.info(success),
+        Err(err) if err.git.is_some() && repo.has_unmerged_paths().unwrap_or(false) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: crate::errors::CONFLICT_SUMMARY.to_string(),
+                hint: Some(crate::errors::CONFLICT_HINT.to_string()),
+                detail: None,
+            });
+        }
+        Err(err) => match err.user_error() {
+            Some(user) => ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: user.summary,
+                hint: user.hint,
+                detail: user.detail,
+            }),
+            None => ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: err.to_string(),
+                hint: None,
+                detail: None,
+            }),
+        },
     }
     Ok(CommandOutcome {
         refresh: true,
@@ -4922,28 +4989,93 @@ fn stash_list(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
+/// The stash commit under the cursor: the row's stable identity.
+///
+/// Resolution reads the same server tree the row was rendered from, so a
+/// command never reconstructs identity from text or a positional `stash@{n}`.
+fn stash_commit_at_point(ctx: &CommandCtx<'_>) -> Option<String> {
+    let source = ctx
+        .view
+        .command_source_tree()
+        .unwrap_or_else(|| ctx.view.tree());
+    let cursor = ctx.cursor?;
+    source
+        .line_nodes
+        .get(cursor.line)
+        .and_then(|line| source.node(&line.node))
+        .filter(|node| node.kind == NodeKind::Commit)
+        .and_then(|node| node.commit.clone())
+}
+
 /// Open the stash entry at point in a revision view, leaving the selection alone.
 fn stash_show(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
-    let cursor_commit = ctx.cursor.and_then(|cursor| {
-        let source = ctx
-            .view
-            .command_source_tree()
-            .cloned()
-            .unwrap_or_else(|| ctx.view.tree().clone());
-        source
-            .line_nodes
-            .get(cursor.line)
-            .and_then(|line| source.node(&line.node))
-            .filter(|node| node.kind == NodeKind::Commit)
-            .and_then(|node| node.commit.clone())
-    });
-    let Some(oid) = cursor_commit else {
+    let Some(oid) = stash_commit_at_point(ctx) else {
         ctx.info("Place the cursor on a stash entry to show it");
         return Ok(CommandOutcome::default());
     };
     Ok(CommandOutcome {
         open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
         open_args: Some(serde_json::json!({ "oid": oid })),
+        ..Default::default()
+    })
+}
+
+/// Apply the stash entry at point, keeping it in the list.
+fn stash_apply(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to apply it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_apply(&commit),
+        "Applied stash".to_string(),
+    )
+}
+
+/// Pop the stash entry at point, removing it only on a clean apply.
+fn stash_pop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to pop it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_pop(&commit),
+        "Popped stash".to_string(),
+    )
+}
+
+/// Drop the stash entry at point.
+fn stash_drop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to drop it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_drop(&commit),
+        "Dropped stash".to_string(),
+    )
+}
+
+/// Prompt for a branch name, then create it from the stash entry at point.
+fn stash_branch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to branch from it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Stash branch", "", "New branch name"),
+            PromptAction::StashBranch { commit },
+        )),
         ..Default::default()
     })
 }

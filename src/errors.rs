@@ -17,6 +17,12 @@ pub const STALE_VIEW: &str = "This view is stale; please retry on the current vi
 /// Git's effective-empty commit-message abort, shown as informational feedback.
 pub const EMPTY_COMMIT_MESSAGE: &str = "Commit aborted: empty message";
 
+/// Summary shown when Git stops an operation with unresolved conflicts.
+pub const CONFLICT_SUMMARY: &str = "The operation stopped because of conflicts.";
+
+/// Next step shown with [`CONFLICT_SUMMARY`].
+pub const CONFLICT_HINT: &str = "Resolve the conflicts, then continue the operation.";
+
 /// A Git failure explained in terms a user can act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,8 +93,8 @@ pub fn map_git_failure(_exit_code: i32, stderr: &str, subcommand: &str) -> UserE
         )
     } else if text.contains("conflict") {
         (
-            "The operation stopped because of conflicts.".to_string(),
-            Some("Resolve the conflicts, then continue the operation.".to_string()),
+            CONFLICT_SUMMARY.to_string(),
+            Some(CONFLICT_HINT.to_string()),
         )
     } else if text.contains("pathspec") && text.contains("did not match any files") {
         (

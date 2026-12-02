@@ -3388,6 +3388,54 @@ impl GitRepo {
             .collect())
     }
 
+    /// Resolve a stash entry's stable commit to the positional name Git prints
+    /// now, so a mutation never acts on an index stored before a renumbering.
+    fn stash_name(&self, commit: &str) -> Result<String> {
+        self.list_stashes()?
+            .into_iter()
+            .find(|entry| entry.commit == commit)
+            .map(|entry| entry.name)
+            .ok_or_else(|| {
+                Error::new("That stash entry is no longer available; refresh and try again.")
+            })
+    }
+
+    /// Apply the stash entry named by its stable commit, keeping it in the list.
+    pub fn stash_apply(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "apply", &name]).map(|_| ())
+    }
+
+    /// Pop the stash entry named by its stable commit. Git removes the entry
+    /// only after a clean apply; a conflict leaves it in place.
+    pub fn stash_pop(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "pop", &name]).map(|_| ())
+    }
+
+    /// Drop the stash entry named by its stable commit.
+    pub fn stash_drop(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "drop", &name]).map(|_| ())
+    }
+
+    /// Whether the index currently has unmerged entries, i.e. a failed apply
+    /// or pop left conflicts for the user instead of a clean result.
+    pub fn has_unmerged_paths(&self) -> Result<bool> {
+        Ok(!self
+            .run(&["diff", "--name-only", "--diff-filter=U"])?
+            .trim()
+            .is_empty())
+    }
+
+    /// Create `branch` at the stash entry's base commit and apply the entry
+    /// there. Git drops the entry only when the stash name applies cleanly.
+    pub fn stash_branch(&self, commit: &str, branch: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        let branch = self.validate_branch_name(branch)?;
+        self.run(&["stash", "branch", &branch, &name]).map(|_| ())
+    }
+
     /// Capture blobs/modes for both endpoints, optionally including non-following
     /// worktree content. Unstage authorization does not inspect the worktree.
     pub fn file_mutation_identity(

@@ -74,9 +74,9 @@ pub fn definition() -> MenuDef {
             group(
                 "Use",
                 vec![
-                    action("a", "stash.apply", "Apply", "magit-stash-apply", "R-6.5"),
-                    action("p", "stash.pop", "Pop", "magit-stash-pop", "R-6.5"),
-                    action("k", "stash.drop", "Drop", "magit-stash-drop", "R-6.5"),
+                    action("a", "stash.apply", "Apply", "magit-stash-apply", ""),
+                    action("p", "stash.pop", "Pop", "magit-stash-pop", ""),
+                    action("k", "stash.drop", "Drop", "magit-stash-drop", ""),
                 ],
             ),
             group(
@@ -89,7 +89,7 @@ pub fn definition() -> MenuDef {
             group(
                 "Transform",
                 vec![
-                    action("b", "stash.branch", "Branch", "magit-stash-branch", "R-6.5"),
+                    action("b", "stash.branch", "Branch", "magit-stash-branch", ""),
                     action(
                         "B",
                         "stash.branch-here",
