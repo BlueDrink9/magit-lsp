@@ -49,7 +49,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `cherry-pick.spinoff` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `cherry-pick.spinout` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `cherry-pick.squash` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
-| `commit-message.add-signoff` | commit-message | Planned (R-4.2) | — | — | Planned (R-4.2) | Planned (R-4.2) | Planned (R-4.2) | — |
+| `commit-message.add-signoff` | commit-message | Implemented | — | — | Available | Available | Available | — |
 | `commit-message.history-next` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit-message.history-prev` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit.absorb` | menu-action | Implemented | — | — | Available | Available | Available | — |
@@ -68,7 +68,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `commit.revise` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.reword` | menu-action | Implemented | editDocument | `workspace.applyEdit` | Unavailable — workspace.applyEdit is required | Available | Available | workspace.applyEdit is required |
 | `commit.reword-past` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
-| `commit.squash` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
+| `commit.squash` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `common.cancel` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.confirm` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.copy-value` | common | Implemented | clipboard | none (Plain) | Unavailable — the clipboard effect is not available in Plain mode | Unavailable — the clipboard effect is not available in Plain mode | Unavailable — the clipboard effect is not available in Plain mode | the clipboard effect is not available in Plain mode |

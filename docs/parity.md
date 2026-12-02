@@ -17,7 +17,7 @@
 | `magit-commit-reword` | `c w` | `commit.reword` | Implemented | commit |
 | `magit-commit-reshelve` | `c d` | `commit.reshelve` | Planned R-4.1 | commit |
 | `magit-commit-fixup` | `c f` | `commit.fixup` | Implemented | commit |
-| `magit-commit-squash` | `c s` | `commit.squash` | Planned R-4.1 | commit |
+| `magit-commit-squash` | `c s` | `commit.squash` | Implemented | commit |
 | `magit-commit-alter` | `c A` | `commit.alter` | Planned R-4.1 | commit |
 | `magit-commit-augment` | `c n` | `commit.augment` | Planned R-4.1 | commit |
 | `magit-commit-revise` | `c W` | `commit.revise` | Planned R-4.1 | commit |
