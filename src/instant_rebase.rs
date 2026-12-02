@@ -122,6 +122,7 @@ impl InstantRebaseAuthority {
             SequenceEditorPolicy::PreserveAutosquash,
             executable,
             editor_env,
+            &[],
         ) {
             Ok(()) => InstantRebaseOutcome::Completed {
                 marker,
@@ -201,6 +202,7 @@ impl InstantRebaseAuthority {
             SequenceEditorPolicy::PreserveAutosquash,
             executable,
             editor_env,
+            &[],
         ) {
             Ok(()) => InstantRebaseOutcome::Completed {
                 marker,

@@ -307,7 +307,7 @@ impl Command {
 }
 
 /// The operation requested for a commit selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionOperation {
     /// Copy the selected commits' object IDs.
     CopyCommits,
@@ -319,8 +319,9 @@ pub enum SelectionOperation {
     SquashCommit,
     /// Run an instant autosquash for one selected commit.
     InstantAutosquash(crate::instant_rebase::InstantAutosquashKind),
-    /// Use one selected commit as the exclusive base for an initial rebase.
-    InitialRebase,
+    /// Use one selected commit as the exclusive base for an initial rebase,
+    /// carrying the `git rebase` arguments captured from the rebase menu.
+    InitialRebase(Vec<String>),
 }
 
 /// Request to open a commit-selection view for a typed operation.
@@ -2504,7 +2505,10 @@ fn rebase_edit_todo(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
-fn rebase_initial(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+fn rebase_initial(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = rebase_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
     Ok(CommandOutcome {
         open_selection: Some(SelectionRequest {
             options: crate::git::GitLogOptions::default(),
@@ -2514,7 +2518,7 @@ fn rebase_initial(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
                 multi: false,
                 allow_free_text: false,
             },
-            operation: SelectionOperation::InitialRebase,
+            operation: SelectionOperation::InitialRebase(switches),
         }),
         ..Default::default()
     })
@@ -3242,6 +3246,80 @@ fn pull_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
                 return Ok(None);
             }
         }
+    }
+    Ok(Some(switches))
+}
+
+/// Read the rebase menu's switches as `git rebase` arguments, warning instead
+/// of silently dropping one the prepared interactive path cannot honour.
+fn rebase_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "rebase")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        // Merges are a separate roadmap action (T079), autosquash and
+        // interactive contradict the prepared plan, and message editing is
+        // not supported yet (T080).
+        if let Some(long) = match key.as_str() {
+            "-p" => Some("--preserve-merges"),
+            "-r" => Some("--rebase-merges"),
+            "-A" => Some("--autosquash"),
+            "-i" => Some("--interactive"),
+            _ => None,
+        } {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("rebase does not support the selected argument: {key} ({long})"),
+            ));
+            return Ok(None);
+        }
+        let switch = match key.as_str() {
+            "-k" => "--keep-empty",
+            "-u" => "--update-refs",
+            "-f" => "--force-rebase",
+            "-d" => "--committer-date-is-author-date",
+            "-t" => "--ignore-date",
+            "-S" => "--autostash",
+            "-h" => "--no-verify",
+            "-s" => "--signoff",
+            "-g" => "--gpg-sign",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("rebase does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        let flag = match key.as_str() {
+            "=s" => "--strategy",
+            "=X" => "--strategy-option",
+            "=a" => "--diff-algorithm",
+            "=x" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "rebase does not support the selected argument: =x (--exec)",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("rebase does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        if value.is_empty() || value.starts_with('-') || value.contains(['\n', '\r', '\0']) {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("Enter a {flag} value without a leading dash or line breaks"),
+            ));
+            return Ok(None);
+        }
+        switches.push(format!("{flag}={value}"));
     }
     Ok(Some(switches))
 }

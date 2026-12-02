@@ -481,7 +481,7 @@ impl Session {
             };
             if let Some(pending) = self.pending_selections.get(view_id) {
                 let caller = pending.caller_id.clone();
-                let operation = pending.operation;
+                let operation = pending.operation.clone();
                 let continuation = pending.continuation.clone();
                 if operation == SelectionOperation::CopyCommits {
                     self.pending_selections.remove(view_id);
@@ -669,7 +669,7 @@ impl Session {
                         ..InvokeResult::empty()
                     });
                 }
-                if operation == SelectionOperation::InitialRebase {
+                if let SelectionOperation::InitialRebase(switches) = operation {
                     let Some(base) = valid.first().filter(|_| valid.len() == 1).cloned() else {
                         return Ok(InvokeResult {
                             effects: vec![Effect::message(
@@ -680,7 +680,9 @@ impl Session {
                         });
                     };
                     let repo = GitRepo::open(&self.repo_path)?;
-                    let plan = match crate::rebase_plan::PreparedRebase::prepare(&repo, &base) {
+                    let plan = match crate::rebase_plan::PreparedRebase::prepare(
+                        &repo, &base, &switches,
+                    ) {
                         Ok(plan) => plan,
                         Err(error) => {
                             return Ok(InvokeResult {

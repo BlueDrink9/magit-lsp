@@ -15,6 +15,8 @@ pub struct PreparedRebase {
     index: String,
     worktree: String,
     repository: String,
+    /// Extra `git rebase` arguments captured from the rebase menu.
+    arguments: Vec<String>,
 }
 
 /// Result after launch validation, distinguishing refusal from an attempted Git operation.
@@ -24,8 +26,9 @@ pub enum LaunchOutcome {
 }
 
 impl PreparedRebase {
-    /// Prepare commits after exclusive `base` through current `HEAD` for replay.
-    pub fn prepare(repo: &GitRepo, base: &str) -> Result<Self> {
+    /// Prepare commits after exclusive `base` through current `HEAD` for replay,
+    /// adding the already validated `arguments` to the launch.
+    pub fn prepare(repo: &GitRepo, base: &str, arguments: &[String]) -> Result<Self> {
         let repository = repo.repository_identity()?;
         let (head, head_reference) = repo.head_identity()?;
         let base = repo.resolve_commit(base)?;
@@ -54,6 +57,7 @@ impl PreparedRebase {
             index,
             worktree,
             repository,
+            arguments: arguments.to_vec(),
         })
     }
 
@@ -203,11 +207,15 @@ impl PreparedRebase {
             };
             todo.push_str(&format!("{action} {} {}\n", entry.oid, entry.subject));
         }
-        Ok(LaunchOutcome::Started(repo.launch_interactive_rebase(
-            &self.base,
-            Some(todo.as_bytes()),
-            crate::rebase_sequence_editor::SequenceEditorPolicy::PreparedReplacement,
-            executable,
-        )))
+        Ok(LaunchOutcome::Started(
+            repo.launch_interactive_rebase_with_env(
+                &self.base,
+                Some(todo.as_bytes()),
+                crate::rebase_sequence_editor::SequenceEditorPolicy::PreparedReplacement,
+                executable,
+                &[],
+                &self.arguments,
+            ),
+        ))
     }
 }

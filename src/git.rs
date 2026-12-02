@@ -3122,10 +3122,12 @@ impl GitRepo {
         policy: crate::rebase_sequence_editor::SequenceEditorPolicy,
         executable: &Path,
     ) -> Result<()> {
-        self.launch_interactive_rebase_with_env(base, plan, policy, executable, &[])
+        self.launch_interactive_rebase_with_env(base, plan, policy, executable, &[], &[])
     }
 
     /// Launch interactive rebase with editor variables inherited by Git's replay callbacks.
+    ///
+    /// `arguments` are extra `git rebase` options already validated by their caller.
     pub fn launch_interactive_rebase_with_env(
         &self,
         base: &str,
@@ -3133,6 +3135,7 @@ impl GitRepo {
         policy: crate::rebase_sequence_editor::SequenceEditorPolicy,
         executable: &Path,
         editor_env: &[(&str, &str)],
+        arguments: &[String],
     ) -> Result<()> {
         let directory = tempfile::Builder::new()
             .prefix("magit-lsp-rebase-")
@@ -3161,6 +3164,7 @@ impl GitRepo {
         } else {
             command_args.push("--no-autosquash");
         }
+        command_args.extend(arguments.iter().map(String::as_str));
         command_args.push(base);
         let args = command_args;
         let mut env = vec![("GIT_SEQUENCE_EDITOR", editor.as_str())];
