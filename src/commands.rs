@@ -2277,6 +2277,8 @@ fn build() -> Registry {
         menu("open.merge", "Open the merge menu", open_merge),
         menu("open.rebase", "Open the rebase menu", open_rebase),
         menu("open.stash", "Open the stash menu", open_stash),
+        command! { id: "stash.list", scope: Scope::MenuAction, doc: "List stashes", status: CommandStatus::Implemented, run: stash_list, effects: &[] },
+        command! { id: "stash.show", scope: Scope::MenuAction, doc: "Show the stash at point", status: CommandStatus::Implemented, run: stash_show, effects: &[] },
         menu("open.tag", "Open the tag menu", open_tag),
         menu("open.reset", "Open the reset menu", open_reset),
         menu("open.revert", "Open the revert menu", open_revert),
@@ -4911,6 +4913,41 @@ menu_opener!(open_push, "push");
 menu_opener!(open_merge, "merge");
 menu_opener!(open_rebase, "rebase");
 menu_opener!(open_stash, "stash");
+
+/// Open the repository's server-rendered stash list view.
+fn stash_list(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("stash".to_string()), Placement::Main)),
+        ..Default::default()
+    })
+}
+
+/// Open the stash entry at point in a revision view, leaving the selection alone.
+fn stash_show(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let cursor_commit = ctx.cursor.and_then(|cursor| {
+        let source = ctx
+            .view
+            .command_source_tree()
+            .cloned()
+            .unwrap_or_else(|| ctx.view.tree().clone());
+        source
+            .line_nodes
+            .get(cursor.line)
+            .and_then(|line| source.node(&line.node))
+            .filter(|node| node.kind == NodeKind::Commit)
+            .and_then(|node| node.commit.clone())
+    });
+    let Some(oid) = cursor_commit else {
+        ctx.info("Place the cursor on a stash entry to show it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+        open_args: Some(serde_json::json!({ "oid": oid })),
+        ..Default::default()
+    })
+}
+
 menu_opener!(open_tag, "tag");
 menu_opener!(open_reset, "reset");
 menu_opener!(open_revert, "revert");

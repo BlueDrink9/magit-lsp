@@ -82,8 +82,8 @@ pub fn definition() -> MenuDef {
             group(
                 "Inspect",
                 vec![
-                    action("l", "stash.list", "List", "magit-stash-list", "R-6.5"),
-                    action("v", "stash.show", "Show", "magit-stash-show", "R-6.5"),
+                    action("l", "stash.list", "List", "magit-stash-list", ""),
+                    action("v", "stash.show", "Show", "magit-stash-show", ""),
                 ],
             ),
             group(

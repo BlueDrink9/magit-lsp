@@ -44,6 +44,7 @@ pub mod runner;
 pub mod semantic_tokens;
 pub mod server;
 pub mod session;
+pub mod stash_view;
 pub mod status_view;
 pub mod transport;
 pub mod tree;

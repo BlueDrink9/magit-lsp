@@ -3360,6 +3360,13 @@ fn create_view(
             crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
                 .map(|view| Box::new(view) as Box<dyn View>),
         )),
+        ViewKind::Other(name) if name == "stash" => Ok(read_view_or_message(
+            kind,
+            "Stashes".to_string(),
+            "refs",
+            crate::stash_view::StashView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
+        )),
         ViewKind::Other(name) if name == "line-history" => {
             let path = args
                 .and_then(|args| args.get("path"))
