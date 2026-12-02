@@ -31,14 +31,14 @@ pub fn definition() -> MenuDef {
                         "push.to-pushremote",
                         "push-remote",
                         "magit-push-current-to-pushremote",
-                        "R-6.2",
+                        "",
                     ),
                     action(
                         "u",
                         "push.to-upstream",
                         "upstream",
                         "magit-push-current-to-upstream",
-                        "R-6.2",
+                        "",
                     ),
                     action(
                         "e",
@@ -52,13 +52,7 @@ pub fn definition() -> MenuDef {
             group(
                 "Push",
                 vec![
-                    action(
-                        "o",
-                        "push.other",
-                        "another branch",
-                        "magit-push-other",
-                        "R-6.2",
-                    ),
+                    action("o", "push.other", "another branch", "magit-push-other", ""),
                     action(
                         "r",
                         "push.refspecs",

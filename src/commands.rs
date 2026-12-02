@@ -7,7 +7,7 @@
 use crate::dispatch;
 use crate::editor::{self, Reply};
 use crate::errors;
-use crate::git::{GitLogOptions, GitRepo, NetworkOutcome, RebaseValue};
+use crate::git::{GitLogOptions, GitRepo, NetworkOutcome, PushDefault, RebaseValue};
 use crate::keymap::Keymap;
 use crate::log_view::CommitSelection;
 use crate::menu::Menu;
@@ -518,6 +518,16 @@ pub enum PromptAction {
     },
     /// Prune stale tracking branches of the answered remote.
     RemotePrune,
+    /// Push the current branch to the answered remote.
+    PushOther {
+        /// Git switches resolved from the push menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Pull the current branch from the answered remote.
+    PullOther {
+        /// Git switches resolved from the pull menu before the prompt opened.
+        switches: Vec<String>,
+    },
     /// Reset HEAD and the index to the answered revision.
     ResetMixed,
     /// Move HEAD to the answered revision.
@@ -1547,6 +1557,8 @@ pub fn resume_prompt(
                 format!("Pruned remote {name}"),
             )
         }
+        PromptAction::PushOther { switches } => push_to_answered_remote(ctx, answer, &switches),
+        PromptAction::PullOther { switches } => pull_from_answered_remote(ctx, answer, &switches),
         PromptAction::ResetMixed => reset_answered(ctx, answer, ResetMode::Mixed),
         PromptAction::ResetSoft => reset_answered(ctx, answer, ResetMode::Soft),
         PromptAction::ResetHard => reset_answered(ctx, answer, ResetMode::Hard),
@@ -2198,6 +2210,14 @@ fn build() -> Registry {
         command! { id: "fetch.from-pushremote", scope: Scope::MenuAction, doc: "Fetch from the current branch's push remote", status: CommandStatus::Implemented, run: fetch_from_pushremote, effects: &[] },
         command! { id: "fetch.from-upstream", scope: Scope::MenuAction, doc: "Fetch from the current branch's upstream remote", status: CommandStatus::Implemented, run: fetch_from_upstream, effects: &[] },
         command! { id: "fetch.all", scope: Scope::MenuAction, doc: "Fetch every configured remote", status: CommandStatus::Implemented, run: fetch_all, effects: &[] },
+        command! { id: "pull.fetch-remotes", scope: Scope::MenuAction, doc: "Fetch every configured remote", status: CommandStatus::Implemented, run: pull_fetch_remotes, effects: &[] },
+        command! { id: "pull.fetch-remotes-prune", scope: Scope::MenuAction, doc: "Fetch every configured remote and prune stale refs", status: CommandStatus::Implemented, run: pull_fetch_remotes_prune, effects: &[] },
+        command! { id: "pull.from-pushremote", scope: Scope::MenuAction, doc: "Pull the current branch from its push remote", status: CommandStatus::Implemented, run: pull_from_pushremote, effects: &[] },
+        command! { id: "pull.from-upstream", scope: Scope::MenuAction, doc: "Pull the current branch from its upstream branch", status: CommandStatus::Implemented, run: pull_from_upstream, effects: &[] },
+        command! { id: "pull.other", scope: Scope::MenuAction, doc: "Pull the current branch from another remote", status: CommandStatus::Implemented, run: pull_other, effects: &[] },
+        command! { id: "push.to-pushremote", scope: Scope::MenuAction, doc: "Push the current branch to its push remote", status: CommandStatus::Implemented, run: push_to_pushremote, destructive: true, effects: &[] },
+        command! { id: "push.to-upstream", scope: Scope::MenuAction, doc: "Push the current branch to its upstream branch", status: CommandStatus::Implemented, run: push_to_upstream, destructive: true, effects: &[] },
+        command! { id: "push.other", scope: Scope::MenuAction, doc: "Push the current branch to another remote", status: CommandStatus::Implemented, run: push_other, destructive: true, effects: &[] },
         menu("open.pull", "Open the pull menu", open_pull),
         menu("open.push", "Open the push menu", open_push),
         menu("open.merge", "Open the merge menu", open_merge),
@@ -2740,6 +2760,15 @@ fn fetch_named_remote(
 /// Fetch every configured remote, reporting the first refusal after all
 /// remotes have been attempted.
 fn fetch_all(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = fetch_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    fetch_all_remotes(ctx, &switches)
+}
+
+/// Fetch every configured remote with `switches`, reporting the first refusal
+/// after all remotes have been attempted.
+fn fetch_all_remotes(ctx: &mut CommandCtx<'_>, switches: &[&str]) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
     let remotes = repo.remote_names()?;
     if remotes.is_empty() {
@@ -2749,12 +2778,9 @@ fn fetch_all(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         ));
         return Ok(CommandOutcome::default());
     }
-    let Some(switches) = fetch_switches(ctx)? else {
-        return Ok(CommandOutcome::default());
-    };
     let mut refused = None;
     for remote in &remotes {
-        match repo.network_operation(remote, || repo.fetch(remote, &switches))? {
+        match repo.network_operation(remote, || repo.fetch(remote, switches))? {
             NetworkOutcome::Clean => {}
             NetworkOutcome::Refused(user) => {
                 refused.get_or_insert(user);
@@ -2772,6 +2798,17 @@ fn fetch_all(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         Some(user) => report_network_outcome(ctx, NetworkOutcome::Refused(user), String::new()),
         None => report_network_outcome(ctx, NetworkOutcome::Clean, "Fetched all remotes".into()),
     }
+}
+
+/// Fetch every configured remote without pruning, from the pull menu.
+fn pull_fetch_remotes(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    fetch_all_remotes(ctx, &[])
+}
+
+/// Fetch every configured remote and prune stale tracking refs, from the pull
+/// menu.
+fn pull_fetch_remotes_prune(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    fetch_all_remotes(ctx, &["--prune"])
 }
 
 /// Read the fetch menu's switches as Git arguments, warning instead of silently
@@ -2833,7 +2870,7 @@ fn report_network_outcome(
         }),
         NetworkOutcome::Conflicted(_) => ctx.effects.push(Effect::Message {
             level: MessageLevel::Warn,
-            text: "Fetch stopped with conflicts.".to_string(),
+            text: "Git stopped with conflicts.".to_string(),
             hint: Some(
                 "Resolve them, then continue with rebase.continue or stop with rebase.abort."
                     .to_string(),
@@ -2845,6 +2882,353 @@ fn report_network_outcome(
         refresh: true,
         ..Default::default()
     })
+}
+
+/// Parse the transient arguments of the menu that invoked `command`.
+fn menu_args(ctx: &CommandCtx<'_>, command: &str) -> Result<crate::menu::Args> {
+    match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected {command} switches and option values: {error}"
+            ))
+        }),
+        None => Ok(crate::menu::Args::default()),
+    }
+}
+
+/// Read the push menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn push_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "push")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-f" => "--force-with-lease",
+            "-F" => "--force",
+            "-h" => "--no-verify",
+            "-n" => "--dry-run",
+            "-u" => "--set-upstream",
+            "-T" => "--tags",
+            "-t" => "--follow-tags",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("push does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        match key.as_str() {
+            "=o" if !value.is_empty()
+                && !value.starts_with('-')
+                && !value.contains(['\n', '\r', '\0']) =>
+            {
+                switches.push(format!("--push-option={value}"));
+            }
+            "=o" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a push option value without a leading dash or line breaks",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("push does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(switches))
+}
+
+/// Read the pull menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn pull_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "pull")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-f" => "--ff-only",
+            "-A" => "--autostash",
+            "-F" => "--force",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("pull does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        match key.as_str() {
+            "=r" if matches!(value.as_str(), "true" | "false" | "merges" | "interactive") => {
+                switches.push(format!("--rebase={value}"));
+            }
+            "=r" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Choose true, false, merges or interactive for --rebase",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("pull does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(switches))
+}
+
+/// The current branch, its configured upstream remote and the upstream branch
+/// name, or a warning when the action has no destination. The action never
+/// invents a branch or remote.
+fn upstream_destination(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    action: &str,
+) -> Result<Option<(String, String, String)>> {
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("{action} needs a checked-out branch"),
+        ));
+        return Ok(None);
+    };
+    let Some(upstream) = repo.branch_upstream(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream branch is configured for {branch}"),
+        ));
+        return Ok(None);
+    };
+    let Some(remote) = repo.branch_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream remote is configured for {branch}"),
+        ));
+        return Ok(None);
+    };
+    let target = upstream
+        .strip_prefix(&format!("{remote}/"))
+        .unwrap_or(&upstream)
+        .to_owned();
+    Ok(Some((branch, remote, target)))
+}
+
+/// The branch a push-remote action targets: the configured upstream branch
+/// when `push.default = upstream`, otherwise the current branch's own name.
+fn push_remote_target(repo: &GitRepo, branch: &str) -> Result<String> {
+    if !matches!(repo.push_default()?, Some(PushDefault::Upstream)) {
+        return Ok(branch.to_owned());
+    }
+    Ok(repo
+        .branch_upstream(branch)?
+        .and_then(|upstream| upstream.rsplit_once('/').map(|(_, name)| name.to_owned()))
+        .unwrap_or_else(|| branch.to_owned()))
+}
+
+/// Push `branch` to `remote` as `target` through the network seam.
+fn push_current(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    branch: &str,
+    remote: &str,
+    target: &str,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let refspec = format!("{branch}:{target}");
+    let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+    let outcome =
+        repo.network_operation(remote, || repo.push(remote, &[refspec.as_str()], &switches))?;
+    report_network_outcome(
+        ctx,
+        outcome,
+        format!("Pushed {branch} to {remote}/{target}"),
+    )
+}
+
+/// Pull `target` from `remote` into `branch` through the network seam.
+fn pull_current(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    branch: &str,
+    remote: &str,
+    target: &str,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+    let outcome = repo.network_operation(remote, || repo.pull(remote, target, &switches))?;
+    report_network_outcome(
+        ctx,
+        outcome,
+        format!("Pulled {remote}/{target} into {branch}"),
+    )
+}
+
+/// Push the current branch to its configured upstream branch.
+fn push_to_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some((branch, remote, target)) = upstream_destination(ctx, &repo, "Pushing")? else {
+        return Ok(CommandOutcome::default());
+    };
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Push the current branch to its effective push remote.
+fn push_to_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pushing needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let target = push_remote_target(&repo, &branch)?;
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Prompt for a remote to push the current branch to.
+fn push_other(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Push to remote", "", "Remote name"),
+            PromptAction::PushOther { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Push the current branch to the remote answered at the prompt.
+fn push_to_answered_remote(
+    ctx: &mut CommandCtx<'_>,
+    answer: PromptValue,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let Some(remote) = answered_remote(ctx, answer) else {
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pushing needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &branch, switches)
+}
+
+/// Pull the current branch from its configured upstream branch.
+fn pull_from_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some((branch, remote, target)) = upstream_destination(ctx, &repo, "Pulling")? else {
+        return Ok(CommandOutcome::default());
+    };
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Pull the current branch from its effective push remote.
+fn pull_from_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pulling needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let target = push_remote_target(&repo, &branch)?;
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Prompt for a remote to pull the current branch from.
+fn pull_other(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Pull from remote", "", "Remote name"),
+            PromptAction::PullOther { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Pull the current branch from the remote answered at the prompt.
+fn pull_from_answered_remote(
+    ctx: &mut CommandCtx<'_>,
+    answer: PromptValue,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let Some(remote) = answered_remote(ctx, answer) else {
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pulling needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &branch, switches)
+}
+
+/// The remote answered at a push/pull prompt, or a warning for an empty answer.
+fn answered_remote(ctx: &mut CommandCtx<'_>, answer: PromptValue) -> Option<String> {
+    let PromptValue::Text(remote) = answer else {
+        return None;
+    };
+    let remote = remote.trim().to_owned();
+    if remote.is_empty() {
+        ctx.effects
+            .push(Effect::message(MessageLevel::Warn, "Enter a remote name"));
+        return None;
+    }
+    Some(remote)
 }
 
 /// Which `git reset` mode an answered revision applies with.

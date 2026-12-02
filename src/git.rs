@@ -1666,6 +1666,32 @@ impl GitRepo {
         self.run(&args).map(|_| ())
     }
 
+    /// Push `refspecs` to `remote`, applying `switches` such as `--force` and
+    /// `--set-upstream`. The caller runs this through
+    /// [`Self::network_operation`], which validates `remote` before the push
+    /// starts and classifies a refusal or conflicted result.
+    pub fn push(&self, remote: &str, refspecs: &[&str], switches: &[&str]) -> Result<()> {
+        let mut args = vec!["push"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        args.extend_from_slice(refspecs);
+        self.run(&args).map(|_| ())
+    }
+
+    /// Pull `branch` from `remote`, applying `switches` such as `--ff-only`
+    /// and `--rebase=true`. The caller runs this through
+    /// [`Self::network_operation`], which validates `remote` before the pull
+    /// starts and classifies a refusal or conflicted result.
+    pub fn pull(&self, remote: &str, branch: &str, switches: &[&str]) -> Result<()> {
+        let mut args = vec!["pull"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        args.push(branch);
+        self.run(&args).map(|_| ())
+    }
+
     /// Run one network-facing operation through the shared seam.
     ///
     /// `remote` is validated before `operation` runs, so option-like input is
