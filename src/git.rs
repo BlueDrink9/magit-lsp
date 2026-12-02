@@ -418,6 +418,10 @@ pub struct Status {
     /// when no push destination resolves to a commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<RefSummary>,
+    /// Abbreviated tag summary backing the `Tag:` line; absent when no tag
+    /// points at `HEAD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<RefSummary>,
     pub staged: Vec<FileEntry>,
     pub unstaged: Vec<FileEntry>,
     /// Files Git does not track yet; they have no hunks.
@@ -433,6 +437,10 @@ pub struct Status {
     /// newest first; empty when no push destination differs from the upstream.
     #[serde(default)]
     pub pushed: Vec<StatusCommit>,
+    /// Commits the upstream has that the push destination (`baseline`) lacks,
+    /// newest first; empty when no push destination differs from the upstream.
+    #[serde(default)]
+    pub unpulled: Vec<StatusCommit>,
     /// A short recent-commit list for `HEAD`, newest first; empty in a
     /// repository with no commits.
     #[serde(default)]
@@ -713,12 +721,14 @@ impl Status {
             head_summary: None,
             merge: None,
             push: None,
+            tag: None,
             staged: Vec::new(),
             unstaged: Vec::new(),
             untracked: Vec::new(),
             stashes: Vec::new(),
             unpushed: Vec::new(),
             pushed: Vec::new(),
+            unpulled: Vec::new(),
             recent: Vec::new(),
         }
     }
@@ -1263,6 +1273,15 @@ impl GitRepo {
         })
     }
 
+    /// Abbreviated summary of the tag `HEAD` points at, or `None` when no tag
+    /// points at it. A tag name is peeled to its commit through
+    /// [`Self::ref_summary`], so an annotated tag resolves from its tag object.
+    fn head_tag_summary(&self) -> Option<RefSummary> {
+        let tags = self.run(&["tag", "--points-at", "HEAD"]).ok()?;
+        let name = tags.lines().map(str::trim).find(|name| !name.is_empty())?;
+        self.ref_summary(name, name)
+    }
+
     /// Push-destination ref display name for `branch`, or `None` when Git
     /// defines no implicit push destination.
     ///
@@ -1291,13 +1310,17 @@ impl GitRepo {
         Ok(remote.map(|remote| format!("{remote}/{branch}")))
     }
 
-    /// Fill the `Head:`/`Merge:`/`Push:` summaries and the unpushed baseline of
-    /// a freshly parsed status. Resolution is best-effort: anything
+    /// Fill the `Head:`/`Merge:`/`Push:`/`Tag:` summaries and the unpushed
+    /// baseline of a freshly parsed status. Resolution is best-effort: anything
     /// unconfigured or
     /// unresolvable stays `None` so the header omits the line instead of
     /// showing a stale or invented ref. A detached HEAD has no branch config
-    /// to resolve from, so both remote lines are skipped outright.
+    /// to resolve from, so both remote lines are skipped outright, but a tag
+    /// still points at its commit.
     fn resolve_header_refs(&self, status: &mut Status) {
+        if status.head.is_some() {
+            status.tag = self.head_tag_summary();
+        }
         if status.branch == "HEAD" {
             if let Some(head) = status.head.clone() {
                 status.head_summary = self.ref_summary("HEAD", &head);
@@ -1333,12 +1356,16 @@ impl GitRepo {
     /// Number of pushed commits the status view lists.
     const PUSHED_LIMIT: usize = 20;
 
+    /// Number of unpulled commits the status view lists.
+    const UNPULLED_LIMIT: usize = 20;
+
     /// Fill the display-only commit lists of a freshly parsed status.
     ///
     /// These are best-effort reads: the unpushed list needs a branch with a
-    /// baseline, the pushed list needs a push destination that differs from the
-    /// upstream, and the recent list needs a commit, so an unborn, detached or
-    /// untracked repository simply keeps the empty list its section labels.
+    /// baseline, the pushed and unpulled lists need a push destination that
+    /// differs from the upstream, and the recent list needs a commit, so an
+    /// unborn, detached or untracked repository simply keeps the empty list its
+    /// section labels.
     fn read_commit_sections(&self, status: &mut Status) {
         if status.head.is_some() && status.branch != "HEAD" {
             if let Some(baseline) = &status.baseline {
@@ -1346,14 +1373,21 @@ impl GitRepo {
                     .commit_rows(&format!("{baseline}..HEAD"), None)
                     .unwrap_or_default();
                 // Pushed commits are the push destination's commits the
-                // upstream lacks. Equal refs push nothing beyond the upstream,
-                // so the section stays empty.
+                // upstream lacks, and unpulled commits are the upstream's
+                // commits the push destination lacks. Equal refs share every
+                // commit, so both sections stay empty.
                 if let Some(upstream) = &status.upstream {
                     if upstream != baseline {
                         status.pushed = self
                             .commit_rows(
                                 &format!("{upstream}..{baseline}"),
                                 Some(Self::PUSHED_LIMIT),
+                            )
+                            .unwrap_or_default();
+                        status.unpulled = self
+                            .commit_rows(
+                                &format!("{baseline}..{upstream}"),
+                                Some(Self::UNPULLED_LIMIT),
                             )
                             .unwrap_or_default();
                     }

@@ -646,6 +646,7 @@ impl StatusView {
             "stash",
             "unpushed",
             "pushed",
+            "unpulled",
             "recent",
         ] {
             self.visibility
@@ -1352,13 +1353,14 @@ where
     builder.finish()
 }
 
-/// Append the `Head:`/`Merge:`/`Push:` lines and their stable header nodes to
-/// a status tree.
+/// Append the `Head:`/`Merge:`/`Push:`/`Tag:` lines and their stable header
+/// nodes to a status tree.
 ///
 /// A missing summary renders as the branch-only `Head:` line, and missing
-/// Merge/Push configuration omits those lines outright: the header never
-/// shows a stale or invented ref. A detached HEAD carries no branch ref and
-/// no tracking, so only its abbreviated commit and subject render.
+/// Merge/Push configuration or an untagged `HEAD` omits those lines outright:
+/// the header never shows a stale or invented ref. A detached HEAD carries no
+/// branch ref and no tracking, so only its abbreviated commit and subject
+/// render beyond any `Tag:` line.
 fn push_head_header(tree: &mut Tree, status: &Status) {
     let head = match (&status.head_summary, status.branch.as_str()) {
         (Some(summary), branch) if branch != "HEAD" && !branch.is_empty() => {
@@ -1382,6 +1384,14 @@ fn push_head_header(tree: &mut Tree, status: &Status) {
             "push",
             "Push",
             &format!("Push: {} {} {}", push.short, push.name, push.subject),
+        );
+    }
+    if let Some(tag) = &status.tag {
+        push_header_line(
+            tree,
+            "tag",
+            "Tag",
+            &format!("Tag: {} {} {}", tag.short, tag.name, tag.subject),
         );
     }
 }
@@ -1459,6 +1469,15 @@ where
             let (pushed_title, pushed_suffix) = Self::pushed_heading(status);
             self.commit_section_pushed("pushed", &pushed_title, &pushed_suffix, &status.pushed);
         }
+        if !status.unpulled.is_empty() {
+            let (unpulled_title, unpulled_suffix) = Self::unpulled_heading(status);
+            self.commit_section_pushed(
+                "unpulled",
+                &unpulled_title,
+                &unpulled_suffix,
+                &status.unpulled,
+            );
+        }
         let (recent_title, recent_suffix) = Self::recent_heading(status);
         self.commit_section("recent", &recent_title, &recent_suffix, &status.recent);
     }
@@ -1491,6 +1510,17 @@ where
             None => "Pushed".to_string(),
         };
         (title, format!("({})", status.pushed.len()))
+    }
+
+    /// Heading title and suffix for the unpulled section: the upstream whose
+    /// commits the push destination lacks. The section only renders when such
+    /// commits exist, so the upstream is always resolved.
+    fn unpulled_heading(status: &Status) -> (String, String) {
+        let title = match &status.upstream {
+            Some(upstream) => format!("Unpulled from {upstream}"),
+            None => "Unpulled".to_string(),
+        };
+        (title, format!("({})", status.unpulled.len()))
     }
 
     /// Heading title and suffix for the recent-commits section, labeled when
@@ -1644,7 +1674,7 @@ where
     }
 
     /// Render the pushed section, whose capped rows stay hidden until the user
-    /// explicitly expands it.
+    /// explicitly expands it. The unpulled section reuses the same default.
     fn commit_section_pushed(
         &mut self,
         key: &str,

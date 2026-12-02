@@ -8,7 +8,7 @@ implemented and verified by R-NAV (§7); these are server-tree operations.
 
 | View | Magit analog | Contents | Key commands | §7 parent task |
 | --- | --- | --- | --- | --- |
-| **Status** | `magit-status` | Header lines (Head, Merge, Push, Tag); sections: in-progress operation, Untracked, Unstaged, Staged, Unmerged, Stashes, Unpushed to `<baseline>`, Pushed to `<push destination>`, Recent commits (short list), Submodules | stage/unstage/discard/apply/reverse, visit, toggle, refresh, all menus | Completed (§10/archive); R-3.6; R-6 |
+| **Status** | `magit-status` | Header lines (Head, Merge, Push, Tag); sections: in-progress operation, Untracked, Unstaged, Staged, Unmerged, Stashes, Unpushed to `<baseline>`, Pushed to `<push destination>`, Unpulled from `<upstream>`, Recent commits (short list), Submodules | stage/unstage/discard/apply/reverse, visit, toggle, refresh, all menus | Completed (§10/archive); R-3.6; R-6 |
 | **Log** | `magit-log` | Commit list with graph, decorations, author, date; options (`-n`, `--graph`, `--decorate`, `--author`, `--since`, `--until`, `--grep`, `-S`, `-G`, path limits, `--merges`, `--no-merges`, `--first-parent`); lazy "load more"; commit-ID selection | load more, select/copy commit IDs, native search/motion, close | R-5.1 (completed; archive); T041 |
 | **Log variants** | `l` menu | current (`HEAD`), local branches (`--branches`), all branches (`--branches --remotes`), all references (`--all`, including tags) | same log navigation and filters | T041; remaining variants R-5.3 |
 | **Revision** | `magit-revision` | Read-only detail for one commit: short hash, author, date, message and the commit's per-file diffs with hunks; Enter (`common.confirm`) on a commit row opens it, and `select.inspect` opens it without dropping selection marks | common navigation, refresh and text mode; no parent/child navigation, diffstat, combined diff or hunk actions yet | R-5.2 |
@@ -28,7 +28,11 @@ and puts any older ones in a `More` group that loads only when the user expands
 it. When the push destination differs from the upstream, a `Pushed to
 <push destination>` section lists the commits already pushed there but not
 upstream; it starts closed in a new view and renders at most 20 rows when
-expanded. These sections are display-only (no commit navigation yet), and the
+expanded. When the upstream differs from that push destination, an `Unpulled
+from <upstream>` section lists the commits the push destination lacks; it also
+starts closed and renders at most 20 rows when expanded. The header renders a
+`Tag: <short> <tag> <subject>` line when a tag points at `HEAD`, and omits it
+otherwise. These sections are display-only (no commit navigation yet), and the
 user's fold choices survive a refresh. A repository with no baseline, a
 detached `HEAD` or no commits renders a labeled fallback header
 (`Unpushed (no upstream)`, `Unpushed (detached HEAD)`, `Unpushed (unborn branch)`,

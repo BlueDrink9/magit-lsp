@@ -71,6 +71,7 @@ fn old_parser_status() -> Status {
         head_summary: None,
         merge: None,
         push: None,
+        tag: None,
         staged: Vec::new(),
         unstaged: vec![FileEntry {
             path: "f.txt".to_string(),
@@ -92,6 +93,7 @@ fn old_parser_status() -> Status {
         stashes: Vec::new(),
         unpushed: Vec::new(),
         pushed: Vec::new(),
+        unpulled: Vec::new(),
         recent: Vec::new(),
     }
 }
@@ -255,7 +257,8 @@ fn header_shows_distinct_merge_and_push_destinations() {
 }
 
 /// UI-STATUS-HEADER A2: absent tracking/push config renders no Merge/Push
-/// values, and a detached HEAD renders no branch ref and no Merge/Push.
+/// values, an untagged HEAD renders no Tag, and a detached HEAD renders no
+/// branch ref and no Merge/Push.
 #[test]
 fn header_omits_merge_and_push_without_tracking_config() {
     let (tmp, repo) = RepoFixture::new()
@@ -275,6 +278,11 @@ fn header_omits_merge_and_push_without_tracking_config() {
     assert!(
         tree.lines.iter().all(|line| !line.starts_with("Push: ")),
         "no invented push: {:?}",
+        tree.lines
+    );
+    assert!(
+        tree.lines.iter().all(|line| !line.starts_with("Tag: ")),
+        "no invented tag: {:?}",
         tree.lines
     );
 
@@ -301,6 +309,32 @@ fn header_omits_merge_and_push_without_tracking_config() {
         "detached head misleads with no tracking: {:?}",
         detached.lines
     );
+    assert!(
+        detached.lines.iter().all(|line| !line.starts_with("Tag: ")),
+        "detached head carries no tag: {:?}",
+        detached.lines
+    );
+}
+
+/// T061 A2: a tag pointing at HEAD renders its `Tag:` line, peeling an
+/// annotated tag to the commit it names.
+#[test]
+fn header_shows_tag_when_head_is_tagged() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["tag", "-a", "v1.0", "-m", "release"]);
+    let short = tmp
+        .git(&["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    let tree = status_view::build(&repo.status().expect("status"));
+    let tag = tree
+        .lines
+        .iter()
+        .find(|line| line.starts_with("Tag: "))
+        .expect("tag line");
+    assert_eq!(tag, &format!("Tag: {short} v1.0 init"));
 }
 
 /// The early loading render carries the discovered branch, and the deferred
@@ -1513,6 +1547,102 @@ fn pushed_section_starts_closed_and_loads_a_limited_list_lazily() {
     );
 }
 
+/// T061 A1: the unpulled section renders closed in a new view, loads its
+/// capped rows when expanded, and stays empty when the baseline equals the
+/// upstream.
+#[test]
+fn unpulled_section_starts_closed_and_loads_a_limited_list_lazily() {
+    let mut fixture = RepoFixture::new();
+    for index in 0..22 {
+        fixture = fixture.commit(&format!("c{index}"), [(format!("f{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    // The upstream carries every commit; the push destination lags behind it.
+    tmp.git(&["branch", "up", "HEAD"]);
+    tmp.git(&["branch", "--set-upstream-to=up", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", "HEAD~21"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let status = repo.status().expect("status");
+    assert_eq!(status.baseline.as_deref(), Some("fork/main"));
+    assert_eq!(
+        status.unpulled.len(),
+        20,
+        "the unpulled read enforces the section limit"
+    );
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let closed = view.render(&ctx);
+    let heading = line_of(&closed, "Unpulled from up (20)");
+    assert_eq!(closed.line_nodes[heading].node, "section:unpulled");
+    assert!(
+        closed.node("section:unpulled").unwrap().children.is_empty(),
+        "a new view renders the unpulled section closed"
+    );
+    assert!(
+        closed
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("unpulled/")),
+        "a closed unpulled section has no rows"
+    );
+
+    assert!(view.set_visibility(
+        &closed,
+        Some(heading),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    let open = view.render(&ctx);
+    let rows = open
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with("unpulled/"))
+        .count();
+    assert_eq!(rows, 20, "the section limit caps the rendered rows");
+    let head_oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert!(
+        open.node(&format!("unpulled/{head_oid}")).is_some(),
+        "expanding the unpulled section renders its rows"
+    );
+    let oldest_oid = tmp.git(&["rev-parse", "HEAD~20"]).trim().to_string();
+    assert!(
+        open.node(&format!("unpulled/{oldest_oid}")).is_none(),
+        "the commit beyond the limit is not rendered"
+    );
+
+    // With no separate push destination the baseline is the upstream, so the
+    // section stays empty even when the upstream is ahead of HEAD.
+    let (plain_tmp, plain_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    plain_tmp.git(&["branch", "base", "HEAD"]);
+    plain_tmp.git(&["branch", "--set-upstream-to=base", "main"]);
+    plain_tmp.git(&["reset", "--hard", "HEAD~1"]);
+    let plain = plain_repo.status().expect("status");
+    assert_eq!(plain.baseline.as_deref(), Some("base"));
+    assert!(
+        plain.unpulled.is_empty(),
+        "equal baseline and upstream render no unpulled commits"
+    );
+    let tree = status_view::build(&plain);
+    assert!(
+        tree.lines
+            .iter()
+            .all(|line| !line.starts_with("Unpulled from ")),
+        "no phantom unpulled section: {:?}",
+        tree.lines
+    );
+}
+
 /// T060 A3: fold choices for the unpushed More group and the pushed section
 /// survive a refresh.
 #[test]
@@ -1586,6 +1716,46 @@ fn unpushed_and_pushed_fold_choices_survive_a_refresh() {
     assert!(
         refreshed.node(&format!("pushed/{head_oid}")).is_some(),
         "the expanded pushed section survives a refresh: {:?}",
+        refreshed.lines
+    );
+
+    // Unpulled: expanding the closed section is likewise kept across a refresh.
+    let mut fixture = RepoFixture::new();
+    for index in 0..4 {
+        fixture = fixture.commit(&format!("u{index}"), [(format!("h{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    tmp.git(&["branch", "up", "HEAD"]);
+    tmp.git(&["branch", "--set-upstream-to=up", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", "HEAD~3"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let closed = view.render(&ctx);
+    let heading = line_of(&closed, "Unpulled from up (3)");
+    assert!(
+        closed
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("unpulled/")),
+        "the unpulled rows start closed: {:?}",
+        closed.lines
+    );
+    assert!(view.set_visibility(
+        &closed,
+        Some(heading),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    view.on_refresh().unwrap();
+    let refreshed = view.render(&ctx);
+    let head_oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert!(
+        refreshed.node(&format!("unpulled/{head_oid}")).is_some(),
+        "the expanded unpulled section survives a refresh: {:?}",
         refreshed.lines
     );
 }
