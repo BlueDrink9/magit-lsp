@@ -147,6 +147,40 @@ fn vscode_compacts_shared_bindings_once() {
 }
 
 #[test]
+fn vscode_binds_escape_only_where_cancel_pops() {
+    const ESCAPE_SCOPES: [&str; 4] = ["menu", "select", "log.select", "rebase-todo"];
+    for profile in PROFILES {
+        let entries = manifest::vscode_entries(&manifest_for(profile));
+        let escape: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.key == "escape")
+            .collect();
+        for entry in &escape {
+            assert!(
+                ESCAPE_SCOPES.contains(&entry.scope.as_str()) && entry.binding == "common.cancel",
+                "{}: unexpected escape entry {entry:?}",
+                profile.as_str()
+            );
+        }
+        for scope in ESCAPE_SCOPES {
+            assert!(
+                escape
+                    .iter()
+                    .any(|entry| entry.scope == scope && entry.binding == "common.cancel"),
+                "{}: missing escape -> common.cancel in {scope}",
+                profile.as_str()
+            );
+        }
+        assert_eq!(
+            escape.len(),
+            ESCAPE_SCOPES.len(),
+            "{}: escape entries: {escape:?}",
+            profile.as_str()
+        );
+    }
+}
+
+#[test]
 fn contributed_vscode_payloads_are_canonical_server_commands() {
     let package: Value = serde_json::from_str(include_str!("../clients/vscode/package.json"))
         .expect("extension package is JSON");

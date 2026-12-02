@@ -213,6 +213,9 @@ pub fn vscode_entries(manifest: &Manifest) -> Vec<VscodeEntry> {
             for key in &binding.keys {
                 let chord = KeyChord::parse(key).expect("manifest keys are canonical");
                 let vscode_key = chord.to_vscode();
+                if !emit_cancel_escape(None, binding, &vscode_key) {
+                    continue;
+                }
                 let tab_context = vscode_key == "tab" || vscode_key == "shift+tab";
                 entries.push(VscodeEntry {
                     profile: profile.profile.clone(),
@@ -234,6 +237,9 @@ pub fn vscode_entries(manifest: &Manifest) -> Vec<VscodeEntry> {
                 for key in &binding.keys {
                     let chord = KeyChord::parse(key).expect("manifest keys are canonical");
                     let vscode_key = chord.to_vscode();
+                    if !emit_cancel_escape(Some(&scope.scope), binding, &vscode_key) {
+                        continue;
+                    }
                     let tab_context = vscode_key == "tab" || vscode_key == "shift+tab";
                     entries.push(VscodeEntry {
                         profile: profile.profile.clone(),
@@ -247,6 +253,23 @@ pub fn vscode_entries(manifest: &Manifest) -> Vec<VscodeEntry> {
         }
     }
     entries
+}
+
+/// Scopes where `cancel` pops something, so `escape` stays bound there.
+///
+/// Every other view leaves `escape` unbound so Vim mode and other VSCode
+/// extensions receive it; `common.cancel` still fires from `ctrl+c`.
+const CANCEL_ESCAPE_SCOPES: &[&str] = &["menu", "select", "log.select", "rebase-todo"];
+
+/// Whether the `escape` chord of `common.cancel` should be emitted for `scope`.
+///
+/// `scope` is `None` for a compacted shared entry, which covers every concrete
+/// scope at once, so `escape` is never emitted there.
+fn emit_cancel_escape(scope: Option<&str>, binding: &Binding, vscode_key: &str) -> bool {
+    if binding.command != "common.cancel" || vscode_key != "escape" {
+        return true;
+    }
+    scope.is_some_and(|scope| CANCEL_ESCAPE_SCOPES.contains(&scope))
 }
 
 /// Whether two bindings agree on the fields the VSCode emission cares about.
