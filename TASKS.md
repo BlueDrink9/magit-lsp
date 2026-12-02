@@ -2112,8 +2112,9 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
   - Prerequisite: `d966a5a` cherry-picks the `canonical-sources` editor-bridge socket-log harness fix so the A3 baseline can run.
 - [x] **STATUS-FOCUS-EXISTING — Opening status when already open should focus that buffer.** User-provided (2026-12-02). Opening the status window with it already open in another buffer should bring back that buffer; currently it does nothing.
   - Done: `d32022f`
-  - Verified: `make test-file FILE=tests/test_magit_lsp.lua` @ `faa0c2f` → `bare :Magit focuses a hidden status buffer in the current window` passes A1/A2; target still exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure recorded above.
-- [ ] **NVIM-DISCARD-ESC-FREEZE — Fix keys dead after exiting discard confirm with Escape.** User-provided (2026-12-02). Discarding a hunk then exiting the confirmation pop-up with Escape (at least in noice) prevents subsequent keys from doing anything in the buffer.
+  - Verified: `make test-file FILE=tests/test_magit_lsp.lua` @ `d32022f` → `bare :Magit focuses a hidden status buffer in the current window` passes A1/A2; target still exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure recorded above.
+- [x] **NVIM-DISCARD-ESC-FREEZE — Fix keys dead after exiting discard confirm with Escape.** User-provided (2026-12-02). Discarding a hunk then exiting the confirmation pop-up with Escape (at least in noice) prevents subsequent keys from doing anything in the buffer.
+  - Done: `509d5ef`
 - [ ] **REWORD-Q-SAVE — Fix :q while editing reword message not saving even after write.** User-provided (2026-12-02). Exiting Vim with :q while editing a reword message does not seem to save the reword, even if the buffer was saved.
 - [ ] **NVIM-CTRL-ENTER-INSERT — Make Ctrl+Enter work in insert mode to commit/confirm.** User-provided (2026-12-02). Nvim: Ctrl+Enter should also work in insert mode to commit a message/confirm.
 
