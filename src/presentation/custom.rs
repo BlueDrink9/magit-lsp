@@ -71,6 +71,7 @@ impl CustomRender {
                     Effect::VisitFile { .. } => Some("visitFile"),
                     Effect::EditDocument { .. } => Some("editDocument"),
                     Effect::Clipboard { .. } => Some("clipboard"),
+                    Effect::OpenMergeTool { .. } => Some("openMergeTool"),
                     Effect::PushView { descriptor } => {
                         #[cfg(test)]
                         {

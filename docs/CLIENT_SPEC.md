@@ -233,11 +233,12 @@ remaining fields and their accepted values are:
   undeclared placement falls back to `main` without changing the view
   descriptor identity.
 - `effects`: the optional effects the client can handle. The accepted names are
-  `visitFile`, `clipboard` and `editDocument`; core effects need no
-  declaration. An undeclared optional effect becomes a readable warning-message
-  effect. A client that omits `editDocument` cannot receive commit drafts and
-  must not enable commit commands; one that omits `visitFile` must not route
-  visit actions.
+  `visitFile`, `clipboard`, `editDocument` and `openMergeTool`; core effects
+  need no declaration. An undeclared optional effect becomes a readable
+  warning-message effect. A client that omits `editDocument` cannot receive
+  commit drafts and must not enable commit commands; one that omits `visitFile`
+  must not route visit actions; one that omits `openMergeTool` cannot open the
+  native merge tool.
 - `prompts`: the prompt kinds the client can show natively. The accepted names
   are `confirm`, `text`, `choice`, `multiChoice` and `secret`. Secret input
   needs both its kind (for example `text`) and `secret` declared; an
@@ -554,11 +555,12 @@ prompt arrives, answer with `cancelled:true`.
 ### Effects
 
 Effects serialize with camelCase `type` discriminators, for example `pushView`,
-`popView`, `focusView`, `visitFile`, `editDocument`, `passThrough`, `clipboard`,
-`message` and `quit`; not Rust enum variant names. Messages carry level and
-text, and optionally hint and detail. Visit-file uses a resolved file URI and a
-zero-based location. Rendering is not an effect. Implement each effect used by
-enabled commands, with readable errors.
+`popView`, `focusView`, `visitFile`, `editDocument`, `openMergeTool`,
+`passThrough`, `clipboard`, `message` and `quit`; not Rust enum variant names.
+Messages carry level and text, and optionally hint and detail. Visit-file uses
+a resolved file URI and a zero-based location. `openMergeTool` carries the
+repository-relative unresolved paths. Rendering is not an effect. Implement
+each effect used by enabled commands, with readable errors.
 
 ## Current real-file commit editing
 

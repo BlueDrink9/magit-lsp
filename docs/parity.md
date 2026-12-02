@@ -112,6 +112,7 @@
 | `magit-merge-squash` | `m s` | `merge.squash` | Planned R-7.1 | merge |
 | `magit-merge-dissolve` | `m d` | `merge.dissolve` | Planned R-7.1 | merge |
 | `magit-merge-abort` | `m A` | `merge.abort` | Implemented | merge |
+| `magit-git-mergetool` | `m t` | `merge.mergetool` | Implemented | merge |
 | `-` | `?` | `open.dispatch` | Implemented | merge |
 | `-` | `r` | `notes.read` | Implemented | notes |
 | `-` | `a` | `notes.add` | Implemented | notes |

@@ -78,6 +78,13 @@ pub fn definition() -> MenuDef {
                         "R-7.1",
                     ),
                     action("A", "merge.abort", "Abort merge", "magit-merge-abort", ""),
+                    action(
+                        "t",
+                        "merge.mergetool",
+                        "Open merge tool",
+                        "magit-git-mergetool",
+                        "",
+                    ),
                 ],
             ),
         ],

@@ -4,7 +4,7 @@
 // Run `make update-schema` to regenerate.
 
 /** Optional effects a client may declare in `capabilities.experimental.magit`. @type {readonly string[]} */
-const optionalEffects = Object.freeze(["visitFile", "clipboard", "editDocument"]);
+const optionalEffects = Object.freeze(["visitFile", "clipboard", "editDocument", "openMergeTool"]);
 
 /** Optional prompt kinds a client may declare in `capabilities.experimental.magit`. @type {readonly string[]} */
 const optionalPromptKinds = Object.freeze(["confirm", "text", "choice", "multiChoice", "secret"]);

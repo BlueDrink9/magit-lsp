@@ -67,6 +67,9 @@ pub enum Effect {
         mode: EditDocumentMode,
         scope: String,
     },
+    /// Open the client's native merge tool for the unresolved paths of the
+    /// merge in progress. `paths` are repository-relative unmerged paths.
+    OpenMergeTool { paths: Vec<String> },
 }
 
 impl Effect {

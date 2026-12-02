@@ -121,6 +121,8 @@ pub enum EffectKind {
     EditDocument,
     /// Open a file at a location in the client.
     VisitFile,
+    /// Open the client's native merge tool for unresolved merge paths.
+    OpenMergeTool,
 }
 
 impl EffectKind {
@@ -130,6 +132,7 @@ impl EffectKind {
             EffectKind::Clipboard => "clipboard",
             EffectKind::EditDocument => "editDocument",
             EffectKind::VisitFile => "visitFile",
+            EffectKind::OpenMergeTool => "openMergeTool",
         }
     }
 }
@@ -247,6 +250,7 @@ pub fn effect_kind(effect: &crate::protocol::Effect) -> Option<EffectKind> {
         Effect::VisitFile { .. } => Some(EffectKind::VisitFile),
         Effect::EditDocument { .. } => Some(EffectKind::EditDocument),
         Effect::Clipboard { .. } => Some(EffectKind::Clipboard),
+        Effect::OpenMergeTool { .. } => Some(EffectKind::OpenMergeTool),
         _ => None,
     }
 }
@@ -2160,6 +2164,7 @@ fn build() -> Registry {
         },
         command! { id: "merge.plain", scope: Scope::MenuAction, doc: "Merge a branch or revision", status: CommandStatus::Implemented, run: merge_plain, effects: &[] },
         command! { id: "merge.abort", scope: Scope::MenuAction, doc: "Abort the merge in progress", status: CommandStatus::Implemented, run: merge_abort, effects: &[] },
+        command! { id: "merge.mergetool", scope: Scope::MenuAction, doc: "Open the native merge tool for unresolved conflicts", status: CommandStatus::Implemented, run: merge_tool, effects: &[EffectKind::OpenMergeTool] },
         command! { id: "rebase.continue", scope: Scope::MenuAction, doc: "Continue rebase", status: CommandStatus::Implemented, run: rebase_continue, effects: &[] },
         command! { id: "rebase.skip", scope: Scope::MenuAction, doc: "Skip rebase commit", status: CommandStatus::Implemented, run: rebase_skip, effects: &[] },
         command! { id: "rebase.abort", scope: Scope::MenuAction, doc: "Abort rebase", status: CommandStatus::Implemented, run: rebase_abort, effects: &[] },
@@ -2803,6 +2808,43 @@ fn merge_abort(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         repo.merge_abort()
     })?;
     report_merge_outcome(ctx, outcome, "Aborted merge".to_string())
+}
+
+/// Open the native merge tool for the unresolved paths of the merge in progress.
+///
+/// Refuses without a merge and when the merge has no unresolved conflicts,
+/// leaving `MERGE_HEAD` and the index untouched.
+fn merge_tool(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(state) = repo.merge_state()? else {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "No merge is in progress.".to_string(),
+            hint: Some("Start a merge from the merge menu, then open the merge tool.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    };
+    if !state.conflicted {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "The merge has no unresolved conflicts.".to_string(),
+            hint: Some("Continue or abort the merge from the merge menu.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    }
+    let status = repo.status()?;
+    let mut paths: Vec<String> = status
+        .unstaged
+        .iter()
+        .filter(|file| file.status == "U")
+        .map(|file| file.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    ctx.effects.push(Effect::OpenMergeTool { paths });
+    Ok(CommandOutcome::default())
 }
 
 /// Report a merge outcome: success refreshes, a refusal keeps its hint, and a

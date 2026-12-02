@@ -143,6 +143,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `merge.absorb` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.dissolve` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.editmsg` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
+| `merge.mergetool` | menu-action | Implemented | openMergeTool | `openMergeTool` (rich clients) | Unavailable — the openMergeTool effect is not available in Plain mode | Unavailable — the openMergeTool effect is not available in Plain mode | Unavailable — the openMergeTool effect is not available in Plain mode | the openMergeTool effect is not available in Plain mode |
 | `merge.nocommit` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.plain` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `merge.preview` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |

@@ -454,6 +454,9 @@ impl PlainCapabilities {
                 EffectKind::VisitFile if !self.show_document => {
                     Some("window.showDocument.support is required")
                 }
+                EffectKind::OpenMergeTool => {
+                    Some("the openMergeTool effect is not available in Plain mode")
+                }
                 _ => None,
             };
             if let Some(reason) = reason {

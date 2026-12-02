@@ -218,6 +218,26 @@
             "scope"
           ],
           "type": "object"
+        },
+        {
+          "description": "Open the client's native merge tool for the unresolved paths of the\nmerge in progress. `paths` are repository-relative unmerged paths.",
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "openMergeTool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "paths"
+          ],
+          "type": "object"
         }
       ]
     },

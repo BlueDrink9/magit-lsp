@@ -389,6 +389,14 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
         magit_command: "magit-merge-abort".to_string(),
         local_command: "merge.abort".to_string(),
     });
+    // Magit exposes the merge tool under its run and Ediff transients, not the
+    // merge transient; this project offers it as a merge-menu action.
+    reference.push(AuditAction {
+        menu: "merge".to_string(),
+        key: "t".to_string(),
+        magit_command: "magit-git-mergetool".to_string(),
+        local_command: "merge.mergetool".to_string(),
+    });
     let expected = definition_actions();
     validate_audit(&expected, &reference).unwrap_or_else(|error| panic!("{error}"));
     let aliases = [
