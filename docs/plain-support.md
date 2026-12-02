@@ -67,7 +67,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `commit.reshelve` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.revise` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.reword` | menu-action | Implemented | editDocument | `workspace.applyEdit` | Unavailable — workspace.applyEdit is required | Available | Available | workspace.applyEdit is required |
-| `commit.reword-past` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
+| `commit.reword-past` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `commit.squash` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `common.cancel` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.confirm` | common | Implemented | — | — | Available | Available | Available | — |

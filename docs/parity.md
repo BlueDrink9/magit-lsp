@@ -23,7 +23,7 @@
 | `magit-commit-revise` | `c W` | `commit.revise` | Planned R-4.1 | commit |
 | `magit-commit-instant-fixup` | `c F` | `commit.instant-fixup` | Implemented | commit |
 | `magit-commit-instant-squash` | `c S` | `commit.instant-squash` | Implemented | commit |
-| `magit-rebase-reword-commit` | `c R` | `commit.reword-past` | Planned R-4.1 | commit |
+| `magit-rebase-reword-commit` | `c R` | `commit.reword-past` | Implemented | commit |
 | `magit-commit-autofixup` | `c x` | `commit.autofixup` | Planned R-4.1 | commit |
 | `magit-commit-absorb-modules` | `c X` | `commit.absorb-modules` | Planned R-4.1 | commit |
 | `magit-commit-absorb` | `c b` | `commit.absorb` | Implemented | commit |
