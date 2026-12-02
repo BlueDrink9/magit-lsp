@@ -822,6 +822,8 @@ pub struct Session {
     pending_selections: BTreeMap<String, PendingSelection>,
     published: PublishedViews,
     draft_owner: Option<String>,
+    /// Staged-diff companion view id per pending commit draft run.
+    draft_companions: BTreeMap<String, String>,
     /// The configured open-promise window newly opened views inherit.
     open_promise: std::time::Duration,
 }
@@ -1241,6 +1243,7 @@ impl Session {
             pending_selections: BTreeMap::new(),
             published: PublishedViews::default(),
             draft_owner: None,
+            draft_companions: BTreeMap::new(),
             open_promise: crate::status_view::OPEN_PROMISE,
         }
     }
@@ -1542,6 +1545,20 @@ impl Session {
         self.views.push(open_view);
         self.publish();
         Ok((descriptor, render))
+    }
+
+    /// Remember the staged-diff companion opened beside a pending commit draft.
+    pub fn record_draft_companion(
+        &mut self,
+        run_id: impl Into<String>,
+        view_id: impl Into<String>,
+    ) {
+        self.draft_companions.insert(run_id.into(), view_id.into());
+    }
+
+    /// Take the companion recorded for a finished draft run, if any.
+    pub fn take_draft_companion(&mut self, run_id: &str) -> Option<String> {
+        self.draft_companions.remove(run_id)
     }
 
     /// Close a view; closing one the client already closed is a no-op.

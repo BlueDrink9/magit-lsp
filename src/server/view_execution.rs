@@ -1396,6 +1396,9 @@ fn spawn_repository_operation(
                     ) {
                         Ok((descriptor, render)) => {
                             let keymap = session.keymap_notice(&descriptor.id);
+                            // Remember the companion so finishing the draft can
+                            // pop exactly this view again.
+                            session.record_draft_companion(edit_id.clone(), descriptor.id.clone());
                             companion = Some((descriptor, render, keymap));
                         }
                         Err(error) => {
@@ -1619,4 +1622,35 @@ fn spawn_repository_operation(
         tracing::warn!(%error, "failed to start the commit worker");
     }
     (pending_render, companion)
+}
+
+/// Pop the staged-diff companion a finished draft run pushed.
+///
+/// Only the view id recorded for `run_id` at the push site is closed, so a
+/// companion belonging to another draft run or another scope is never touched.
+/// The view is removed server-side before the client is told to pop it.
+pub(super) fn close_draft_companion(shared: &Shared, repo: &str, run_id: &str) {
+    let Some(handle) = shared.session(repo) else {
+        return;
+    };
+    let view_id = {
+        let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(view_id) = session.take_draft_companion(run_id) else {
+            return;
+        };
+        if let Err(error) = session.close(&view_id) {
+            tracing::warn!(%error, "failed to close the staged diff companion");
+        }
+        view_id
+    };
+    shared
+        .view_repos
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&view_id);
+    let _ = shared
+        .sender
+        .send(custom_ui(&shared.client).effects(ViewEffectsParams {
+            effects: vec![Effect::PopView { view_id }],
+        }));
 }
