@@ -33,8 +33,10 @@ SPEC_SOURCE = "  'BlueDrink9/magit-lsp',"
 FIXTURE = "lazy-install.txt"
 RUNTIME_SUBDIR = "clients/neovim"
 PLUGIN_SOURCE = ROOT / RUNTIME_SUBDIR / "lua/magit-lsp/init.lua"
-RUNTIME_HOOK = "vim.opt.rtp:append(plugin.dir .. '/clients/neovim')"
-PLUGIN_HOOK = "vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')"
+RUNTIME_HOOK = "vim.opt.rtp:append(pdir)"
+PACKADD_HOOK = "pcall(function() require('lazy.core.loader').packadd(pdir) end)"
+PLUGIN_HOOK = "vim.cmd.source(pdir .. '/plugin/magit-lsp.lua')"
+PDIR_HOOK = "local pdir = plugin.dir .. '/clients/neovim'"
 
 
 def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -73,10 +75,11 @@ def spec_violations(snippet: str) -> list[str]:
         statements = [
             line.strip() for line in hook.group(1).splitlines()
             if line.strip() and not line.strip().startswith("--")]
-        if statements != [RUNTIME_HOOK, PLUGIN_HOOK]:
+        if statements != [PDIR_HOOK, RUNTIME_HOOK, PACKADD_HOOK, PLUGIN_HOOK]:
             violations.append(
                 "documented lazy config(plugin) must append clients/neovim to "
-                f"runtimepath and source its plugin entry point, found {statements!r}")
+                "runtimepath, packadd it through the guarded lazy loader and "
+                f"source its plugin entry point, found {statements!r}")
     return violations
 
 
@@ -245,7 +248,7 @@ def validate_positive(positive: dict[str, object]) -> None:
         "pre-key lazy state is unloaded": pre["lazy_loaded"] is False,
         "pre-key client runtime is absent from runtimepath": pre["runtime_on_runtimepath"] is False,
         "checkout root ships no Neovim runtime": pre["root_runtime_present"] is False,
-        "pre-key :Magit is unavailable": pre["magit_command_available"] is False,
+        "pre-key :Magit is only lazy.nvim's cmd stub": pre["magit_command_stub"] is True,
         "lazy.nvim owns the documented key": pre["lazy_key_owner"] == "magit-lsp",
         "post-key lazy state is loaded": post["plugin_loaded"] is True,
         "plugin dir is this checkout": post["plugin_dir"] == str(ROOT),

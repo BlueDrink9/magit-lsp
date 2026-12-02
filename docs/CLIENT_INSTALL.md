@@ -162,9 +162,11 @@ and `make ui-test`/`make ui-file` drive scripted Neovim screens in tmux.
 lazy.nvim adds the plugin directory (this repository's root) to
 `'runtimepath'`; the Neovim client itself is the `clients/neovim` subdirectory.
 Add this plugin spec to your existing lazy.nvim configuration. The
-`config(plugin)` hook appends the client runtime and sources the client's plugin
-entry point; it runs when lazy.nvim loads the plugin, not during startup, so
-`:Magit` is registered without starting a session. The top-level `cmd = {
+`config(plugin)` hook appends the client runtime, asks lazy.nvim to packadd it,
+and sources the client's plugin entry point; it runs when lazy.nvim loads the
+plugin, not during startup, so `:Magit` is registered without starting a
+session. The packadd call is guarded with `pcall`, so the hook still registers
+`:Magit` when no lazy.nvim manager is present. The top-level `cmd = {
 'Magit' }` loads the plugin when `:Magit` runs; `<leader>gs` runs the setup
 callback and `<leader>gg` runs `:Magit`:
 
@@ -175,8 +177,10 @@ return {
   lazy = true,
   cmd = { 'Magit' },
   config = function(plugin)
-    vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
-    vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
+    local pdir = plugin.dir .. '/clients/neovim'
+    vim.opt.rtp:append(pdir)
+    pcall(function() require('lazy.core.loader').packadd(pdir) end)
+    vim.cmd.source(pdir .. '/plugin/magit-lsp.lua')
   end,
   keys = {
     { '<leader>gs', function()
@@ -197,7 +201,10 @@ key to focus the existing status view. `root_dir` defaults to Neovim's current
 directory; pass an explicit repository directory when needed.
 
 lazy.nvim appends the plugin directory itself, so `config(plugin)` is what makes
-`require('magit-lsp')` resolve. The same hook sources `plugin/magit-lsp.lua`,
+`require('magit-lsp')` resolve. The same hook appends `clients/neovim` and calls
+`require('lazy.core.loader').packadd(pdir)` (with `pdir = plugin.dir ..
+'/clients/neovim'`) so the client runtime's plugin files are sourced even when
+lazy.nvim's own loading path misses them, then sources `plugin/magit-lsp.lua`,
 whose idempotent loader registers `:Magit`; `cmd = { 'Magit' }` and
 `<leader>gg` therefore open status through that command, separate from the
 server argv in `setup({ cmd = ... })`, while the `<leader>gs` callback starts it

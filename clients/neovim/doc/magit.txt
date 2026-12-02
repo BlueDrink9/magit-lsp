@@ -23,10 +23,11 @@ Native package, from |init.lua| before plugins load:
     .. '/site/pack/magit/start/magit-lsp/clients/neovim')
 <
 
-lazy.nvim appends only the plugin directory, so append the client runtime and
-source this plugin's entry point in the plugin spec's `config(plugin)` hook; it
-runs when the plugin loads, not during startup.  `cmd = { 'Magit' }` loads the
-plugin on |:Magit|, and the `<leader>gg` mapping runs that command:
+lazy.nvim appends only the plugin directory, so append the client runtime,
+packadd it and source this plugin's entry point in the plugin spec's
+`config(plugin)` hook; it runs when the plugin loads, not during startup.
+`cmd = { 'Magit' }` loads the plugin on |:Magit|, and the `<leader>gg` mapping
+runs that command:
 
 >lua
   {
@@ -34,8 +35,10 @@ plugin on |:Magit|, and the `<leader>gg` mapping runs that command:
     lazy = true,
     cmd = { 'Magit' },
     config = function(plugin)
-      vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
-      vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
+      local pdir = plugin.dir .. '/clients/neovim'
+      vim.opt.rtp:append(pdir)
+      pcall(function() require('lazy.core.loader').packadd(pdir) end)
+      vim.cmd.source(pdir .. '/plugin/magit-lsp.lua')
     end,
     keys = {
       { '<leader>gs', function()
@@ -46,10 +49,12 @@ plugin on |:Magit|, and the `<leader>gg` mapping runs that command:
   },
 <
 
-The hook registers |:Magit| without starting a session; the `<leader>gs`
-callback starts status through `setup()`, and |:Magit| or `<leader>gg` opens
-status through the registered command.  The client ships its help tag index, so
-|:help| resolves `:help magit` without a `:helptags` run.
+The hook registers |:Magit| without starting a session; the packadd is wrapped
+in `pcall`, so it still registers the command when no lazy.nvim manager is
+present.  The `<leader>gs` callback starts status through `setup()`, and
+|:Magit| or `<leader>gg` opens status through the registered command.  The
+client ships its help tag index, so |:help| resolves `:help magit` without a
+`:helptags` run.
 
 ==============================================================================
 CHECKOUT LAUNCHER                                        *magit-checkout*

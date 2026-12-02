@@ -105,9 +105,15 @@ local function pre_key_audit(spec)
     not on_runtimepath(runtime),
     "pre-key oracle: the client runtime is on runtimepath before the mapping was pressed"
   )
+  -- lazy.nvim's `cmd` handler installs a stub :Magit during setup; the real
+  -- command comes only from the nested plugin entry point the documented spec
+  -- sources after loading. Accept the stub (nargs "*"), never the real command
+  -- from plugin/magit-lsp.lua (nargs "?").
+  local magit_command = vim.api.nvim_get_commands({})["Magit"]
+  local magit_stub = magit_command == nil or magit_command.nargs == "*"
   check(
-    vim.fn.exists(":Magit") == 0,
-    "pre-key oracle: :Magit was registered before the manager loaded the plugin"
+    magit_stub,
+    "pre-key oracle: the real :Magit was registered before the manager loaded the plugin"
   )
   local root_runtime = vim.fn.isdirectory(checkout .. "/lua") == 1
     or vim.fn.isdirectory(checkout .. "/plugin") == 1
@@ -121,7 +127,7 @@ local function pre_key_audit(spec)
     lazy_loaded = plugin._.loaded ~= nil,
     runtime_on_runtimepath = on_runtimepath(runtime),
     root_runtime_present = root_runtime,
-    magit_command_available = vim.fn.exists(":Magit") == 2,
+    magit_command_stub = magit_stub,
     mapping = {
       lhs = mapping.lhs,
       mode = mapping.mode,
