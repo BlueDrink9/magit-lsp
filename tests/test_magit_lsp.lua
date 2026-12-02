@@ -2927,6 +2927,14 @@ T["descriptor queues, deferred renders and resync preserve client identity and t
     RECOVERED = { mode = A.mode, editable = vim.bo[A.buf].modifiable,
       text = A.lines, version = A.version, other = B.lines,
       deferred = next(VIEW.deferred_render) == nil }
+    -- A wire line may embed newlines; every write path splits them into
+    -- separate buffer lines instead of letting nvim_buf_set_lines reject it.
+    VIEW.apply_render({ viewId = 'same', version = 6, mode = 'interactive',
+      text = { 'head', 'two\nlines', 'tail' } }, 101)
+    SPLIT_TEXT = { text = A.lines, version = A.version }
+    VIEW.apply_render({ viewId = 'same', version = 7, baseVersion = 6, mode = 'interactive',
+      edits = { { startLine = 1, endLine = 2, lines = { 'x\r\ny' } } } }, 101)
+    SPLIT_EDITS = { text = A.lines, version = A.version }
     VIEW.close(A.key)
     INDEPENDENT_CLOSE = VIEW.views[A.key] == nil and VIEW.views[B.key] == B
     vim.api.nvim_buf_delete(B.buf, { force = true })
@@ -2964,6 +2972,14 @@ T["descriptor queues, deferred renders and resync preserve client identity and t
     other = { "second" },
     deferred = true,
   })
+  MiniTest.expect.equality(child.lua_get("SPLIT_TEXT"), {
+    text = { "head", "two", "lines", "tail" },
+    version = 6,
+  })
+  MiniTest.expect.equality(child.lua_get("SPLIT_EDITS"), {
+    text = { "head", "x", "y", "lines", "tail" },
+    version = 7,
+  })
   local acks = child.lua_get("ACKS")
   table.sort(acks, function(a, b)
     return a[1] < b[1] or (a[1] == b[1] and a[3] < b[3])
@@ -2973,6 +2989,8 @@ T["descriptor queues, deferred renders and resync preserve client identity and t
     { 101, "same", 2 },
     { 101, "same", 4 },
     { 101, "same", 5 },
+    { 101, "same", 6 },
+    { 101, "same", 7 },
     { 202, "same", 1 },
   })
   MiniTest.expect.equality(child.lua_get("INDEPENDENT_CLOSE and CLEAN"), true)

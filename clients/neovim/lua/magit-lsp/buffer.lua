@@ -100,6 +100,24 @@ function M.rename(buf, name)
   pcall(vim.api.nvim_buf_set_name, buf, name)
 end
 
+--- Append `line` to `out`, splitting it wherever it embeds a newline.
+--- `nvim_buf_set_lines` rejects any item still containing `\r` or `\n`, so a
+--- wire line that carries one becomes several buffer lines, empty ones kept.
+---@param line string
+---@param out string[]
+local function split_line(line, out)
+  local start = 1
+  while true do
+    local index = line:find("[\r\n]", start)
+    if not index then
+      out[#out + 1] = line:sub(start)
+      return
+    end
+    out[#out + 1] = line:sub(start, index - 1)
+    start = line:sub(index, index + 1) == "\r\n" and index + 2 or index + 1
+  end
+end
+
 --- The only writer of a view buffer.
 ---@param buf integer
 ---@param start integer 0-based first line
@@ -108,7 +126,11 @@ end
 ---@param text_mode boolean whether the user currently owns the buffer
 function M.set_lines(buf, start, finish, lines, text_mode)
   vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_set_lines(buf, start, finish, false, lines)
+  local normalized = {}
+  for _, line in ipairs(lines) do
+    split_line(line, normalized)
+  end
+  vim.api.nvim_buf_set_lines(buf, start, finish, false, normalized)
   vim.bo[buf].modified = false
   -- A stray render in text mode must not take the buffer back from the user.
   vim.bo[buf].modifiable = text_mode == true
