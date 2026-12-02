@@ -389,6 +389,36 @@ fn branch_checkout_variants_keep_their_identities_and_statuses() {
         );
     }
 
+    // Rendering at both width profiles keeps each variant's key, label and
+    // rendered status token, not only the static definition and built menu.
+    for cols in [60u32, 140] {
+        let tree = menus::named("branch")
+            .expect("branch menu")
+            .render(Viewport { cols, rows: 30 });
+        for (key, label, token_type) in [
+            ("c", "checkout new branch", "heading"),
+            ("n", "new branch", "heading"),
+            ("w", "checkout new worktree", "muted"),
+            ("W", "new worktree", "muted"),
+        ] {
+            let needle = format!("  {key}  {label}");
+            let line = tree
+                .lines
+                .iter()
+                .position(|line| line.contains(&needle))
+                .unwrap_or_else(|| panic!("{key} renders at {cols} cols: {:?}", tree.lines));
+            let start =
+                tree.lines[line].find(&needle).expect("item text") + needle.len() - label.len();
+            assert!(
+                tree.tokens.iter().any(|token| token.line == line
+                    && token.start == start
+                    && token.length == label.len()
+                    && token.token_type == token_type),
+                "{key} label token {token_type} at {cols} cols"
+            );
+        }
+    }
+
     // Through the open menu `c` still dispatches while `w`/`W` stay guarded.
     let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
