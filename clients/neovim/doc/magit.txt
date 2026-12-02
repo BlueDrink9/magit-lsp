@@ -25,18 +25,31 @@ Native package, from |init.lua| before plugins load:
 
 lazy.nvim appends only the plugin directory, so append the client runtime and
 source this plugin's entry point in the plugin spec's `config(plugin)` hook; it
-runs when the plugin loads, not during startup:
+runs when the plugin loads, not during startup.  `cmd = { 'Magit' }` loads the
+plugin on |:Magit|, and the `<leader>gg` mapping runs that command:
 
 >lua
-  config = function(plugin)
-    vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
-    vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
-  end,
+  {
+    'BlueDrink9/magit-lsp',
+    lazy = true,
+    cmd = { 'Magit' },
+    config = function(plugin)
+      vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
+      vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
+    end,
+    keys = {
+      { '<leader>gs', function()
+        require('magit-lsp').setup()
+      end, desc = 'Git status' },
+      { '<leader>gg', '<cmd>Magit<CR>', desc = 'Git status' },
+    },
+  },
 <
 
-The hook registers |:Magit| without starting a session; the key callback opens
-status.  The client ships its help tag index, so |:help| resolves `:help magit`
-without a `:helptags` run.
+The hook registers |:Magit| without starting a session; the `<leader>gs`
+callback starts status through `setup()`, and |:Magit| or `<leader>gg` opens
+status through the registered command.  The client ships its help tag index, so
+|:help| resolves `:help magit` without a `:helptags` run.
 
 ==============================================================================
 CHECKOUT LAUNCHER                                        *magit-checkout*

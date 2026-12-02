@@ -164,14 +164,16 @@ lazy.nvim adds the plugin directory (this repository's root) to
 Add this plugin spec to your existing lazy.nvim configuration. The
 `config(plugin)` hook appends the client runtime and sources the client's plugin
 entry point; it runs when lazy.nvim loads the plugin, not during startup, so
-`:Magit` is registered without starting a session. Only the key callback opens
-status:
+`:Magit` is registered without starting a session. The top-level `cmd = {
+'Magit' }` loads the plugin when `:Magit` runs; `<leader>gs` runs the setup
+callback and `<leader>gg` runs `:Magit`:
 
 ```lua
 -- lazy.nvim plugin spec
 return {
   'BlueDrink9/magit-lsp',
   lazy = true,
+  cmd = { 'Magit' },
   config = function(plugin)
     vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
     vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
@@ -184,20 +186,23 @@ return {
         profile = 'vim',
       })
     end, desc = 'Git status' },
+    { '<leader>gg', '<cmd>Magit<CR>', desc = 'Git status (Magit command)' },
   },
 }
 ```
 
-Launch inside a Git repository, press `<leader>gs`, and expand a changed file
-with Tab. `g r` refreshes status in the `vim` profile. Repeat the key to focus
-the existing status view. `root_dir` defaults to Neovim's current directory;
-pass an explicit repository directory when needed.
+Launch inside a Git repository, press `<leader>gs` (or `<leader>gg`), and expand
+a changed file with Tab. `g r` refreshes status in the `vim` profile. Repeat the
+key to focus the existing status view. `root_dir` defaults to Neovim's current
+directory; pass an explicit repository directory when needed.
 
 lazy.nvim appends the plugin directory itself, so `config(plugin)` is what makes
 `require('magit-lsp')` resolve. The same hook sources `plugin/magit-lsp.lua`,
-whose idempotent loader registers `:Magit`; the documented key callback still
-opens status. The client `doc/` directory is on the runtimepath after the hook,
-so `:h magit` works once help tags exist.
+whose idempotent loader registers `:Magit`; `cmd = { 'Magit' }` and
+`<leader>gg` therefore open status through that command, separate from the
+server argv in `setup({ cmd = ... })`, while the `<leader>gs` callback starts it
+through `setup()`. The client `doc/` directory is on the runtimepath after the
+hook, so `:h magit` works once help tags exist.
 
 Server discovery, if `cmd` is omitted: explicit `cmd` (an argv list) takes
 precedence, then `$MAGIT_LSP_BIN` (one executable path), the plugin checkout's

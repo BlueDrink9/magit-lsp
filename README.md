@@ -61,6 +61,31 @@ and:
 :lua require('magit-lsp').setup()
 ```
 
+With lazy.nvim the plugin directory (the checkout root) is on the
+`'runtimepath'`, not the client: the spec appends `clients/neovim` itself.
+`cmd = { 'Magit' }` loads the plugin on `:Magit`, and `<leader>gg` maps to that
+command:
+
+```lua
+-- lazy.nvim: the checkout root is not a Neovim runtime.
+{
+  'BlueDrink9/magit-lsp',
+  lazy = true,
+  cmd = { 'Magit' },
+  config = function(plugin)
+    vim.opt.rtp:append(plugin.dir .. '/clients/neovim')
+    vim.cmd.source(plugin.dir .. '/clients/neovim/plugin/magit-lsp.lua')
+  end,
+  keys = {
+    { '<leader>gg', '<cmd>Magit<CR>', desc = 'Git status' },
+  },
+}
+```
+
+The `config` hook sources the client's plugin entry so `:Magit` exists;
+[client installation](docs/CLIENT_INSTALL.md) has the full spec, whose
+`<leader>gs` callback starts status through `setup()`.
+
 To install it properly with native-package and lazy.nvim, see
 [client installation](docs/CLIENT_INSTALL.md). Once loaded, `:h magit` covers
 the rest.
