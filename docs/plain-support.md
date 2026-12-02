@@ -102,11 +102,11 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `diff.staged` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.unstaged` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.worktree` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
-| `fetch.all` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `fetch.all` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `fetch.branch` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.configure` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `fetch.from-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `fetch.from-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `fetch.from-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `fetch.from-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `fetch.modules` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.refspec` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
