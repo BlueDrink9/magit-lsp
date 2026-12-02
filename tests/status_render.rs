@@ -776,12 +776,67 @@ fn node_ids_survive_a_hunk_shifting_lines() {
 
 #[test]
 fn tokens_cover_sections_files_hunks_and_diff_lines() {
-    let (_tmp, repo) = RepoFixture::new()
+    let (tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("h.txt", TEN_LINES)])
         .staged_file("g.txt", "a\nb\n")
         .modify_standard()
         .build();
+    tmp.git(&["branch", "other", "HEAD~1"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
     let tree = status_view::build(&repo.status().expect("status"));
+
+    // Each header line tiles a `heading` label with a `muted` remainder, so
+    // Neovim colours the head/header bits through the shared legend.
+    assert_eq!(
+        tree.lines[0],
+        head_line(&tmp, "main", "second"),
+        "head line text is unchanged: {:?}",
+        tree.lines
+    );
+    for (prefix, label) in [("Head: ", "Head"), ("Merge: ", "Merge"), ("Push: ", "Push")] {
+        let line = tree
+            .lines
+            .iter()
+            .position(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} line: {:?}", tree.lines));
+        assert!(has_token(&tree, line, 0, label.len(), "heading"));
+        assert!(has_token(
+            &tree,
+            line,
+            label.len(),
+            tree.lines[line].len() - label.len(),
+            "muted"
+        ));
+    }
+    // The early loading render's branch-only `Head:` line shares the same
+    // tokenization path.
+    let (_loading_tmp, loading_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let mut loading = StatusView::loading_with_branch(loading_repo, "main");
+    let loading_tree = loading.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    let loading_head = line_of(&loading_tree, "Head: main");
+    assert!(has_token(
+        &loading_tree,
+        loading_head,
+        0,
+        "Head".len(),
+        "heading"
+    ));
+    assert!(has_token(
+        &loading_tree,
+        loading_head,
+        "Head".len(),
+        "Head: main".len() - "Head".len(),
+        "muted"
+    ));
 
     let section_line = line_of(&tree, "Unstaged changes (1)");
     assert!(has_token(
