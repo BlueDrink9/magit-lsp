@@ -149,9 +149,11 @@ profiles; set filters before choosing an action.
 | `- g`, `- d` | Toggle graph and ref decorations |
 
 Filters compose with each supported history variant. Other displayed log menu
-entries remain planned, including reflogs, other/related revisions and matching
-refs. In a normal log, `/` and motion keys stay native to Neovim; `q` returns to
-the caller. No new revision or reflog view is implied by these variants.
+entries remain planned, including reflog object lists, other/related revisions and
+matching refs. In a normal log, `/` and motion keys stay native to Neovim; `q`
+returns to the caller, and `Enter` (`common.confirm`) on a commit row opens its
+revision view. The refs, reflog and line-history views share the `refs` scope and
+open the revision view from their commit rows the same way.
 
 #### 5.4.2 Branch menu: supported subset
 
