@@ -104,13 +104,14 @@
 | `-` | `=a` | `-` | Implemented | merge |
 | `-` | `-S` | `-` | Implemented | merge |
 | `-` | `-s` | `-` | Implemented | merge |
-| `magit-merge-plain` | `m m` | `merge.plain` | Planned R-7.1 | merge |
+| `magit-merge-plain` | `m m` | `merge.plain` | Implemented | merge |
 | `magit-merge-editmsg` | `m e` | `merge.editmsg` | Planned R-7.1 | merge |
 | `magit-merge-nocommit` | `m n` | `merge.nocommit` | Planned R-7.1 | merge |
 | `magit-merge-absorb` | `m a` | `merge.absorb` | Planned R-7.1 | merge |
 | `magit-merge-preview` | `m p` | `merge.preview` | Planned R-7.1 | merge |
 | `magit-merge-squash` | `m s` | `merge.squash` | Planned R-7.1 | merge |
 | `magit-merge-dissolve` | `m d` | `merge.dissolve` | Planned R-7.1 | merge |
+| `magit-merge-abort` | `m A` | `merge.abort` | Implemented | merge |
 | `-` | `?` | `open.dispatch` | Implemented | merge |
 | `-` | `r` | `notes.read` | Implemented | notes |
 | `-` | `a` | `notes.add` | Implemented | notes |

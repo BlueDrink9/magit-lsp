@@ -139,11 +139,12 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `log.wiplog-worktree` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `menu.reset-args` | menu | Implemented | — | — | Available | Available | Available | — |
 | `menu.save-args` | menu | Implemented | — | — | Available | Available | Available | — |
+| `merge.abort` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `merge.absorb` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.dissolve` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.editmsg` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.nocommit` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
-| `merge.plain` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
+| `merge.plain` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `merge.preview` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.squash` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `notes.add` | menu-action | Implemented | — | — | Available | Available | Available | — |
