@@ -1581,16 +1581,12 @@ fn spawn_repository_operation(
                     messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
                 }
                 Err(error) => {
-                    if !shared.closing.load(Ordering::SeqCst) {
-                        match refresh_pending_views(&shared, &repo) {
-                            Ok(renders) => for render in renders {
-                                if let Some(message) = deliver_render(&shared, render) {
-                                    messages.push(message);
-                                }
-                            },
-                            Err(refresh_error) => report_pending_refresh_error(&shared, refresh_error),
-                        }
-                    }
+                    // A failed operation left the repository unchanged, so the
+                    // open views are still accurate: re-reading every view here
+                    // only delays the abort feedback (seconds once several
+                    // companions are open). Withheld watcher renders still land
+                    // below, and the next ordinary refresh drops the pending
+                    // draft row now that its run has finished.
                     messages.extend(flush_deferred_renders(&shared, &repo));
                     let effects = errors::effects_for_result(Err(error)).unwrap_or_else(|error| {
                         vec![Effect::message(MessageLevel::Error, error.to_string())]
