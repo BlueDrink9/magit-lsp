@@ -139,7 +139,17 @@ local function open_status(session)
     traceId = trace_id,
   }, function(descriptor, err)
     if not descriptor then
-      vim.notify("magit-lsp open failed: " .. error_message(err), vim.log.levels.ERROR)
+      -- Keep the server's raw output, like an invoke failure does, so the
+      -- summary in the notification stays short but the reason is retrievable.
+      local detail = type(err) == "table" and err.data and err.data.detail or nil
+      if view.host.set_error_detail then
+        view.host.set_error_detail(detail)
+      end
+      local message = "magit-lsp open failed: " .. error_message(err)
+      if detail then
+        message = message .. " (see :MagitLspErrorDetail for the full output)"
+      end
+      vim.notify(message, vim.log.levels.ERROR)
       return
     end
     local record = view.open(descriptor, {
