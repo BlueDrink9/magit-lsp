@@ -133,9 +133,27 @@ async function verifySemanticRoles({
     assert(entry, `no server ${type} token covers the expected diff text ${needle}`);
     return entry;
   };
+  // The hint bar and the Head header are distinct server roles, not text the
+  // client styles itself, so they must not resolve to the hunk roles.
+  const hint = pick("muted", "dispatch");
+  const head = pick("heading", "Head:");
+  assert.notEqual(hint.type, "added");
+  assert.notEqual(hint.type, "removed");
+  assert.notEqual(head.type, "added");
+  assert.notEqual(head.type, "removed");
+  const headMuted = entries.find(
+    (candidate) =>
+      candidate.type === "muted" &&
+      candidate.line === head.line &&
+      candidate.start >= head.start + head.length,
+  );
+  assert(headMuted, "the Head header has no muted ref/subject remainder token");
   const wanted = [
     { role: "added", entry: pick("added", "+replacement"), content: "replacement" },
     { role: "removed", entry: pick("removed", "-original"), content: "original" },
+    { role: "hint", entry: hint, content: "dispatch" },
+    { role: "head", entry: head, content: "Head" },
+    { role: "head-muted", entry: headMuted, content: "master" },
   ].map(({ role, entry, content }) => {
     const lineText = lines[entry.line] || "";
     const offset = lineText.indexOf(content);
@@ -190,7 +208,8 @@ async function verifySemanticRoles({
           className: cell && cell.element.className,
           color: cellStyle && cellStyle.color,
           backgroundColor: cellStyle && cellStyle.backgroundColor,
-          fontWeight: cellStyle && cellStyle.fontWeight };
+          fontWeight: cellStyle && cellStyle.fontWeight,
+          fontStyle: cellStyle && cellStyle.fontStyle };
       });
       return {
         defaultColor: style && style.color,
@@ -228,6 +247,37 @@ async function verifySemanticRoles({
     byRole.removed.color,
     `added and removed content share foreground ${byRole.added.color}`,
   );
+  const channels = (value) => {
+    const match = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(value || "");
+    assert(match, `unexpected computed foreground ${value}`);
+    return match.slice(1, 4).map(Number);
+  };
+  const [addedR, addedG, addedB] = channels(byRole.added.color);
+  assert(addedG > addedR && addedG > addedB, `added content is not green: ${byRole.added.color}`);
+  const [removedR, removedG, removedB] = channels(byRole.removed.color);
+  assert(
+    removedR > removedG && removedR > removedB,
+    `removed content is not red: ${byRole.removed.color}`,
+  );
+  // The helper bar and header line carry the muted role; the default theme
+  // resolves it to a distinct foreground, so neither is plain body text.
+  for (const role of ["hint", "head-muted"]) {
+    const token = byRole[role];
+    assert(token.found, `${role} token line is not rendered`);
+    assert(token.cellFound, `${role} content cell is not rendered`);
+    assert.equal(token.text, token.content, `${role} cell does not hold the expected content`);
+    assert(
+      token.color !== measured.defaultColor,
+      `${role} cell merely inherited the default foreground ${token.color}`,
+    );
+    assert.notEqual(token.color, byRole.added.color, `${role} shares the added foreground`);
+    assert.notEqual(token.color, byRole.removed.color, `${role} shares the removed foreground`);
+  }
+  assert.equal(
+    byRole["head-muted"].color,
+    byRole.hint.color,
+    "the helper bar and Head remainder do not share the muted role's foreground",
+  );
 
   const checkpointPath = checkpoint("t028-semantic-roles.json");
   const after = fixtureSnapshot(repo);
@@ -251,21 +301,47 @@ async function verifySemanticRoles({
         expectedDiff: ["-original", "+replacement", "tracked.txt"],
         measured,
         assertions: {
-          rolesPresent: ["added", "removed"],
+          rolesPresent: ["added", "removed", "hint", "head", "head-muted"],
           addedColor: byRole.added.color,
           removedColor: byRole.removed.color,
+          hintColor: byRole.hint.color,
+          headColor: byRole.head.color,
+          headMutedColor: byRole["head-muted"].color,
           distinct: byRole.added.color !== byRole.removed.color,
+          addedGreen: addedG > addedR && addedG > addedB,
+          removedRed: removedR > removedG && removedR > removedB,
+          hintDistinct:
+            byRole.hint.color !== measured.defaultColor &&
+            byRole.hint.color !== byRole.added.color &&
+            byRole.hint.color !== byRole.removed.color,
+          headerMutedDistinct:
+            byRole["head-muted"].color !== measured.defaultColor &&
+            byRole["head-muted"].color !== byRole.added.color &&
+            byRole["head-muted"].color !== byRole.removed.color,
           defaultColor: measured.defaultColor,
+        },
+        catppuccinMocha: {
+          kind: "scope-level from the official compiled theme, not rendered natively",
+          source: "https://unpkg.com/@catppuccin/vscode/themes/mocha.json",
+          resolved: {
+            added: { scope: "markup.inserted.diff", foreground: "#a6e3a1" },
+            removed: { scope: "markup.deleted.diff", foreground: "#f38ba8" },
+            muted: { scope: "comment", foreground: "#9399b2", fontStyle: "italic" },
+          },
         },
         fixture: { before, after, unchanged: true },
         checkpoints: [checkpointPath],
         limitations:
           "One default dark scheme (Default Dark Modern) on the real Linux " +
-          "VSCode host; no theme matrix or scheme transition. Foregrounds are computed " +
-          "CSS colours of the rendered content cells, not screenshots. Process cleanup " +
-          "evidence covers only processes whose command lines name the isolated " +
-          "profile/workspace paths; the shared-build server and an extension host " +
-          "without those paths are a blind spot that check cannot observe.",
+          "VSCode host; no theme matrix or scheme transition. Catppuccin is not " +
+          "installed in the isolated VSCode profile, so its data point resolves the " +
+          "generated markup.inserted.diff / markup.deleted.diff / comment scopes " +
+          "against the official compiled theme instead of rendering it natively. " +
+          "Foregrounds are computed CSS colours of the rendered content cells, not " +
+          "screenshots. Process cleanup evidence covers only processes whose command " +
+          "lines name the isolated profile/workspace paths; the shared-build server " +
+          "and an extension host without those paths are a blind spot that check " +
+          "cannot observe.",
       },
       null,
       2,
@@ -274,7 +350,8 @@ async function verifySemanticRoles({
   await settle(100);
   console.log(
     `PASS native T028 semantic roles: added ${byRole.added.color}, ` +
-      `removed ${byRole.removed.color}; fixture unchanged; ${evidencePath}`,
+      `removed ${byRole.removed.color}, hint ${byRole.hint.color}, ` +
+      `Head remainder ${byRole["head-muted"].color}; fixture unchanged; ${evidencePath}`,
   );
 }
 

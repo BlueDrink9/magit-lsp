@@ -1,8 +1,8 @@
 [
   {"name":"heading","group":"Title","scope":"entity.name.section"},
   {"name":"muted","group":"Comment","scope":"comment"},
-  {"name":"added","group":"Added","scope":"markup.inserted"},
-  {"name":"removed","group":"Removed","scope":"markup.deleted"},
+  {"name":"added","group":"Added","scope":"markup.inserted.diff"},
+  {"name":"removed","group":"Removed","scope":"markup.deleted.diff"},
   {"name":"changed","group":"Changed","scope":"markup.changed"},
   {"name":"path","group":"Directory","scope":"entity.name.filename"},
   {"name":"identifier","group":"Identifier","scope":"entity.name"},

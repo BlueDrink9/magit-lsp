@@ -495,6 +495,12 @@ async function run() {
     assert.equal(editor.document.languageId, "magit");
     const uri = editor.document.uri;
     await waitFor(() => renderedLines.has(uri.authority), "first server render");
+    // The interactive opening streams a loading render before the acquired
+    // status body arrives; wait for the body instead of racing that render.
+    await waitFor(() => {
+      const render = (renderedLines.get(uri.authority) || []).join("\n");
+      return render.includes("tracked.txt") && editor.document.getText() === render;
+    }, "first complete status render");
     const first = editor.document.getText();
     const firstRender = (renderedLines.get(uri.authority) || []).join("\n");
     assert(firstRender.trim().length > 0, "first server render was empty");

@@ -17,8 +17,8 @@ table is [`src/semantic_roles.json`](../src/semantic_roles.json).
 | --- | --- | --- | --- |
 | `heading` | Section, menu and log titles | `Title` | `entity.name.section` |
 | `muted` | Counts, metadata and disabled menu rows | `Comment` | `comment` |
-| `added` | Added lines and content | `Added` | `markup.inserted` |
-| `removed` | Removed lines and content | `Removed` | `markup.deleted` |
+| `added` | Added lines and content | `Added` | `markup.inserted.diff` |
+| `removed` | Removed lines and content | `Removed` | `markup.deleted.diff` |
 | `changed` | Modified lines and renames | `Changed` | `markup.changed` |
 | `path` | File paths | `Directory` | `entity.name.filename` |
 | `identifier` | Commit hashes | `Identifier` | `entity.name` |

@@ -658,7 +658,8 @@ scheme. T028 specifies role-based resolved-style tests; this design is intended.
   so users can override and colour schemes apply. Never set `fg`/`bg` directly.
 - **VSCode:** contribute `semanticTokenTypes` (with `superType` where one
   fits) and `semanticTokenScopes` mapping each type to TextMate scopes
-  (`markup.inserted`, `markup.deleted`, …) so any theme colours it (verify exact
+  (`markup.inserted.diff`, `markup.deleted.diff`, …) so any theme colours it
+  (verify exact
   contribution points when implementing).
 - Prefer **foreground** colours (works with all themes). Full-line background
   tinting for added/removed lines is an optional later extra (client option),
@@ -679,8 +680,8 @@ of its own.
 | --- | --- | --- |
 | `heading` | `Title` | `entity.name.section` |
 | `muted` | `Comment` | `comment` |
-| `added` | `Added` | `markup.inserted` |
-| `removed` | `Removed` | `markup.deleted` |
+| `added` | `Added` | `markup.inserted.diff` |
+| `removed` | `Removed` | `markup.deleted.diff` |
 | `changed` | `Changed` | `markup.changed` |
 | `path` | `Directory` | `entity.name.filename` |
 | `identifier` | `Identifier` | `entity.name` |

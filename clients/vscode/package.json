@@ -130,10 +130,10 @@
             "comment"
           ],
           "added": [
-            "markup.inserted"
+            "markup.inserted.diff"
           ],
           "removed": [
-            "markup.deleted"
+            "markup.deleted.diff"
           ],
           "changed": [
             "markup.changed"
