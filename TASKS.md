@@ -2060,7 +2060,8 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
 
 - [x] **VSCODE-README-SPLIT — Split VS Code client readme into marketplace user readme and developer doc.** User-provided (2026-12-02). The extension readme should be user-facing (marketplace page, inspired by primary project README); migrate developer content into a development file in `clients/vscode/`. Do the same for the Neovim client if it has a readme. Include instructions for sending/binding custom commands and for pulling existing fold commands.
   - Done: `b7820b6`
-- [ ] **VSCODE-HUNK-COLOURS — Colour/format VS Code hunks green-red and differentiate header/helper bar.** User-provided (2026-12-02). Hunks currently unformatted/uncoloured (possibly semantic-highlight limitation); want standard green/red colouring. Also format the top header/key-helper bar (italics, grey colour and/or underline) to differentiate it.
+- [x] **VSCODE-HUNK-COLOURS — Colour/format VS Code hunks green-red and differentiate header/helper bar.** User-provided (2026-12-02). Hunks currently unformatted/uncoloured (possibly semantic-highlight limitation); want standard green/red colouring. Also format the top header/key-helper bar (italics, grey colour and/or underline) to differentiate it.
+  - Done: `f209188`
 - [ ] **VSCODE-FOLD-TAB — Fix default fold key (tab) in VS Code client.** User-provided (2026-12-02). Even the default fold key (tab) does not work.
 - [ ] **VSCODE-PROCESS-LOG-EMPTY — Fix blank process log and unhelpful commit-failed message.** User-provided (2026-12-02). Process log is blank; creating a commit says only "commit failed" (e.g. nothing staged) with no detail, no hint to check the log, and the log itself is empty.
 - [ ] **VSCODE-DEFAULT-OPEN-KEY — Provide default keybinding to open status view (Edamagit-like).** User-provided (2026-12-02). Think about creating a default key binding similar to Edamagit for opening the status view.
