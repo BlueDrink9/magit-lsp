@@ -3,7 +3,9 @@ use magit_lsp_test_support as common;
 use common::{git, write};
 use common::{message_texts, RepoFixture, TestSession, WIDE_VIEWPORT};
 use magit_lsp::config::Profile;
-use magit_lsp::git::GitRepo;
+use magit_lsp::git::{
+    CherryPickState, ConflictState, GitRepo, MergeState, RebaseState, RevertState,
+};
 use tempfile::TempDir;
 
 fn repo() -> TempDir {
@@ -56,14 +58,26 @@ fn real_operations_distinguish_rebase_cherry_pick_revert_and_am() {
     git(dir.path(), &["checkout", "main"]);
     failed_git(dir.path(), &["cherry-pick", &topic_commit]);
     assert_eq!(repo.rebase_state().unwrap(), None);
+    assert_eq!(
+        repo.cherry_pick_state().unwrap(),
+        Some(CherryPickState { conflicted: true })
+    );
+    assert_eq!(repo.revert_state().unwrap(), None);
     git(dir.path(), &["cherry-pick", "--abort"]);
+    assert_eq!(repo.cherry_pick_state().unwrap(), None);
 
     write(&dir.path().join("file"), "later\n");
     git(dir.path(), &["commit", "-am", "later"]);
     failed_git(dir.path(), &["revert", "--no-edit", &main_commit]);
     assert!(dir.path().join(".git/REVERT_HEAD").exists());
     assert_eq!(repo.rebase_state().unwrap(), None);
+    assert_eq!(
+        repo.revert_state().unwrap(),
+        Some(RevertState { conflicted: true })
+    );
+    assert_eq!(repo.cherry_pick_state().unwrap(), None);
     git(dir.path(), &["revert", "--abort"]);
+    assert_eq!(repo.revert_state().unwrap(), None);
 
     let patch = std::process::Command::new("git")
         .args(["format-patch", "--stdout", "main..topic"])
@@ -75,6 +89,138 @@ fn real_operations_distinguish_rebase_cherry_pick_revert_and_am() {
     failed_git(dir.path(), &["am", "patch"]);
     assert_eq!(repo.rebase_state().unwrap(), None);
     git(dir.path(), &["am", "--abort"]);
+}
+
+#[test]
+fn paused_owner_attributes_one_operation_and_leaves_am_unattributed() {
+    let dir = repo();
+    conflicting_history(dir.path());
+    let main_commit = git(dir.path(), &["rev-parse", "main"]).trim().to_owned();
+    let topic_commit = git(dir.path(), &["rev-parse", "topic"]).trim().to_owned();
+    let repo = GitRepo::open(dir.path()).unwrap();
+    assert_eq!(repo.paused_state().unwrap(), None);
+
+    git(dir.path(), &["checkout", "topic"]);
+    failed_git(dir.path(), &["rebase", "main"]);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::Rebase(RebaseState { conflicted: true }))
+    );
+    git(dir.path(), &["rebase", "--abort"]);
+
+    git(dir.path(), &["checkout", "main"]);
+    failed_git(dir.path(), &["merge", "topic"]);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::Merge(MergeState { conflicted: true }))
+    );
+    git(dir.path(), &["merge", "--abort"]);
+
+    failed_git(dir.path(), &["cherry-pick", &topic_commit]);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::CherryPick(CherryPickState {
+            conflicted: true
+        }))
+    );
+    git(dir.path(), &["cherry-pick", "--abort"]);
+
+    write(&dir.path().join("file"), "later\n");
+    git(dir.path(), &["commit", "-am", "later"]);
+    failed_git(dir.path(), &["revert", "--no-edit", &main_commit]);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::Revert(RevertState { conflicted: true }))
+    );
+    git(dir.path(), &["revert", "--abort"]);
+
+    let patch = std::process::Command::new("git")
+        .args(["format-patch", "--stdout", "main..topic"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(patch.status.success());
+    std::fs::write(dir.path().join("patch"), patch.stdout).unwrap();
+    failed_git(dir.path(), &["am", "patch"]);
+    assert_eq!(repo.paused_state().unwrap(), None);
+    assert_eq!(repo.rebase_state().unwrap(), None);
+    git(dir.path(), &["am", "--abort"]);
+}
+
+#[test]
+fn status_view_surfaces_paused_sequencer_owner_with_conflict_flag() {
+    let dir = repo();
+    conflicting_history(dir.path());
+    let topic_commit = git(dir.path(), &["rev-parse", "topic"]).trim().to_owned();
+    git(dir.path(), &["checkout", "main"]);
+    let mut test = TestSession::new(dir.path().to_string_lossy(), Profile::Standard);
+    test.open_status_view(WIDE_VIEWPORT);
+    assert!(test.tree().node("section:cherry-pick").is_none());
+    failed_git(dir.path(), &["cherry-pick", &topic_commit]);
+    test.refresh();
+    {
+        let tree = test.tree();
+        let section = tree
+            .node("section:cherry-pick")
+            .expect("cherry-pick section");
+        assert_eq!(section.kind, magit_lsp::tree::NodeKind::Section);
+        assert_eq!(section.section.as_deref(), Some("cherry-pick"));
+        assert!(
+            tree.lines[section.start_line].contains("(conflicted)"),
+            "cherry-pick conflict flag missing: {}",
+            tree.lines[section.start_line]
+        );
+    }
+    git(dir.path(), &["cherry-pick", "--abort"]);
+    test.refresh();
+    assert!(test.tree().node("section:cherry-pick").is_none());
+
+    let merge_dir = repo();
+    conflicting_history(merge_dir.path());
+    git(merge_dir.path(), &["checkout", "main"]);
+    let mut merge_test = TestSession::new(merge_dir.path().to_string_lossy(), Profile::Standard);
+    merge_test.open_status_view(WIDE_VIEWPORT);
+    failed_git(merge_dir.path(), &["merge", "topic"]);
+    merge_test.refresh();
+    {
+        let tree = merge_test.tree();
+        let section = tree.node("section:merge").expect("merge section");
+        assert_eq!(section.section.as_deref(), Some("merge"));
+        assert!(
+            tree.lines[section.start_line].contains("(conflicted)"),
+            "merge conflict flag missing: {}",
+            tree.lines[section.start_line]
+        );
+    }
+    git(merge_dir.path(), &["merge", "--abort"]);
+    merge_test.refresh();
+    assert!(merge_test.tree().node("section:merge").is_none());
+
+    let revert_dir = repo();
+    conflicting_history(revert_dir.path());
+    let main_commit = git(revert_dir.path(), &["rev-parse", "main"])
+        .trim()
+        .to_owned();
+    git(revert_dir.path(), &["checkout", "main"]);
+    write(&revert_dir.path().join("file"), "later\n");
+    git(revert_dir.path(), &["commit", "-am", "later"]);
+    let mut revert_test = TestSession::new(revert_dir.path().to_string_lossy(), Profile::Standard);
+    revert_test.open_status_view(WIDE_VIEWPORT);
+    failed_git(revert_dir.path(), &["revert", "--no-edit", &main_commit]);
+    revert_test.refresh();
+    {
+        let tree = revert_test.tree();
+        let section = tree.node("section:revert").expect("revert section");
+        assert_eq!(section.section.as_deref(), Some("revert"));
+        assert!(
+            tree.lines[section.start_line].contains("(conflicted)"),
+            "revert conflict flag missing: {}",
+            tree.lines[section.start_line]
+        );
+    }
+    git(revert_dir.path(), &["revert", "--abort"]);
+    revert_test.refresh();
+    assert!(revert_test.tree().node("section:revert").is_none());
 }
 
 #[test]

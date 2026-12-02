@@ -470,13 +470,31 @@ pub struct MergeState {
     pub conflicted: bool,
 }
 
-/// The Git operation that stopped with conflicts.
+/// Git operation state relevant to an in-progress cherry-pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CherryPickState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// Git operation state relevant to an in-progress revert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevertState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// The paused Git operation that owns the worktree and its conflict state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictState {
     /// A paused rebase owns the worktree.
     Rebase(RebaseState),
     /// A paused merge owns the worktree.
     Merge(MergeState),
+    /// A paused cherry-pick owns the worktree.
+    CherryPick(CherryPickState),
+    /// A paused revert owns the worktree.
+    Revert(RevertState),
 }
 
 /// Outcome of one Git operation run through the shared conflict seam.
@@ -488,7 +506,7 @@ pub enum NetworkOutcome {
     /// keeps the user-facing summary and hint of the existing error shape.
     Refused(UserError),
     /// Git stopped with conflicts the worktree must resolve; the state comes
-    /// from the rebase or merge detector, whichever owns the worktree.
+    /// from the paused-operation detector for whichever operation owns the worktree.
     Conflicted(ConflictState),
 }
 
@@ -1028,18 +1046,28 @@ impl GitRepo {
         Ok(Some(RebaseState { conflicted }))
     }
 
-    /// Detect an active rebase, reusing the conflict state of a render-time status listing.
+    /// Detect the paused sequencer operation from a render-time status listing.
     ///
-    /// The rebase directories are still inspected on disk; only the duplicate
-    /// `status --porcelain` read is avoided by deriving conflicts from the
-    /// parsed porcelain `u` records of `status`.
-    pub fn rebase_state_from_status(&self, status: &Status) -> Result<Option<RebaseState>> {
-        if !self.rebase_in_progress() {
-            return Ok(None);
+    /// The rebase directories are inspected on disk; every owner takes its
+    /// conflict state from the parsed porcelain `u` records of `status`, so one
+    /// listing serves the whole detector.
+    pub fn paused_state_from_status(&self, status: &Status) -> Result<Option<ConflictState>> {
+        let conflicted = status.has_conflicts();
+        if self.rebase_in_progress() {
+            return Ok(Some(ConflictState::Rebase(RebaseState { conflicted })));
         }
-        Ok(Some(RebaseState {
-            conflicted: status.has_conflicts(),
-        }))
+        if self.git_dir.join("MERGE_HEAD").exists() {
+            return Ok(Some(ConflictState::Merge(MergeState { conflicted })));
+        }
+        if self.git_dir.join("CHERRY_PICK_HEAD").exists() {
+            return Ok(Some(ConflictState::CherryPick(CherryPickState {
+                conflicted,
+            })));
+        }
+        if self.git_dir.join("REVERT_HEAD").exists() {
+            return Ok(Some(ConflictState::Revert(RevertState { conflicted })));
+        }
+        Ok(None)
     }
 
     /// Detect an active merge in this worktree, including conflict state.
@@ -1053,6 +1081,52 @@ impl GitRepo {
         Ok(Some(MergeState {
             conflicted: self.has_unmerged_paths()?,
         }))
+    }
+
+    /// Detect an active cherry-pick in this worktree, including conflict state.
+    ///
+    /// A paused cherry-pick leaves `CHERRY_PICK_HEAD` in the Git directory
+    /// until it completes or is aborted.
+    pub fn cherry_pick_state(&self) -> Result<Option<CherryPickState>> {
+        if !self.git_dir.join("CHERRY_PICK_HEAD").exists() {
+            return Ok(None);
+        }
+        Ok(Some(CherryPickState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active revert in this worktree, including conflict state.
+    ///
+    /// A paused revert leaves `REVERT_HEAD` in the Git directory until it
+    /// completes or is aborted.
+    pub fn revert_state(&self) -> Result<Option<RevertState>> {
+        if !self.git_dir.join("REVERT_HEAD").exists() {
+            return Ok(None);
+        }
+        Ok(Some(RevertState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// The paused rebase, merge, cherry-pick or revert that owns this worktree.
+    ///
+    /// Git leaves at most one of these markers behind, so the detectors are
+    /// tried in a fixed order and the first owner wins.
+    pub fn paused_state(&self) -> Result<Option<ConflictState>> {
+        if let Some(state) = self.rebase_state()? {
+            return Ok(Some(ConflictState::Rebase(state)));
+        }
+        if let Some(state) = self.merge_state()? {
+            return Ok(Some(ConflictState::Merge(state)));
+        }
+        if let Some(state) = self.cherry_pick_state()? {
+            return Ok(Some(ConflictState::CherryPick(state)));
+        }
+        if let Some(state) = self.revert_state()? {
+            return Ok(Some(ConflictState::Revert(state)));
+        }
+        Ok(None)
     }
 
     /// Whether a merge- or apply-backend rebase currently owns this worktree.
@@ -1779,7 +1853,8 @@ impl GitRepo {
     ///
     /// `remote` is validated before `operation` runs, so option-like input is
     /// a refusal instead of selecting a different Git operation. A Git command
-    /// failure is a refusal unless it left a conflicted rebase or merge, in
+    /// failure is a refusal unless it left a conflicted rebase, merge,
+    /// cherry-pick or revert, in
     /// which case [`NetworkOutcome::Conflicted`] carries that state. Any other
     /// error, including cancellation, propagates unchanged so a caller never
     /// mistakes it for a refusal or applies a partial result.
@@ -1801,7 +1876,8 @@ impl GitRepo {
 
     /// Run one merge operation through the shared conflict seam.
     ///
-    /// A Git failure that left a paused merge or rebase is conflicted; any
+    /// A Git failure that left a paused merge, rebase, cherry-pick or revert is
+    /// conflicted; any
     /// other Git failure is a refusal carrying `refusal_hint`. Cancellation and
     /// non-Git errors propagate so they are never mistaken for a refusal.
     pub fn merge_operation<F>(&self, refusal_hint: &str, operation: F) -> Result<NetworkOutcome>
@@ -1834,19 +1910,14 @@ impl GitRepo {
         }
     }
 
-    /// The paused rebase or merge that currently owns the worktree, if any.
+    /// The conflicted rebase, merge, cherry-pick or revert that owns the worktree, if any.
     fn conflicted_state(&self) -> Result<Option<ConflictState>> {
-        if let Some(state) = self.rebase_state()? {
-            if state.conflicted {
-                return Ok(Some(ConflictState::Rebase(state)));
-            }
-        }
-        if let Some(state) = self.merge_state()? {
-            if state.conflicted {
-                return Ok(Some(ConflictState::Merge(state)));
-            }
-        }
-        Ok(None)
+        Ok(self.paused_state()?.filter(|state| match state {
+            ConflictState::Rebase(state) => state.conflicted,
+            ConflictState::Merge(state) => state.conflicted,
+            ConflictState::CherryPick(state) => state.conflicted,
+            ConflictState::Revert(state) => state.conflicted,
+        }))
     }
 
     /// Read the stored description of an existing local branch, or `None`

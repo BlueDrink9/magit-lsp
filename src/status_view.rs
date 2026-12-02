@@ -4,7 +4,8 @@
 //! only replace buffer lines and never compose the view themselves.
 
 use crate::git::{
-    FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status, StatusCommit,
+    CherryPickState, ConflictState, FileEntry, GitRepo, MergeState, RebaseState, RenameOrigins,
+    RevertState, StashEntry, Status, StatusCommit,
 };
 use crate::patch::Hunk;
 use crate::tree::{
@@ -121,7 +122,7 @@ enum StatusState {
     Failed(String),
     Ready {
         status: Status,
-        rebase: Option<RebaseState>,
+        paused: Option<ConflictState>,
     },
 }
 
@@ -129,7 +130,7 @@ enum StatusState {
 pub struct FreshStatus {
     generation: u64,
     status: Status,
-    rebase: Option<RebaseState>,
+    paused: Option<ConflictState>,
     /// Rename origins for this status read, scanned once per side.
     renames: RenameMaps,
 }
@@ -306,7 +307,7 @@ impl StatusView {
             serde_json::json!({ "duration_ms": status_started.elapsed().as_secs_f64() * 1000.0 }),
         );
         let rebase_started = std::time::Instant::now();
-        let rebase = repo.rebase_state_from_status(&status)?;
+        let paused = repo.paused_state_from_status(&status)?;
         crate::runner::trace_current(
             "phase_rebase_state",
             serde_json::json!({ "duration_ms": rebase_started.elapsed().as_secs_f64() * 1000.0 }),
@@ -314,7 +315,7 @@ impl StatusView {
         Ok(FreshStatus {
             generation,
             status,
-            rebase,
+            paused,
             renames: RenameMaps::default(),
         })
     }
@@ -326,7 +327,7 @@ impl StatusView {
         }
         self.state = StatusState::Ready {
             status: fresh.status,
-            rebase: fresh.rebase,
+            paused: fresh.paused,
         };
         // Each install starts a new snapshot: drop hunks loaded for the old
         // Git state so the next render reloads them from the current one.
@@ -498,7 +499,7 @@ impl StatusView {
                 .push(Node::new("status:error", NodeKind::Message, message, 0));
             return tree;
         }
-        let StatusState::Ready { status, rebase } = &self.state else {
+        let StatusState::Ready { status, paused } = &self.state else {
             let branch = match &self.state {
                 StatusState::Loading { branch } => branch.clone(),
                 _ => None,
@@ -579,7 +580,7 @@ impl StatusView {
                 hunks.get(&key).cloned().unwrap_or_default()
             },
         );
-        add_rebase(&mut tree, *rebase);
+        add_paused(&mut tree, *paused);
         tree
     }
 
@@ -1263,6 +1264,37 @@ pub fn build(status: &Status) -> Tree {
             file.hunks.clone()
         }
     })
+}
+
+/// Add the section for the paused operation that owns the worktree.
+///
+/// Rebase keeps its existing operation rows; the other sequencer owners surface
+/// their conflict flag in the section header until their commands exist.
+fn add_paused(tree: &mut Tree, paused: Option<ConflictState>) {
+    let Some(paused) = paused else {
+        return;
+    };
+    let (id, label, conflicted) = match paused {
+        ConflictState::Rebase(state) => return add_rebase(tree, Some(state)),
+        ConflictState::Merge(MergeState { conflicted }) => ("section:merge", "Merge", conflicted),
+        ConflictState::CherryPick(CherryPickState { conflicted }) => {
+            ("section:cherry-pick", "Cherry-pick", conflicted)
+        }
+        ConflictState::Revert(RevertState { conflicted }) => {
+            ("section:revert", "Revert", conflicted)
+        }
+    };
+    let line = tree.lines.len();
+    let text = if conflicted {
+        format!("{label} (conflicted)")
+    } else {
+        format!("{label} (active)")
+    };
+    tree.lines.push(text);
+    tree.line_nodes.push(LineNode::new(id, NodeKind::Section));
+    let mut section = Node::new(id, NodeKind::Section, label, line);
+    section.section = Some(label.to_lowercase());
+    tree.nodes.push(section);
 }
 
 fn add_rebase(tree: &mut Tree, state: Option<RebaseState>) {
