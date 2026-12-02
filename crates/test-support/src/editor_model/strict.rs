@@ -84,7 +84,11 @@ pub fn check(capabilities: &Value, message: &Value) -> Result<(), String> {
             require(rich.is_object(), "rich effects")?;
             check_effects(rich, &params["effects"])?;
         }
-        "$/logTrace" | "$/setTrace" | "window/logMessage" | "window/showMessage" => {}
+        "$/logTrace"
+        | "$/setTrace"
+        | "window/logMessage"
+        | "window/showMessage"
+        | "textDocument/publishDiagnostics" => {}
         other => return Err(format!("unknown server method: {other}")),
     }
     if let Some(placement) = params["descriptor"]["placement"].as_str() {
