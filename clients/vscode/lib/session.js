@@ -214,7 +214,9 @@ function activate(context) {
       const draft = current();
       if (draft) return close(draft);
     }),
-    vscode.commands.registerCommand("magit.mirrorFoldShortcuts", mirrorFoldShortcuts),
+    vscode.commands.registerCommand("magit.mirrorFoldShortcuts", () =>
+      mirrorFoldShortcuts(context.globalStorageUri?.fsPath),
+    ),
     vscode.commands.registerCommand("magit.serverInfo", () => {
       const text = serverInfoCommand();
       vscode.window.showInformationMessage(text);

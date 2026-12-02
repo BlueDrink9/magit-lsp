@@ -10,7 +10,7 @@ const vscode = require("./fake/vscode");
 const { deriveContext, inactiveContext } = require("../lib/context");
 const { applyRender } = require("../lib/render");
 const { quickPickItems, switchQuickPickItems, routeTyped } = require("../lib/menu");
-const { parseJsonc, mapFoldKeys } = require("../lib/foldkeys");
+const { parseJsonc, mapFoldKeys, resolveKeybindingsPath } = require("../lib/foldkeys");
 const { promptItems, answerFor: answerPrompt, customChoice } = require("../lib/prompt");
 const { pickItems, answerFor: answerPick } = require("../lib/pick");
 const { isEditEffect, editingContext, draftAction } = require("../lib/edit");
@@ -775,6 +775,65 @@ test("fold levels become detail changes", () => {
   const entries = mapFoldKeys([{ key: "ctrl+k ctrl+1", command: "editor.foldLevel1" }]);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].args.command, "common.less-detail");
+});
+
+test("mirrored fold shortcuts keep a user when clause under the magit guard", () => {
+  const base =
+    "magit.active && !magit.textMode && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible";
+  const entries = mapFoldKeys([
+    { key: "ctrl+k ctrl+l", command: "editor.toggleFold", when: "vim.mode == 'Normal'" },
+    { key: "ctrl+k ctrl+j", command: "editor.unfold", when: "editorLangId == 'rust'" },
+    { key: "ctrl+k ctrl+k", command: "editor.fold" },
+  ]);
+
+  // A non-filetype clause (Vim normal mode) survives and stays magit-scoped.
+  const vimTerms = entries[0].when.split(" && ");
+  assert(vimTerms.includes("magit.active"));
+  assert(vimTerms.includes("vim.mode == 'Normal'"));
+
+  // A filetype clause cannot hold in a magit view, so only it is dropped.
+  assert(!entries[1].when.includes("editorLangId"));
+  assert(entries[1].when.split(" && ").includes("magit.active"));
+
+  // An entry without `when` keeps the existing base guard verbatim.
+  assert.equal(entries[2].when, base);
+});
+
+test("keybindings path resolves from the profile User directory with a configured override", () => {
+  const storagePath = path.join("/home/u/.config/Code/User/globalStorage", "publisher.magit-lsp");
+  // The profile anchor is `<userData>/User/globalStorage/<extension-id>`.
+  assert.equal(
+    resolveKeybindingsPath({ storagePath, platform: "linux", env: {}, home: "/home/u" }),
+    path.join("/home/u/.config/Code/User", "keybindings.json"),
+  );
+  // A configured path still wins, even with a profile anchor available.
+  assert.equal(
+    resolveKeybindingsPath({
+      configured: "/tmp/keys.json",
+      storagePath,
+      platform: "linux",
+      env: {},
+      home: "/home/u",
+    }),
+    "/tmp/keys.json",
+  );
+  // Without a profile anchor the existing platform defaults remain the fallback.
+  assert.equal(
+    resolveKeybindingsPath({ platform: "darwin", env: {}, home: "/Users/u" }),
+    path.join("/Users/u", "Library", "Application Support", "Code", "User", "keybindings.json"),
+  );
+  assert.equal(
+    resolveKeybindingsPath({
+      platform: "linux",
+      env: { XDG_CONFIG_HOME: "/xdg" },
+      home: "/home/u",
+    }),
+    path.join("/xdg", "Code", "User", "keybindings.json"),
+  );
+  assert.equal(
+    resolveKeybindingsPath({ platform: "win32", env: { APPDATA: "/roaming" }, home: "/home/u" }),
+    path.join("/roaming", "Code", "User", "keybindings.json"),
+  );
 });
 
 // lib/prompt.js ------------------------------------------------------------

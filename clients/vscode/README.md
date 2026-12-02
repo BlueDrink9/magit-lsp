@@ -89,9 +89,10 @@ finds the editor fold keys you already use, and shows paste-ready
 `magit.invoke` entries in a JSONC preview. Choose **Copy to clipboard** to copy
 them.
 
-The extension looks in your default `keybindings.json` location; set
-`magit-lsp.keybindingsPath` to a different file when your bindings live
-elsewhere. These editor commands map to server commands:
+The extension reads your VS Code `keybindings.json` automatically from the
+active profile's `User/` directory, so portable and custom `--user-data-dir`
+setups work without configuration. Set `magit-lsp.keybindingsPath` only to read
+a different file. These editor commands map to server commands:
 
 | Editor command | Magit command |
 | --- | --- |
@@ -112,7 +113,7 @@ changes folding in other editors.
 | `magit-lsp.server.source` | `auto` | How the server executable is chosen: `auto`, `system` or `managed`. |
 | `magit-lsp.server.path` | `""` | Absolute path to a `magit-lsp` executable; a nonempty value skips `PATH` discovery and download, and an invalid path is reported rather than falling back. |
 | `magit-lsp.profile` | `standard` | Server keymap profile: `standard` or `vim`. |
-| `magit-lsp.keybindingsPath` | `""` | Alternative `keybindings.json` for fold-shortcut mirroring; empty uses the default location. |
+| `magit-lsp.keybindingsPath` | `""` | Override for the `keybindings.json` used by fold-shortcut mirroring; empty uses the active profile's default file. |
 | `magit-lsp.menuInDocument` | `false` | Render menu views as server text instead of a QuickPick. |
 
 ## Troubleshooting

@@ -2,12 +2,11 @@
 
 const fs = require("node:fs/promises");
 const os = require("node:os");
-const path = require("node:path");
 
 const vscode = require("vscode");
 
 const { currentEdit, confirmEditCommand, cancelEditCommand } = require("./edits");
-const { mapFoldKeys } = require("./foldkeys");
+const { mapFoldKeys, resolveKeybindingsPath } = require("./foldkeys");
 const { queueSteps } = require("./menus");
 const { press, invoke } = require("./requests");
 const {
@@ -178,9 +177,11 @@ async function invokeCommand(args) {
 /**
  * `magit.mirrorFoldShortcuts`: show the user's fold keys as `magit.invoke`
  * entries that can be pasted into `keybindings.json`.
+ *
+ * @param {string} [storagePath] the extension's `globalStorageUri.fsPath`
  */
-async function mirrorFoldShortcuts() {
-  const file = keybindingsPath();
+async function mirrorFoldShortcuts(storagePath) {
+  const file = keybindingsPath(storagePath);
   let text;
   try {
     text = await fs.readFile(file, "utf8");
@@ -218,32 +219,18 @@ async function mirrorFoldShortcuts() {
 /**
  * The user's VSCode `keybindings.json`.
  *
+ * @param {string} [storagePath] the extension's `globalStorageUri.fsPath`
  * @returns {string}
  */
-function keybindingsPath() {
+function keybindingsPath(storagePath) {
   const configured = vscode.workspace.getConfiguration("magit-lsp").get("keybindingsPath");
-  if (configured) {
-    return configured;
-  }
-
-  const home = os.homedir();
-  if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "Code", "User", "keybindings.json");
-  }
-  if (process.platform === "win32") {
-    return path.join(
-      process.env.APPDATA || path.join(home, "AppData", "Roaming"),
-      "Code",
-      "User",
-      "keybindings.json",
-    );
-  }
-  return path.join(
-    process.env.XDG_CONFIG_HOME || path.join(home, ".config"),
-    "Code",
-    "User",
-    "keybindings.json",
-  );
+  return resolveKeybindingsPath({
+    configured,
+    storagePath,
+    platform: process.platform,
+    env: process.env,
+    home: os.homedir(),
+  });
 }
 
 exports.openStatus = openStatus;
