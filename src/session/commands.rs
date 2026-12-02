@@ -727,7 +727,14 @@ impl Session {
                 .views
                 .get(&parent_id)
                 .and_then(|v| v.menu_origin.clone());
-            let (descriptor, render) = self.push_menu(&parent_id, menu, inherited.or(origin))?;
+            // A command run against a menu (the `View` target) records that
+            // transient menu as its origin. The coordinates that menu carries
+            // came from the view it was opened from, so a menu opened in its
+            // place (`?` chaining into the dispatch) inherits that retained
+            // context, not the menu view about to be popped.
+            let replaced_origin = replaced_menu.as_ref().and_then(|menu| menu.origin.clone());
+            let (descriptor, render) =
+                self.push_menu(&parent_id, menu, inherited.or(replaced_origin).or(origin))?;
             if let Some(view) = self.views.get_mut(&descriptor.id) {
                 view.menu_parent = replaced_menu;
             }
