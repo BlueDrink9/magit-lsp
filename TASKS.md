@@ -2101,7 +2101,8 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
 - [x] **NVIM-QUIT-BUFFER — Quitting nvim status buffer should close buffer, not exit vim.** User-provided (2026-12-02). Quitting the nvim status buffer shouldn't exit vim, just close the buffer and return to whatever was visible previously.
   - Done: 6024afc
   - Verified: make test-file FILE=tests/test_magit_lsp.lua @ 6024afc → new `quitting the status view restores the displaced file without exiting` passes; target still exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure at tests/test_magit_lsp.lua:2824. make ui-file FILE=tests/ui/scenarios/close-reopen-views.scn → ok.
-- [ ] **NVIM-NOTIFY-SPAM — Silence per-action Neovim notifications.** User-provided (2026-12-02). Neovim emits a notification on every single action, which is annoying and undesired.
+- [x] **NVIM-NOTIFY-SPAM — Silence per-action Neovim notifications.** User-provided (2026-12-02). Neovim emits a notification on every single action, which is annoying and undesired.
+  - Done: f50a1e2
 - [ ] **MENU-COLOURS-SLOW — Fix commit/dispatch menus opening uncoloured and slow to update.** User-provided (2026-12-02). Commit and dispatch menus open uncoloured, at least initially; slow to update.
 - [ ] **NVIM-COMMIT-FREEZE-SLOW-FS — Fix Neovim freeze on commit on very slow filesystem.** User-provided (2026-12-02). On a very slow filesystem `c c` leaves the initial commit menu open and freezes Neovim entirely; logs cannot be opened, a Magit Git notification keeps spinning with no detail, mouse can move to other buffer parts but keys are ignored.
 - [ ] **STATUS-FOCUS-EXISTING — Opening status when already open should focus that buffer.** User-provided (2026-12-02). Opening the status window with it already open in another buffer should bring back that buffer; currently it does nothing.
