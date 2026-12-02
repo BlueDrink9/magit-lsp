@@ -275,6 +275,63 @@ fn unrelated_insert_never_pairs_with_a_pending_deletion() {
 }
 
 #[test]
+fn batched_visual_substitute_pair_derives_one_key() {
+    // A real Neovim batches a visual-substitute deletion and the typed key
+    // into one didChange: delete the selected line text, then insert the key
+    // at the deleted range's start (post-delete coordinates). It is the same
+    // paired edit the two-notification path accepts.
+    let pre = "a\nb\n  M f.txt\nc";
+    let mut state = State::Ready;
+    let edit = derive_edit(
+        pre,
+        6,
+        7,
+        &[change((2, 2), (2, 9), ""), change((2, 2), (2, 2), "s")],
+        Encoding::Utf8,
+    );
+    assert!(!edit.complex);
+    assert_eq!(edit.pre_range, Some(((2, 2), (2, 2))));
+    assert_eq!(edit.inserted, "s");
+    assert_eq!(edit.resulting_hash, text_hash("a\nb\n  s\nc"));
+    assert_eq!(
+        classify(&mut state, edit, 0, 250),
+        Outcome::Accept("s".into())
+    );
+}
+
+#[test]
+fn batched_pair_at_another_position_stays_complex() {
+    let mut state = State::Ready;
+    // Same two changes, but the insert is not at the deletion's start.
+    let mismatched = derive_edit(
+        "abcd",
+        1,
+        2,
+        &[change((0, 1), (0, 3), ""), change((0, 0), (0, 0), "x")],
+        Encoding::Utf8,
+    );
+    assert!(mismatched.complex);
+    assert_eq!(mismatched.pre_range, None);
+    assert_eq!(
+        classify(&mut state, mismatched, 0, 250),
+        Outcome::Reject { repair: true }
+    );
+    // A batched pair must insert a key, never a line break.
+    let newline = derive_edit(
+        "abcd",
+        3,
+        4,
+        &[change((0, 1), (0, 3), ""), change((0, 1), (0, 1), "\n")],
+        Encoding::Utf8,
+    );
+    assert!(newline.complex);
+    assert_eq!(
+        classify(&mut state, newline, 0, 250),
+        Outcome::Reject { repair: true }
+    );
+}
+
+#[test]
 fn names_printable_keys_and_maps_line_endings() {
     assert_eq!(key_name(' '), Some("Space".into()));
     assert_eq!(key_name('+'), Some("Plus".into()));

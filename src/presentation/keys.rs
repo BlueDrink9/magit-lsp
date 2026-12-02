@@ -173,6 +173,36 @@ pub fn text_hash(text: &str) -> u64 {
     h.finish()
 }
 
+/// Detect one notification that batches a pure deletion with the one-grapheme
+/// key inserted at the deleted range's start.
+///
+/// Real editors can coalesce a visual-substitute deletion and the typed key
+/// into one `didChange`. Later changes apply in post-delete coordinates, so the
+/// insert start must equal the deletion start. Every other multi-change
+/// notification stays complex.
+fn batched_pair(changes: &[Change]) -> Option<(((u32, u32), (u32, u32)), String)> {
+    let [deletion, insertion] = changes else {
+        return None;
+    };
+    let (Some(start), Some(end)) = (deletion.start, deletion.end) else {
+        return None;
+    };
+    let (Some(insert_start), Some(insert_end)) = (insertion.start, insertion.end) else {
+        return None;
+    };
+    if !deletion.text.is_empty()
+        || start >= end
+        || insert_start != insert_end
+        || insert_start != start
+        || insertion.text.chars().count() != 1
+        || insertion.text.contains('\n')
+        || insertion.text.contains('\r')
+    {
+        return None;
+    }
+    Some(((insert_start, insert_end), insertion.text.clone()))
+}
+
 /// Derive the net edit produced by ordered LSP changes applied to `pre`.
 pub fn derive_edit(
     pre: &str,
@@ -184,6 +214,7 @@ pub fn derive_edit(
     let mut result = pre.to_owned();
     let mut simple = None;
     let mut complex = false;
+    let paired = batched_pair(changes);
     for c in changes {
         match (c.start, c.end) {
             (Some(a), Some(b)) => {
@@ -210,12 +241,18 @@ pub fn derive_edit(
     }
     // Only one submitted change that resolves to a range, or one rangeless
     // change compared by its common prefix and suffix, is a single net edit.
-    // Batched or malformed change sets are Complex and cannot be a key.
-    let complex = complex || changes.len() != 1;
+    // A pure delete batched with the key inserted at its start is the same
+    // paired edit two separate notifications produce; every other batched or
+    // malformed change set is Complex and cannot be a key.
+    let complex = complex || (changes.len() != 1 && paired.is_none());
     // A supported single ranged change is keyed by its submitted payload: a
     // whole-document delta can trim overlapping prefix/suffix text and turn a
     // multi-character replacement into an unintended single key.
-    let (range, inserted) = if complex || simple.is_none() {
+    let (range, inserted) = if complex {
+        (None, delta(pre, &result))
+    } else if let Some((range, text)) = paired {
+        (Some(range), text)
+    } else if simple.is_none() {
         (None, delta(pre, &result))
     } else {
         (simple, changes[0].text.clone())
