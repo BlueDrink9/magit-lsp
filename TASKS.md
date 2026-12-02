@@ -466,6 +466,8 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - Done: 23c2f0d
   - Verified: `make test-rust` @ ba1798d → `ok: rust` (`rust.5CBe2I`), zero pump/recv timeouts; full `make test` Rust/Lua/VSCode green, `ui-test` red only on pre-existing `commit-head-operations` (`ui-test.mqAgXU` 05:20 UTC, `ui-test.S5nknt` 10:14 UTC, both before 23c2f0d and unreachable from Rust test-support edits); evidence `docs/evidence/plain-harness-commit-timeout.md`, bounds unchanged.
 
+- [ ] **PLAIN-DRAFT-PUBLICATION-LOCK — Fix the pre-existing plain_draft publication-window/session-lock deadlock.** The gate-parked watcher burst holds the session lock while the commit outcome waits for it: `git commit` and `git log -1 --format=%B` complete, then the server goes silent and the harness times out at `tests/plain_draft.rs:121` waiting for the response to `common.confirm` (executeCommand id 301). Repro evidence: fails identically in a clean worktree at `416fc76` without the T076 implementation (worktree run) and in the main tree (logs `build/test-logs/rust.c67PMy`, `build/test-logs/rust.Iaxyds`). test: full `make test-rust` green with both `plain_draft` publication-window tests passing.
+
 ## Audit findings and work order (2026-11-18)
 
 This file alone owns checkbox states and Done evidence. [TASKS_PART_SEVEN.md](./TASKS_PART_SEVEN.md) owns detailed numbered scopes/dependencies, not duplicate completion status. Current contracts live in maintained architecture/protocol references, not historical attempt logs.
@@ -2178,7 +2180,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T075 — mergetool-effect.**
   - Done: 6eaf15a
   - Planning hint (2026-11-22): deliver a structured native-tool effect after T074; the T074 shared conflict foundation is a candidate, not a verified dependency. Research the reachable conflict/status/continue/abort path before sharing primitives, and preserve bytes/state/cancellation on refusal or cancel. No production mechanism is prescribed here.
-- [ ] **T076 — sequencer-state.**
+- [x] **T076 — sequencer-state.**
+  - Done: `e214ae1`
+  - Verified: `make test-rust FILTER="--test rebase_state"` and `make test-rust FILTER="--test merge_conflicts --test network_seam --test status_render"` @ 340ea39 → both exit 0; `examples` 38 ok and `plain_core` 23 ok after prerequisite commits `416fc76` (example recordings regen), `8b6e65b` + `36b31c0` (plain_core OpenMergeTool capability); full `make test-rust` red ONLY on the pre-existing `plain_draft` publication-window/session-lock deadlock (logs `build/test-logs/rust.c67PMy`, `build/test-logs/rust.Iaxyds`).
 - [ ] **T077 — cherry-view.**
 - [ ] **T078 — rebase-options.**
 - [ ] **T079 — rebase-merges.**
