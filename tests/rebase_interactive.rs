@@ -143,6 +143,32 @@ fn repo() -> (TempDir, GitRepo, String) {
     (dir, repo, base)
 }
 
+/// A repository whose `base..HEAD` range contains one merge commit.
+fn merged_repo() -> (TempDir, GitRepo, String) {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+    git(dir.path(), &["config", "user.name", "Test"]);
+    git(dir.path(), &["config", "user.email", "test@example.com"]);
+    write(&dir.path().join("file"), "zero\n");
+    git(dir.path(), &["add", "file"]);
+    git(dir.path(), &["commit", "-m", "zero"]);
+    let base = git(dir.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    git(dir.path(), &["checkout", "-b", "side"]);
+    write(&dir.path().join("side"), "side\n");
+    git(dir.path(), &["add", "side"]);
+    git(dir.path(), &["commit", "-m", "side"]);
+    git(dir.path(), &["checkout", "main"]);
+    write(&dir.path().join("main"), "main\n");
+    git(dir.path(), &["add", "main"]);
+    git(dir.path(), &["commit", "-m", "main"]);
+    git(
+        dir.path(),
+        &["merge", "--no-ff", "side", "-m", "merge side"],
+    );
+    let repo = GitRepo::open(dir.path()).unwrap();
+    (dir, repo, base)
+}
+
 fn state(dir: &std::path::Path) -> (String, String, Vec<u8>, Vec<u8>, String, String, bool) {
     (
         git(dir, &["rev-parse", "HEAD"]),
@@ -816,6 +842,70 @@ fn nonlinear_replay_range_is_rejected() {
 }
 
 #[test]
+fn prepared_merge_plan_accepts_topology_edits_and_rejects_identity_changes() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let flags = vec!["--rebase-merges".to_string()];
+    let (dir, repo, base) = merged_repo();
+    let merge = git(
+        dir.path(),
+        &["rev-list", "--merges", &format!("{base}..HEAD")],
+    )
+    .trim()
+    .to_owned();
+    let independent = PreparedRebase::prepare(&repo, &base, &flags)
+        .unwrap()
+        .entries()
+        .iter()
+        .filter(|entry| entry.oid != merge)
+        .map(|entry| entry.oid.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(independent.len(), 2);
+
+    // Reordering commits around the merge keeps its identity and topology.
+    let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
+    plan.move_before(&independent[1], Some(&independent[0]))
+        .unwrap();
+    plan.validate_launch(&repo).unwrap();
+    plan.launch(&repo, server_binary().as_path()).unwrap();
+    assert_eq!(
+        git(
+            dir.path(),
+            &["rev-list", "--count", "--merges", &format!("{base}..HEAD")]
+        )
+        .trim(),
+        "1"
+    );
+    assert!(git(
+        dir.path(),
+        &["log", "--merges", "--format=%s", &format!("{base}..HEAD")]
+    )
+    .contains("merge side"));
+
+    // A merge identity cannot be dropped, retargeted or reordered past a parent.
+    let (dir, repo, base) = merged_repo();
+    let merge = git(
+        dir.path(),
+        &["rev-list", "--merges", &format!("{base}..HEAD")],
+    )
+    .trim()
+    .to_owned();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
+    let before = plan.entries().to_vec();
+    for action in [TodoAction::Drop, TodoAction::Edit] {
+        assert!(plan.set_action(&merge, action).is_err());
+        assert_eq!(plan.entries(), before);
+    }
+    let first = plan.entries()[0].oid.clone();
+    plan.move_before(&merge, Some(&first)).unwrap();
+    assert!(plan
+        .validate_launch(&repo)
+        .unwrap_err()
+        .to_string()
+        .contains("merge parent ordering"));
+    assert_eq!(dir.path().join(".git/rebase-merge").exists(), false);
+}
+
+#[test]
 fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
     magit_lsp_test_support::cargo_server_binary!();
     let (tmp, _) = RepoFixture::new()
@@ -908,6 +998,105 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
 }
 
 #[test]
+fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo, base) = merged_repo();
+    // Keep the trace outside the worktree so the status view does not refresh
+    // (and invalidate the menu origin) as the trace file grows.
+    let trace_dir = TempDir::new().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    let mut server = TestServer::spawn(&[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
+    assert!(server.initialize_rich(json!({}))["error"].is_null());
+    let (status, status_version) = open_status_view(&mut server, 2, tmp.path());
+
+    // Toggle the rebase menu's --rebase-merges switch, then pick the interactive action.
+    let menu = pushed_view(&press_key(&mut server, 3, &status, status_version, "r", 0));
+    let menu_text = open_pushed_view(&mut server, &menu);
+    if menu_text
+        .iter()
+        .any(|line| line.contains("arguments hidden"))
+    {
+        press_key(&mut server, 4, &menu, 1, "-", 0);
+    }
+    press_key(&mut server, 5, &menu, 1, "-", 0);
+    press_key(&mut server, 6, &menu, 1, "r", 0);
+    let selected = press_key(&mut server, 7, &menu, 1, "i", 0);
+    assert!(
+        selected["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|effect| effect["type"] != "message"),
+        "-r warned instead of opening a base selector: {selected}"
+    );
+    let selector = pushed_view(&selected);
+    open_pushed_view(&mut server, &selector);
+
+    // Pick the exclusive base by its server-owned object id.
+    let mut base_line = None;
+    for line in 0..200 {
+        let id = 100 + line as i64;
+        server.send(
+            json!({"jsonrpc":"2.0","id":id,"method":"view/invoke","params":{
+            "viewId":selector,"command":"common.copy-value","version":1,
+            "cursor":{"line":line,"column":0}}}),
+        );
+        let copied = server.response_with_id(id);
+        if copied["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["type"] == "clipboard" && effect["text"] == base)
+        {
+            base_line = Some(line);
+            break;
+        }
+    }
+    let base_line = base_line.expect("server-owned base identity");
+    server.send(
+        json!({"jsonrpc":"2.0","id":400,"method":"view/invoke","params":{
+        "viewId":selector,"command":"common.confirm","version":1,
+        "cursor":{"line":base_line,"column":0}}}),
+    );
+    let confirmed = server.response_with_id(400);
+    let todo = pushed_view(&confirmed);
+    open_pushed_view(&mut server, &todo);
+
+    let submitted = press_key(&mut server, 500, &todo, 1, "ctrl+s", 0);
+    assert!(
+        submitted["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|effect| effect["type"] != "message"),
+        "launch reported an error: {submitted}"
+    );
+    assert_eq!(
+        git(
+            tmp.path(),
+            &["rev-list", "--count", "--merges", &format!("{base}..HEAD")]
+        )
+        .trim(),
+        "1"
+    );
+    server.shutdown_and_exit();
+    assert!(server.finish(std::time::Duration::from_secs(10)).success());
+
+    let events = std::fs::read_to_string(&trace).unwrap();
+    assert!(
+        events.lines().any(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            event["event"] == "start"
+                && event["argv"].as_array().is_some_and(|argv| {
+                    argv.iter().any(|arg| arg == "rebase")
+                        && argv.iter().any(|arg| arg == "--rebase-merges")
+                })
+        }),
+        "--rebase-merges never reached git rebase: {events}"
+    );
+}
+
+#[test]
 fn prepared_flags_keep_message_edit_refusal_and_conflict_abort_routing() {
     magit_lsp_test_support::cargo_server_binary!();
     let flags = vec!["--signoff".to_string()];
@@ -938,11 +1127,7 @@ fn prepared_flags_keep_message_edit_refusal_and_conflict_abort_routing() {
 
 #[test]
 fn unsafe_rebase_menu_flags_warn_and_leave_the_repository_untouched() {
-    for (key, flag) in [
-        ("r", "--rebase-merges"),
-        ("p", "--preserve-merges"),
-        ("A", "--autosquash"),
-    ] {
+    for (key, flag) in [("p", "--preserve-merges"), ("A", "--autosquash")] {
         let (dir, _repo, _base) = repo();
         let before = state(dir.path());
         let mut test = TestSession::new(dir.path().to_string_lossy(), Profile::Standard);

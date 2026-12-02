@@ -3248,6 +3248,38 @@ impl GitRepo {
         Ok(result)
     }
 
+    /// Return full commit IDs after an exclusive `base` in topological order,
+    /// each with its parent IDs, allowing merge commits in the range.
+    pub fn replay_commits_with_parents(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<(String, Vec<String>)>> {
+        let ancestry = self.run(&["merge-base", "--is-ancestor", base, head]);
+        if ancestry.is_err() {
+            return Err(Error::new("selected base is not an ancestor of HEAD"));
+        }
+        let output = self.run(&[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--parents",
+            &format!("{base}..{head}"),
+        ])?;
+        let mut result = Vec::new();
+        for line in output.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(oid) = fields.next() else {
+                continue;
+            };
+            result.push((oid.to_owned(), fields.map(str::to_owned).collect()));
+        }
+        if result.last().map(|(oid, _)| oid.as_str()) != Some(head) {
+            return Err(Error::new("selected range does not end at captured HEAD"));
+        }
+        Ok(result)
+    }
+
     /// Resolve ordered hexadecimal todo tokens in one batch to per-token outcomes.
     pub fn resolve_todo_commits(&self, tokens: &[String]) -> Result<Vec<Result<String>>> {
         for (index, token) in tokens.iter().enumerate() {

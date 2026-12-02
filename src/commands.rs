@@ -3256,12 +3256,11 @@ fn rebase_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
     let args = menu_args(ctx, "rebase")?;
     let mut switches = Vec::new();
     for key in args.switches {
-        // Merges are a separate roadmap action (T079), autosquash and
-        // interactive contradict the prepared plan, and message editing is
-        // not supported yet (T080).
+        // Preserve-merges was removed upstream, autosquash and interactive
+        // contradict the prepared plan, and message editing is not supported
+        // yet (T080).
         if let Some(long) = match key.as_str() {
             "-p" => Some("--preserve-merges"),
-            "-r" => Some("--rebase-merges"),
             "-A" => Some("--autosquash"),
             "-i" => Some("--interactive"),
             _ => None,
@@ -3274,6 +3273,7 @@ fn rebase_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
         }
         let switch = match key.as_str() {
             "-k" => "--keep-empty",
+            "-r" => "--rebase-merges",
             "-u" => "--update-refs",
             "-f" => "--force-rebase",
             "-d" => "--committer-date-is-author-date",
