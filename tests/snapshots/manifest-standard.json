@@ -3850,7 +3850,7 @@
                 "visual"
               ],
               "label": "Add a Signed-off-by trailer",
-              "status": "planned"
+              "status": "implemented"
             }
           ]
         },
