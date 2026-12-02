@@ -4,129 +4,126 @@ A thin VS Code client for `magit-lsp`. The server owns repository state, view
 structure, rendering and actions; this extension only displays the server's
 text verbatim, forwards canonical keys and commands, and answers prompts.
 
+Magit-style status, log, diff, branch, rebase and commit views rendered by the
+same server binary the Neovim client uses. The extension is not yet published on
+the Marketplace or Open VSX; install a locally packaged VSIX (below) until an
+approved release exists. See
+[client installation](../../docs/CLIENT_INSTALL.md) for server and source
+options.
+
 ## Requirements
 
 - VS Code 1.85 or newer (or a compatible build such as VSCodium).
-- A Rust toolchain to build the `magit-lsp` server.
-- Node.js 22 or newer for the client test suites.
+- Git on the editor's `PATH` (2.30.8 is the tested recommendation).
+- A `magit-lsp` server: the extension uses an explicit path, a matching binary
+  on `PATH`, or downloads the pinned managed release. You do not need Rust for
+  the managed release.
 
-## Build the server
+## Install
 
-From the repository root:
+From a checkout, package the extension and install the result:
 
 ```sh
-make build                 # or: cargo build
-./target/debug/magit-lsp keymap --check   # smoke-test the binary
+make vscode-package
+code --install-extension build/vscode/magit-lsp-<version>.vsix
 ```
 
-## Run it from source
+`make vscode-package` writes `build/vscode/magit-lsp-<version>.vsix` containing
+the same bytes a publication would ship, and checks the archive before it is
+installed. Install into an isolated profile only when testing the artifact.
 
-1. Build the server (above).
-2. Open this repository in VS Code.
-3. Press <kbd>F5</kbd>. `.vscode/launch.json` starts an Extension Development
-   Host with `clients/vscode` loaded and this repository as the workspace.
-4. In the new window run **Magit: Open Status** from the command palette.
-
-By default `magit-lsp.server.source` is `auto`: the extension uses an explicit
-`magit-lsp.server.path`, then a version-compatible `magit-lsp` on `PATH`, then
-the pinned release downloaded into extension storage. Point it at a built binary
-in your workspace or user settings:
+The client finds the server without configuration when a matching `magit-lsp` is
+on `PATH`. Otherwise set `magit-lsp.server.path` to an absolute executable path:
 
 ```json
 {
-  "magit-lsp.server.path": "/home/you/src/magit-lsp/target/debug/magit-lsp",
+  "magit-lsp.server.path": "/home/you/.local/bin/magit-lsp",
   "magit-lsp.profile": "standard"
 }
 ```
 
-Set `magit-lsp.server.source` to `system` to use only an explicit path or a
-`PATH` binary and never download, or to `managed` to use an explicit path when
-set and otherwise the pinned managed release.
+`magit-lsp.server.source` defaults to `auto`: an explicit path first, then a
+version-matching binary on `PATH`, then the pinned managed release downloaded
+into extension storage. Set it to `system` to use only a path or `PATH` binary
+and never download, or to `managed` to use an explicit path when set and
+otherwise the pinned managed release. Managed downloads are SHA-256 verified,
+cached atomically and reused offline.
+
+## Use
+
+Open the Command Palette and run **Magit: Open Status** (`magit.open`). The
+status view shows sections for staged, unstaged and untracked changes, plus
+recent commits; press the help key to open the menu, or pick the action you
+want from the palettes Magit opens.
 
 `magit-lsp.profile` selects the server keymap profile (`standard` or `vim`).
-The client requests static key delivery: the server sends rendered text and
-view metadata; every contributed keybinding forwards a canonical server command
-or key.
+Every binding the extension contributes is generated from the server's keymap
+manifest, so the full key list lives with the keymaps in
+[docs/KEYMAPS.md](../../docs/KEYMAPS.md) rather than being duplicated here.
 
-`magit-lsp.keybindingsPath` optionally names your `keybindings.json` for
-**Magit: Mirror my fold shortcuts**, which shows `magit.invoke` entries for the
-editor fold keys you already use.
+## Bind your own commands
 
-## Package the extension
+Any server command can be bound in your `keybindings.json` with `magit.invoke`
+and its `args.command` ID. The client forwards the ID to the server, which
+resolves it in the current view, so a custom binding behaves like a built-in
+one:
 
-From `clients/vscode`:
-
-```sh
-npx --yes @vscode/vsce package
+```json
+{
+  "key": "g r",
+  "command": "magit.invoke",
+  "args": { "command": "common.refresh" },
+  "when": "magit.active && editorTextFocus && !magit.textMode"
+}
 ```
 
-This writes `magit-lsp-0.1.0.vsix`. Install it with `code --install-extension
-magit-lsp-0.1.0.vsix`. If `vsce` is installed globally, `vsce package` is
-equivalent.
+The `when` clause keeps the binding inside Magit views. Command IDs are the
+keys the server already uses for its default keybindings; the generated
+`contributes.keybindings` entries in `package.json` show the ID behind each
+built-in key.
 
-## Tests
+## Mirror your fold shortcuts
 
-The default suite needs no editor and runs the real server over stdio:
+**Magit: Mirror my fold shortcuts** reads your VS Code `keybindings.json`,
+finds the editor fold keys you already use, and shows paste-ready
+`magit.invoke` entries in a JSONC preview. Choose **Copy to clipboard** to copy
+them.
 
-```sh
-make vscode-test
-```
+The extension looks in your default `keybindings.json` location; set
+`magit-lsp.keybindingsPath` to a different file when your bindings live
+elsewhere. These editor commands map to server commands:
 
-That target builds the server, runs the Node unit tests and the node
-integration test, then checks the generated keybinding manifest for drift.
-The same commands individually, from the repository root:
+| Editor command | Magit command |
+| --- | --- |
+| `editor.fold` | `common.hide-section` |
+| `editor.unfold` | `common.show-section` |
+| `editor.toggleFold` | `common.toggle-section` |
+| `editor.foldAll` | `common.hide-all` |
+| `editor.unfoldAll` | `common.show-all` |
+| `editor.foldLevel1`–`editor.foldLevel7` | `common.less-detail` |
 
-```sh
-npm --prefix clients/vscode ci                  # once, installs locked deps
-npm --prefix clients/vscode run test:unit       # pure helper tests
-npm --prefix clients/vscode run test:integration
-node clients/vscode/scripts/gen-keybindings.mjs --check
-```
+Each generated entry is scoped with a `magit.active` `when` clause, so it never
+changes folding in other editors.
 
-The integration test activates `extension.js` against a fake `vscode` module
-and the real `target/debug/magit-lsp` binary. It opens the status view, checks
-the displayed text is the server's render, presses `g` and waits for the
-server's refreshed render, selects a row in the commit menu QuickPick, and
-answers the resulting confirm prompt. It never parses rendered text to recover
-structure.
+## Settings
 
-An optional real-editor suite under `test/e2e/` launches a unique Extension
-Development Host (never your own window) and drives the actual UI:
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `magit-lsp.server.source` | `auto` | How the server executable is chosen: `auto`, `system` or `managed`. |
+| `magit-lsp.server.path` | `""` | Absolute path to a `magit-lsp` executable; a nonempty value skips `PATH` discovery and download, and an invalid path is reported rather than falling back. |
+| `magit-lsp.profile` | `standard` | Server keymap profile: `standard` or `vim`. |
+| `magit-lsp.keybindingsPath` | `""` | Alternative `keybindings.json` for fold-shortcut mirroring; empty uses the default location. |
+| `magit-lsp.menuInDocument` | `false` | Render menu views as server text instead of a QuickPick. |
 
-```sh
-npm --prefix clients/vscode run test:e2e
-```
+## Troubleshooting
 
-It is skipped with a message when no `code`/`codium` binary or display is
-available. Set `MAGIT_VSCODE_BIN` to choose the editor binary.
+- **Server not found.** GUI editors often do not inherit your shell's `PATH`,
+  so set an absolute `magit-lsp.server.path`.
+- **Protocol version mismatch.** The client and server must speak the same
+  protocol version; see
+  [client installation](../../docs/CLIENT_INSTALL.md#troubleshooting-protocol-version-mismatch).
+- **Logs and general failures.** See
+  [troubleshooting](../../README.md#troubleshooting) in the project README.
 
-## Keybinding manifest workflow
-
-`clients/vscode/package.json`'s `contributes.keybindings` is generated from the
-server's manifest; do not hand-edit it. After adding or changing a server
-command or default key:
-
-```sh
-cargo run -- keymap --format vscode --profile standard   # inspect the manifest
-node clients/vscode/scripts/gen-keybindings.mjs          # rewrite package.json
-node clients/vscode/scripts/gen-keybindings.mjs --check  # verify no drift
-```
-
-`--check` exits non-zero when `package.json` is stale; `make vscode-test` and
-CI run it. Set `MAGIT_LSP_BIN` to use an existing binary instead of `cargo run`.
-
-## Layout
-
-- `extension.js` — activation entry point.
-- `lib/session.js` — language client and extension wiring.
-- `lib/views.js` — view lifecycle, virtual documents and cursor placement.
-- `lib/menus.js` — menu QuickPicks and ordered key forwarding.
-- `lib/requests.js` — `view/open`, `view/key`, `view/invoke`, renders, prompts.
-- `lib/effects.js` — server effects (messages, clipboard, view stack, edits).
-- `lib/edits.js` — Git-owned edit documents.
-- `lib/commands.js` — contributed commands, status opening and fold mirroring.
-- `lib/store.js` — state shared by the modules above.
-- `lib/context.js`, `lib/render.js`, `lib/menu.js`, `lib/prompt.js`,
-  `lib/foldkeys.js`, `lib/edit.js`, `lib/semantic.js` — pure helpers.
-- `test/` — Node unit tests, fake editor modules and the node integration test.
-- `test/e2e/` — optional real-editor suite.
+Building, testing and packaging the extension are covered in
+[DEVELOPMENT.md](DEVELOPMENT.md).
