@@ -436,7 +436,7 @@ repair echo does not replay the command.
 Eligibility is server-side: only a command that is implemented, non-destructive
 and bound in the active profile runs. Destructive commands (`status.discard`,
 `branch.delete`, `tag.delete`, `reset.hard`, `commit.extend`, `remote.remove`,
-`notes.remove`, and the planned `stash.drop`) are excluded and stay reachable
+`notes.remove`, and `stash.drop`) are excluded and stay reachable
 only through their explicit code actions. Plain-key recovery adds no confirmation
 of its own and never auto-confirms or skips an existing prompt; a multi-key
 paste, a planned command, and a document that changed since display are refused
