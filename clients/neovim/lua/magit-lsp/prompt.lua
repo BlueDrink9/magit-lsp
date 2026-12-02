@@ -47,6 +47,22 @@ local function format_item(item)
   return item.label
 end
 
+--- Run `vim.ui.select` and hand the answer to `on_choice` after giving focus
+--- back to the window the prompt opened from, so buffer keys keep working on
+--- the originating view even when an overridden picker took focus.
+---@param items table[]
+---@param opts table `vim.ui.select` options
+---@param on_choice fun(choice: any|nil)
+local function select_with_focus_restore(items, opts, on_choice)
+  local win = vim.api.nvim_get_current_win()
+  vim.ui.select(items, opts, function(choice)
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_set_current_win, win)
+    end
+    on_choice(choice)
+  end)
+end
+
 --- Run a text prompt; `on_value` receives the typed string.
 local function ask_text(client_id, params, on_value)
   if params.secret then
@@ -74,7 +90,7 @@ local function ask_confirm(client_id, params)
   -- A destructive question focuses "No" first.
   local no = params.noLabel or "No"
   local labels = (params.destructive or params.default == false) and { no, yes } or { yes, no }
-  vim.ui.select(labels, { prompt = params.title }, function(choice)
+  select_with_focus_restore(labels, { prompt = params.title }, function(choice)
     if choice == nil then
       finish(client_id, params, true)
     else
@@ -91,7 +107,7 @@ local function ask_choice(client_id, params)
   if params.allowCustom then
     items[#items + 1] = { id = "__custom__", label = "Enter custom value…" }
   end
-  vim.ui.select(items, {
+  select_with_focus_restore(items, {
     prompt = params.title,
     format_item = format_item,
   }, function(item)
@@ -133,7 +149,7 @@ local function ask_multi(client_id, params)
     end
     items[#items + 1] = { id = "__done__", label = "Done" }
 
-    vim.ui.select(items, {
+    select_with_focus_restore(items, {
       prompt = params.title,
       format_item = format_item,
     }, function(item)
