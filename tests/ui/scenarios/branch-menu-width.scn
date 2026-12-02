@@ -8,6 +8,16 @@ size: 60x24
 ---
 keys: b
 wait
+# At 60 columns the checkout variants own a dedicated block: the "Checkout
+# new" title line is followed directly by its `c`, `s` and `w` rows, so the
+# variants read as that block's items rather than as continuation of the
+# neighbouring "Checkout" column.
+expect screen matches /^ Checkout new\n {2}c {2}checkout new branch\n {2}s {2}new spin-off\n {2}w {2}checkout new worktree$/
+# The create-only variants stay under "Create" (which shares its row with
+# "Do") and never share a line with the checkout rows above.
+expect screen matches /^ Create\s+Do$/
+expect screen matches /^ {2}n {2}new branch /
+expect screen matches /^ {2}W {2}new worktree /
 expect screen contains "Checkout new"
 expect screen contains "checkout new branch"
 expect screen contains "checkout new worktree"

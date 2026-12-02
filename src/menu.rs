@@ -727,6 +727,22 @@ impl Block {
         1 + self.group.items.len()
     }
 
+    /// Whether this block's title extends another block's title and its own
+    /// item labels repeat that parent title. Sharing a heading row with the
+    /// parent would then read as one column ("Checkout" ... "Checkout new"),
+    /// so such a block is laid out in a row of its own.
+    fn extends_another(&self, blocks: &[Block]) -> bool {
+        blocks.iter().any(|parent| {
+            parent.group.title != self.group.title
+                && title_extends(&parent.group.title, &self.group.title)
+                && self.group.items.iter().any(|item| {
+                    item.label()
+                        .to_ascii_lowercase()
+                        .starts_with(&parent.group.title.to_ascii_lowercase())
+                })
+        })
+    }
+
     fn content(&self, offset: usize) -> Option<String> {
         if offset == 0 {
             Some(format!(" {}", self.group.title))
@@ -739,12 +755,23 @@ impl Block {
     }
 }
 
-/// Greedily place blocks left to right, wrapping at `cols`.
+/// Greedily place blocks left to right, wrapping at `cols`. A block whose
+/// title extends a sibling's title and whose labels repeat it would otherwise
+/// share that sibling's heading row and read as its continuation, so it takes
+/// its own row.
 fn wrap(blocks: &[Block], cols: usize) -> Vec<Vec<&Block>> {
     let mut rows: Vec<Vec<&Block>> = Vec::new();
     let mut current: Vec<&Block> = Vec::new();
     let mut used = 0;
     for block in blocks {
+        if block.extends_another(blocks) {
+            if !current.is_empty() {
+                rows.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            rows.push(vec![block]);
+            continue;
+        }
         if !current.is_empty() && used + block.width > cols {
             rows.push(std::mem::take(&mut current));
             used = 0;
@@ -756,6 +783,17 @@ fn wrap(blocks: &[Block], cols: usize) -> Vec<Vec<&Block>> {
         rows.push(current);
     }
     rows
+}
+
+/// Whether `child` is `parent` plus at least one more word, ignoring case:
+/// `"Checkout new"` extends `"Checkout"`, `"Edit HEAD"` does not extend
+/// `"Edit and rebase"`.
+fn title_extends(parent: &str, child: &str) -> bool {
+    let parent = parent.to_ascii_lowercase();
+    let child = child.to_ascii_lowercase();
+    child.len() > parent.len()
+        && child.starts_with(&parent)
+        && child.as_bytes().get(parent.len()) == Some(&b' ')
 }
 
 /// Wrap one rendered argument line so it fits `cols`, breaking at runs of
