@@ -1,7 +1,7 @@
 use magit_lsp_test_support as common;
 
 use common::{git, write, RepoFixture};
-use magit_lsp::git::{GitFailure, GitRepo, NetworkOutcome, RebaseState};
+use magit_lsp::git::{ConflictState, GitFailure, GitRepo, NetworkOutcome, RebaseState};
 use magit_lsp::Error;
 use std::cell::Cell;
 use std::path::Path;
@@ -184,7 +184,10 @@ fn seam_reports_the_same_result_as_the_direct_conflict_detector() {
     let direct = repo.rebase_state().unwrap();
     assert_eq!(direct, Some(RebaseState { conflicted: true }));
     let via_seam = repo.network_operation("origin", || Ok(())).unwrap();
-    assert_eq!(via_seam, NetworkOutcome::Conflicted(direct.unwrap()));
+    assert_eq!(
+        via_seam,
+        NetworkOutcome::Conflicted(ConflictState::Rebase(direct.unwrap()))
+    );
 
     let conflict = GitFailure {
         exit_code: 1,
@@ -198,7 +201,7 @@ fn seam_reports_the_same_result_as_the_direct_conflict_detector() {
         .unwrap();
     assert_eq!(
         via_seam,
-        NetworkOutcome::Conflicted(RebaseState { conflicted: true }),
+        NetworkOutcome::Conflicted(ConflictState::Rebase(RebaseState { conflicted: true })),
         "a failed operation that left conflicts is conflicted, not refused"
     );
 

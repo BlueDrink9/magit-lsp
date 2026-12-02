@@ -40,7 +40,7 @@ pub fn definition() -> MenuDef {
             group(
                 "Actions",
                 vec![
-                    action("m", "merge.plain", "Merge", "magit-merge-plain", "R-7.1"),
+                    action("m", "merge.plain", "Merge", "magit-merge-plain", ""),
                     action(
                         "e",
                         "merge.editmsg",
@@ -77,6 +77,7 @@ pub fn definition() -> MenuDef {
                         "magit-merge-dissolve",
                         "R-7.1",
                     ),
+                    action("A", "merge.abort", "Abort merge", "magit-merge-abort", ""),
                 ],
             ),
         ],

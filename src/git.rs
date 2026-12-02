@@ -463,7 +463,23 @@ pub struct RebaseState {
     pub conflicted: bool,
 }
 
-/// Outcome of one network-facing Git operation run through the shared seam.
+/// Git operation state relevant to an in-progress merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// The Git operation that stopped with conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictState {
+    /// A paused rebase owns the worktree.
+    Rebase(RebaseState),
+    /// A paused merge owns the worktree.
+    Merge(MergeState),
+}
+
+/// Outcome of one Git operation run through the shared conflict seam.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkOutcome {
     /// Git completed without leaving a conflicted result.
@@ -472,17 +488,17 @@ pub enum NetworkOutcome {
     /// keeps the user-facing summary and hint of the existing error shape.
     Refused(UserError),
     /// Git stopped with conflicts the worktree must resolve; the state comes
-    /// from the existing rebase detector.
-    Conflicted(RebaseState),
+    /// from the rebase or merge detector, whichever owns the worktree.
+    Conflicted(ConflictState),
 }
 
-/// Explain a refused network operation in the same shape as other Git errors.
+/// Explain a refused operation in the same shape as other Git errors.
 ///
 /// A Git command failure keeps [`crate::errors::map_git_failure`]'s summary,
 /// detail and command. A boundary refusal is a plain error whose message is
-/// the summary. Refusals always gain a next-step hint because the caller has
-/// no other advice to offer.
-fn network_refusal(error: Error) -> UserError {
+/// the summary. Refusals always gain `hint` because the caller has no other
+/// advice to offer.
+fn operation_refusal(error: Error, hint: &str) -> UserError {
     let mut user = match error.user_error() {
         Some(user) => user,
         None => UserError {
@@ -493,8 +509,7 @@ fn network_refusal(error: Error) -> UserError {
         },
     };
     if user.hint.is_none() {
-        user.hint =
-            Some("Check the remote name and URL with `git remote -v`, then try again.".to_string());
+        user.hint = Some(hint.to_string());
     }
     user
 }
@@ -1027,6 +1042,19 @@ impl GitRepo {
         }))
     }
 
+    /// Detect an active merge in this worktree, including conflict state.
+    ///
+    /// A merge leaves `MERGE_HEAD` in the Git directory until it completes or
+    /// is aborted; unresolved index entries are the shared conflict signal.
+    pub fn merge_state(&self) -> Result<Option<MergeState>> {
+        if !self.git_dir.join("MERGE_HEAD").exists() {
+            return Ok(None);
+        }
+        Ok(Some(MergeState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
     /// Whether a merge- or apply-backend rebase currently owns this worktree.
     fn rebase_in_progress(&self) -> bool {
         let merge = self.git_dir.join("rebase-merge").is_dir();
@@ -1050,6 +1078,21 @@ impl GitRepo {
     /// Abort an active rebase.
     pub fn rebase_abort(&self) -> Result<()> {
         self.rebase_operation("--abort", false)
+    }
+
+    /// Merge `target` into the current branch without opening an editor.
+    ///
+    /// The caller runs this through [`Self::merge_operation`], which classifies
+    /// a refusal or conflicted result. `target` cannot begin with `-`, so it
+    /// never selects a different Git option.
+    pub fn merge(&self, target: &str) -> Result<()> {
+        Self::reject_option_like("merge target", target)?;
+        self.run(&["merge", "--no-edit", target]).map(|_| ())
+    }
+
+    /// Abort an active merge, restoring the pre-merge HEAD and worktree.
+    pub fn merge_abort(&self) -> Result<()> {
+        self.run(&["merge", "--abort"]).map(|_| ())
     }
 
     /// Run `git absorb` against this repository using the optional external
@@ -1736,33 +1779,74 @@ impl GitRepo {
     ///
     /// `remote` is validated before `operation` runs, so option-like input is
     /// a refusal instead of selecting a different Git operation. A Git command
-    /// failure is a refusal unless it left a conflicted rebase, in which case
-    /// [`NetworkOutcome::Conflicted`] carries the state from the existing
-    /// rebase detector. Any other error, including cancellation, propagates
-    /// unchanged so a caller never mistakes it for a refusal or applies a
-    /// partial result.
+    /// failure is a refusal unless it left a conflicted rebase or merge, in
+    /// which case [`NetworkOutcome::Conflicted`] carries that state. Any other
+    /// error, including cancellation, propagates unchanged so a caller never
+    /// mistakes it for a refusal or applies a partial result.
     pub fn network_operation<F>(&self, remote: &str, operation: F) -> Result<NetworkOutcome>
     where
         F: FnOnce() -> Result<()>,
     {
         if let Err(error) = Self::reject_option_like("remote name", remote) {
-            return Ok(NetworkOutcome::Refused(network_refusal(error)));
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the remote name and URL with `git remote -v`, then try again.",
+            )));
         }
+        self.classify_operation(
+            operation,
+            "Check the remote name and URL with `git remote -v`, then try again.",
+        )
+    }
+
+    /// Run one merge operation through the shared conflict seam.
+    ///
+    /// A Git failure that left a paused merge or rebase is conflicted; any
+    /// other Git failure is a refusal carrying `refusal_hint`. Cancellation and
+    /// non-Git errors propagate so they are never mistaken for a refusal.
+    pub fn merge_operation<F>(&self, refusal_hint: &str, operation: F) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        self.classify_operation(operation, refusal_hint)
+    }
+
+    /// Classify a finished operation as clean, refused or conflicted.
+    fn classify_operation<F>(&self, operation: F, refusal_hint: &str) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
         if let Err(error) = operation() {
             if error.git.is_none() {
                 return Err(error);
             }
-            if let Some(state) = self.rebase_state()? {
-                if state.conflicted {
-                    return Ok(NetworkOutcome::Conflicted(state));
-                }
+            if let Some(state) = self.conflicted_state()? {
+                return Ok(NetworkOutcome::Conflicted(state));
             }
-            return Ok(NetworkOutcome::Refused(network_refusal(error)));
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                refusal_hint,
+            )));
         }
-        match self.rebase_state()? {
-            Some(state) if state.conflicted => Ok(NetworkOutcome::Conflicted(state)),
-            _ => Ok(NetworkOutcome::Clean),
+        match self.conflicted_state()? {
+            Some(state) => Ok(NetworkOutcome::Conflicted(state)),
+            None => Ok(NetworkOutcome::Clean),
         }
+    }
+
+    /// The paused rebase or merge that currently owns the worktree, if any.
+    fn conflicted_state(&self) -> Result<Option<ConflictState>> {
+        if let Some(state) = self.rebase_state()? {
+            if state.conflicted {
+                return Ok(Some(ConflictState::Rebase(state)));
+            }
+        }
+        if let Some(state) = self.merge_state()? {
+            if state.conflicted {
+                return Ok(Some(ConflictState::Merge(state)));
+            }
+        }
+        Ok(None)
     }
 
     /// Read the stored description of an existing local branch, or `None`

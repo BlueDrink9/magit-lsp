@@ -386,6 +386,8 @@ pub enum PromptAction {
     },
     /// Resolve a revision for the originating selection view.
     Revision,
+    /// Merge the answered branch or revision into the current branch.
+    MergePlain,
     /// New branch flow: the answered starting point, then the name.
     BranchCreateStart,
     /// Second half of a create: create at this validated startpoint.
@@ -768,6 +770,7 @@ pub fn resume_prompt(
                 ..Default::default()
             })
         }
+        PromptAction::MergePlain => merge_plain_answered(ctx, answer),
         PromptAction::BranchCreateStart => {
             let PromptValue::Text(startpoint) = answer else {
                 return Err(crate::Error::new("Expected a starting point"));
@@ -2155,6 +2158,8 @@ fn build() -> Registry {
             run: commit_create,
             effects: &[EffectKind::EditDocument],
         },
+        command! { id: "merge.plain", scope: Scope::MenuAction, doc: "Merge a branch or revision", status: CommandStatus::Implemented, run: merge_plain, effects: &[] },
+        command! { id: "merge.abort", scope: Scope::MenuAction, doc: "Abort the merge in progress", status: CommandStatus::Implemented, run: merge_abort, effects: &[] },
         command! { id: "rebase.continue", scope: Scope::MenuAction, doc: "Continue rebase", status: CommandStatus::Implemented, run: rebase_continue, effects: &[] },
         command! { id: "rebase.skip", scope: Scope::MenuAction, doc: "Skip rebase commit", status: CommandStatus::Implemented, run: rebase_skip, effects: &[] },
         command! { id: "rebase.abort", scope: Scope::MenuAction, doc: "Abort rebase", status: CommandStatus::Implemented, run: rebase_abort, effects: &[] },
@@ -2752,6 +2757,89 @@ fn rebase_action(
         refresh: true,
         ..Default::default()
     })
+}
+
+/// Ask for the branch or revision to merge into the current branch.
+fn merge_plain(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Merge branch or revision", "", "Branch or revision"),
+            PromptAction::MergePlain,
+        )),
+        ..Default::default()
+    })
+}
+
+/// Merge the answered target and report the classified outcome.
+fn merge_plain_answered(ctx: &mut CommandCtx<'_>, answer: PromptValue) -> Result<CommandOutcome> {
+    let Some(target) = prompt_text(answer) else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Enter a branch or revision to merge",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let outcome = repo
+        .merge_operation("Check the branch or revision name, then try again.", || {
+            repo.merge(&target)
+        })?;
+    report_merge_outcome(ctx, outcome, format!("Merged {target}"))
+}
+
+/// Abort the merge in progress, refusing when no merge owns the worktree.
+fn merge_abort(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.merge_state()?.is_none() {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "No merge is in progress.".to_string(),
+            hint: Some("Start a merge from the merge menu, then abort it.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    }
+    let outcome = repo.merge_operation("Check for local changes, then try again.", || {
+        repo.merge_abort()
+    })?;
+    report_merge_outcome(ctx, outcome, "Aborted merge".to_string())
+}
+
+/// Report a merge outcome: success refreshes, a refusal keeps its hint, and a
+/// conflicted result points at resolving the conflicts or aborting the merge.
+fn report_merge_outcome(
+    ctx: &mut CommandCtx<'_>,
+    outcome: NetworkOutcome,
+    success: String,
+) -> Result<CommandOutcome> {
+    match outcome {
+        NetworkOutcome::Clean => ctx.info(success),
+        NetworkOutcome::Refused(user) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: user.summary,
+            hint: user.hint,
+            detail: user.detail,
+        }),
+        NetworkOutcome::Conflicted(_) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: crate::errors::CONFLICT_SUMMARY.to_string(),
+            hint: Some(crate::errors::CONFLICT_HINT.to_string()),
+            detail: None,
+        }),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// The trimmed text of a prompt answer, unless it is empty or not text.
+fn prompt_text(answer: PromptValue) -> Option<String> {
+    let PromptValue::Text(text) = answer else {
+        return None;
+    };
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Run a branch operation, reporting the Git result as a readable message.
