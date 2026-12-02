@@ -184,22 +184,22 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `patch.request-pull` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.save` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `process-log.clear` | process-log | Implemented | — | — | Available | Available | Available | — |
-| `pull.fetch-remotes` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.fetch-remotes-prune` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.from-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.from-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `pull.fetch-remotes` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.fetch-remotes-prune` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.from-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.from-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `pull.into-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `pull.other` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `push.configure` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.current` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.matching` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.notes-ref` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `push.other` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `push.refspecs` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.tag` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.tags` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.to-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.to-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `push.to-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `push.to-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `rebase.abort` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `rebase.autosquash` | menu-action | Planned (R-7.3) | — | — | Planned (R-7.3) | Planned (R-7.3) | Planned (R-7.3) | — |
 | `rebase.change-dates` | menu-action | Planned (R-7.3) | — | — | Planned (R-7.3) | Planned (R-7.3) | Planned (R-7.3) | — |

@@ -69,12 +69,12 @@
 | `-` | `=r` | `-` | Implemented | pull |
 | `-` | `-A` | `-` | Implemented | pull |
 | `-` | `-F` | `-` | Implemented | pull |
-| `magit-pull-from-pushremote` | `F p` | `pull.from-pushremote` | Planned R-6.2 | pull |
-| `magit-pull-from-upstream` | `F u` | `pull.from-upstream` | Planned R-6.2 | pull |
-| `magit-pull-branch` | `F e` | `pull.other` | Planned R-6.2 | pull |
+| `magit-pull-from-pushremote` | `F p` | `pull.from-pushremote` | Implemented | pull |
+| `magit-pull-from-upstream` | `F u` | `pull.from-upstream` | Implemented | pull |
+| `magit-pull-branch` | `F e` | `pull.other` | Implemented | pull |
 | `magit-pull-into-upstream` | `F U` | `pull.into-upstream` | Planned R-6.2 | pull |
-| `magit-fetch-all-no-prune` | `F f` | `pull.fetch-remotes` | Planned R-6.2 | pull |
-| `magit-fetch-all-prune` | `F F` | `pull.fetch-remotes-prune` | Planned R-6.2 | pull |
+| `magit-fetch-all-no-prune` | `F f` | `pull.fetch-remotes` | Implemented | pull |
+| `magit-fetch-all-prune` | `F F` | `pull.fetch-remotes-prune` | Implemented | pull |
 | `-` | `?` | `open.dispatch` | Implemented | pull |
 | `-` | `-f` | `-` | Implemented | push |
 | `-` | `-F` | `-` | Implemented | push |
@@ -84,10 +84,10 @@
 | `-` | `-T` | `-` | Implemented | push |
 | `-` | `-t` | `-` | Implemented | push |
 | `-` | `=o` | `-` | Implemented | push |
-| `magit-push-current-to-pushremote` | `P p` | `push.to-pushremote` | Planned R-6.2 | push |
-| `magit-push-current-to-upstream` | `P u` | `push.to-upstream` | Planned R-6.2 | push |
+| `magit-push-current-to-pushremote` | `P p` | `push.to-pushremote` | Implemented | push |
+| `magit-push-current-to-upstream` | `P u` | `push.to-upstream` | Implemented | push |
 | `magit-push-current` | `P e` | `push.current` | Planned R-6.2 | push |
-| `magit-push-other` | `P o` | `push.other` | Planned R-6.2 | push |
+| `magit-push-other` | `P o` | `push.other` | Implemented | push |
 | `magit-push-refspecs` | `P r` | `push.refspecs` | Planned R-6.2 | push |
 | `magit-push-matching` | `P m` | `push.matching` | Planned R-6.2 | push |
 | `magit-push-tag` | `P T` | `push.tag` | Planned R-6.2 | push |
