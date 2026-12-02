@@ -2111,7 +2111,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T058 — diff-arguments.**
   - **Done:** `7b49a82` (single seam: `GitRepo::diff_context` default 3 + `with_diff_context`, `-U<n>` in `diff_side`/`range_diff`/`revision_detail`; threaded through `Session`/`CommandCtx`/action + verification repos/server wiring/harness; `diff --binary` fingerprints intentionally context-free).
   - **Verified:** `make test-rust FILTER="--test diff_view --test config --test log_view"` → ok (50 passed; re-verified post-format).
-- [ ] **T059 — push-baseline.**
+- [x] **T059 — push-baseline.**
+  - **Done:** `9800612` (push-else-upstream baseline behind the Git boundary; unresolvable push ref falls back to upstream, never fetches; no-baseline label kept).
+  - **Verified:** `make test-rust FILTER="--test status_render"` → ok.
 - [ ] **T060 — status-history-sections.**
 - [ ] **T061 — unpulled-and-headers.**
 - [ ] **T062 — commit-staged-diff.**
