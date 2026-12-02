@@ -2123,7 +2123,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T062 — commit-staged-diff.**
   - **Done:** `2a0aca6` (rich-client-only `Placement::Bottom` staged-diff companion beside the commit draft; configured context; refresh-safe; errors logged-and-skipped so diff reads never block commits; close lifecycle stays with T064).
   - **Verified:** `make test-rust FILTER="--test editor_drafts"` → ok (26 passed).
-- [ ] **T063 — commit-trailers-lint.**
+- [x] **T063 — commit-trailers-lint.**
+  - **Done:** `5ffdc3e` (pure `editor/lint.rs` rules + signoff helper; `author_ident` via `git var`; `commit-message.add-signoff` draft-lane applyEdit push, idempotent; advisory publish/clear diagnostics; close lifecycle stays with T064).
+  - **Verified:** `make test-rust FILTER="--test editor_drafts"` → ok (30 passed; re-verified post-format).
 - [ ] **T064 — commit-edit-close.**
 - [ ] **T065 — targeted-fixup-squash.**
 - [ ] **T066 — instant-rewrite.**
