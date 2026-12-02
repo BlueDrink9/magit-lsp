@@ -2513,3 +2513,300 @@ fn disconnect_during_commit_msg_hook_cancels_owned_hook_without_committing() {
     std::fs::remove_file(&hook).unwrap();
     tmp.git(&["commit", "-m", "follow-up"]);
 }
+
+/// Staff a re-armable `status` gate whose first (view-open) generation is
+/// already consumed, so the next `status` read belongs to the commit preflight.
+#[cfg(unix)]
+fn status_gate_after_open() -> GatedGit {
+    let gate = GatedGit::arm_rearmable("status");
+    let mut warm = gate.command(&["status"]);
+    warm.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut warm = warm.spawn().expect("warm the status gate");
+    gate.wait_entered_within(Duration::from_secs(10));
+    gate.release();
+    assert!(warm.wait().expect("warm status").success());
+    gate
+}
+
+/// Open the commit menu from the status view, returning its id and render version.
+#[cfg(unix)]
+fn open_commit_menu(server: &mut TestServer, status: &str, version: u64) -> (String, u64) {
+    server.send(json!({"jsonrpc":"2.0","id":30,"method":"view/key",
+        "params":{"viewId":status,"version":version,"key":"c",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let response = server.response_with_id(30);
+    assert!(response.get("error").is_none(), "{response}");
+    let menu = pushed_view_id(&response, "menu.commit");
+    let render = recv_opened(server, &menu);
+    (menu, render["params"]["version"].as_u64().unwrap())
+}
+
+/// The message text of a `view/effects` frame, if it carries one.
+fn effect_texts(message: &Value) -> Vec<String> {
+    message["params"]["effects"]
+        .as_array()
+        .map(|effects| {
+            effects
+                .iter()
+                .filter(|effect| effect["type"] == json!("message"))
+                .filter_map(|effect| effect["text"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_key_answers_before_a_gated_status_read() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("f.txt", standard_changes())
+        .build();
+    let gate = status_gate_after_open();
+    let mut server = spawn_with_env(&gate.child_env());
+    server.recv_timeout = Duration::from_secs(20);
+    server.auto_respond_to_progress_create();
+    server.initialize_rich(json!({"window":{"workDoneProgress":true}}));
+    let (status, status_version) = open_view_versioned(&mut server, 2, &repo_param(tmp.path()));
+    let (menu, menu_version) = open_commit_menu(&mut server, &status, status_version);
+
+    // Arm after the open and the menu: the commit preflight's status read is
+    // the next `status` invocation.
+    gate.rearm();
+
+    server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/key",
+        "params":{"viewId":menu,"version":menu_version,"key":"c",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+
+    let mut response = None;
+    let mut setup_token = None;
+    loop {
+        let message = server.recv();
+        if let Some((token, phase)) = progress_event(&message) {
+            if phase == "begin" && message["params"]["value"]["message"] == json!("commit") {
+                setup_token = Some(token);
+            }
+        }
+        if message["id"] == json!(4) {
+            response = Some(message);
+        }
+        if response.is_some() && setup_token.is_some() {
+            break;
+        }
+    }
+    let response = response.expect("the commit key answered");
+    assert!(response.get("error").is_none(), "{response}");
+    let setup_token = setup_token.expect("the commit setup token began");
+    gate.wait_entered_within(Duration::from_secs(10));
+    assert!(!gate.is_released(), "the gated status read is still parked");
+
+    // A further mutation key is refused readably rather than stalling on the
+    // session lock the setup worker no longer holds.
+    server.send(json!({"jsonrpc":"2.0","id":5,"method":"view/key",
+        "params":{"viewId":status,"version":status_version,"key":"S",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let refused = server.response_with_id(5);
+    assert!(
+        refused["result"]["effects"]
+            .as_array()
+            .is_some_and(|effects| {
+                effects.iter().any(|effect| {
+                    effect["type"] == json!("message")
+                        && effect["text"] == json!("Wait for the current Git operation to finish")
+                })
+            }),
+        "a mutation key while the setup is gated must be refused: {refused}"
+    );
+
+    // Release the status read: the draft and its rich companion open, the setup
+    // token ends, and the real commit token takes over.
+    gate.release();
+    let mut edit = None;
+    let mut companion = false;
+    let mut setup_ended = false;
+    let mut commit_token = None;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while edit.is_none() || !companion || commit_token.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the draft, its companion and the commit token never arrived"
+        );
+        let message = server.recv();
+        if let Some((token, phase)) = progress_event(&message) {
+            if phase == "end" && token == setup_token {
+                setup_ended = true;
+            }
+            if phase == "begin"
+                && message["params"]["value"]["message"] == json!("commit")
+                && token != setup_token
+            {
+                commit_token = Some(token);
+            }
+        }
+        if message["method"] == json!("view/effects") {
+            if let Some(effects) = message["params"]["effects"].as_array() {
+                if effects.iter().any(|effect| {
+                    effect["type"] == json!("pushView")
+                        && effect["descriptor"]["kind"] == json!("diff")
+                }) {
+                    companion = true;
+                }
+                if let Some(found) = effects
+                    .iter()
+                    .find(|effect| effect["type"] == json!("editDocument"))
+                {
+                    edit = Some(found.clone());
+                }
+            }
+        }
+    }
+    assert!(
+        setup_ended,
+        "the setup progress ended when the draft opened"
+    );
+    let commit_token = commit_token.expect("the commit worker token began");
+    let edit = edit.expect("the commit draft opened");
+
+    // Finish the draft so the commit token ends with the real outcome.
+    server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":edit["uri"],"languageId":"gitcommit","version":1,"text":edit["text"]}}}));
+    server.send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+        "textDocument":{"uri":edit["uri"],"version":2},"contentChanges":[{"text":"Gated slow filesystem commit\n"}]}}));
+    server.send(
+        json!({"jsonrpc":"2.0","id":6,"method":"workspace/executeCommand","params":{
+        "command":"magit.command","arguments":[{"command":"common.confirm","runId":edit["runId"],
+            "uri":edit["uri"],"version":2,"source":"synchronized"}]}}),
+    );
+    assert!(server.response_with_id(6).get("error").is_none());
+    let mut committed = false;
+    let mut ended = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !(committed && ended) {
+        assert!(
+            Instant::now() < deadline,
+            "the commit outcome or its progress end never arrived"
+        );
+        let message = server.recv();
+        if let Some((token, phase)) = progress_event(&message) {
+            if phase == "end" && token == commit_token {
+                ended = true;
+            }
+        }
+        if message["method"] == json!("view/effects")
+            && effect_texts(&message)
+                .iter()
+                .any(|text| text.starts_with("Committed"))
+        {
+            committed = true;
+        }
+    }
+    assert_eq!(
+        tmp.git(&["log", "-1", "--format=%B"]).trim(),
+        "Gated slow filesystem commit"
+    );
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(20));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_gated_commit_setup_does_not_open_a_draft() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("f.txt", standard_changes())
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    let index = tmp.git(&["ls-files", "--stage", "-z"]);
+    let gate = status_gate_after_open();
+    let mut server = spawn_with_env(&gate.child_env());
+    server.recv_timeout = Duration::from_secs(20);
+    server.auto_respond_to_progress_create();
+    server.initialize_rich(json!({"window":{"workDoneProgress":true}}));
+    let (status, status_version) = open_view_versioned(&mut server, 2, &repo_param(tmp.path()));
+    let (menu, menu_version) = open_commit_menu(&mut server, &status, status_version);
+    gate.rearm();
+
+    server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/key",
+        "params":{"viewId":menu,"version":menu_version,"key":"c",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let mut response = None;
+    let mut setup_token = None;
+    loop {
+        let message = server.recv();
+        if let Some((token, phase)) = progress_event(&message) {
+            if phase == "begin" && message["params"]["value"]["message"] == json!("commit") {
+                setup_token = Some(token);
+            }
+        }
+        if message["id"] == json!(4) {
+            response = Some(message);
+        }
+        if response.is_some() && setup_token.is_some() {
+            break;
+        }
+    }
+    assert!(response
+        .expect("the commit key answered")
+        .get("error")
+        .is_none());
+    let setup_token = setup_token.expect("the commit setup token began");
+    gate.wait_entered_within(Duration::from_secs(10));
+
+    server.send(
+        json!({"jsonrpc":"2.0","method":"window/workDoneProgress/cancel",
+        "params":{"token":setup_token}}),
+    );
+
+    let mut ended = false;
+    let mut draft = false;
+    let mut committed = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ended {
+        assert!(
+            Instant::now() < deadline,
+            "the cancelled setup never ended its progress"
+        );
+        let message = server.recv();
+        if let Some((token, phase)) = progress_event(&message) {
+            if phase == "end" && token == setup_token {
+                ended = true;
+            }
+        }
+        if message["method"] == json!("view/effects") {
+            if let Some(effects) = message["params"]["effects"].as_array() {
+                draft |= effects
+                    .iter()
+                    .any(|effect| effect["type"] == json!("editDocument"));
+            }
+            committed |= effect_texts(&message)
+                .iter()
+                .any(|text| text.starts_with("Committed"));
+        }
+    }
+    // Drain anything the cancellation raced with before concluding.
+    for message in server.drain_notifications() {
+        if message["method"] == json!("view/effects") {
+            if let Some(effects) = message["params"]["effects"].as_array() {
+                draft |= effects
+                    .iter()
+                    .any(|effect| effect["type"] == json!("editDocument"));
+            }
+            committed |= effect_texts(&message)
+                .iter()
+                .any(|text| text.starts_with("Committed"));
+        }
+    }
+    assert!(!draft, "a cancelled setup must not open a draft");
+    assert!(!committed, "a cancelled setup must not commit");
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(tmp.git(&["ls-files", "--stage", "-z"]), index);
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(20));
+    assert!(status.success(), "server exited: {status:?}");
+}

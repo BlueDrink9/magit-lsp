@@ -25,6 +25,33 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+thread_local! {
+    /// Set while `view/key` asks the commit command to skip its slow preflight.
+    static DEFER_COMMIT_PREFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the commit command's slow preflight deferred to the caller.
+///
+/// The server's key path sets this so the session command only validates
+/// arguments here; the detached setup worker then reads status and resolves the
+/// clean-tree/stage-confirm branches without the session lock, so the `view/key`
+/// response never waits on a slow filesystem.
+pub(crate) fn with_deferred_commit_preflight<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEFER_COMMIT_PREFLIGHT.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = DEFER_COMMIT_PREFLIGHT.with(|flag| flag.replace(true));
+    let _restore = Restore(previous);
+    f()
+}
+
+fn defer_commit_preflight() -> bool {
+    DEFER_COMMIT_PREFLIGHT.with(std::cell::Cell::get)
+}
+
 /// The registry group a command belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -3746,11 +3773,6 @@ fn commit_operation(
             return Ok(CommandOutcome::default());
         }
     };
-    let status = repo.status_listing()?;
-    if kind != crate::git::CommitKind::Create && status.head.is_none() {
-        ctx.info("Cannot edit HEAD: this repository has no commit yet");
-        return Ok(CommandOutcome::default());
-    }
     if kind != crate::git::CommitKind::Create
         && (options.reuse_message.is_some() || options.reedit_message.is_some())
     {
@@ -3759,6 +3781,26 @@ fn commit_operation(
     }
     if kind == crate::git::CommitKind::Reword && options.all {
         ctx.info("Reword uses --only and cannot be combined with --all");
+        return Ok(CommandOutcome::default());
+    }
+    if defer_commit_preflight() {
+        // Only argument validation has run: the detached setup worker reads
+        // status and resolves the clean-tree/stage-confirm branches, so the
+        // key response never waits on a slow filesystem.
+        let operation = match kind {
+            crate::git::CommitKind::Amend => crate::git::CommitOperation::Amend(options),
+            crate::git::CommitKind::Extend => crate::git::CommitOperation::Extend(options),
+            crate::git::CommitKind::Reword => crate::git::CommitOperation::Reword(options),
+            crate::git::CommitKind::Create => crate::git::CommitOperation::Create(options),
+        };
+        return Ok(CommandOutcome {
+            commit: Some(crate::git::RepositoryOperation::Commit(operation)),
+            ..Default::default()
+        });
+    }
+    let status = repo.status_listing()?;
+    if kind != crate::git::CommitKind::Create && status.head.is_none() {
+        ctx.info("Cannot edit HEAD: this repository has no commit yet");
         return Ok(CommandOutcome::default());
     }
     if kind == crate::git::CommitKind::Extend
@@ -3808,23 +3850,7 @@ fn commit_operation(
             });
             return Ok(CommandOutcome::default());
         }
-        let prompt = ViewPromptParams {
-            prompt_id: String::new(),
-            kind: PromptKind::Confirm,
-            title: "Nothing staged. Stage all changes and commit?".to_string(),
-            detail: None,
-            yes_label: None,
-            no_label: None,
-            destructive: None,
-            default: None,
-            placeholder: None,
-            secret: None,
-            items: None,
-            allow_custom: None,
-            preselected: None,
-            min: None,
-            max: None,
-        };
+        let prompt = stage_all_commit_prompt();
         return Ok(CommandOutcome {
             prompt: Some((
                 prompt,
@@ -3844,7 +3870,28 @@ fn commit_operation(
     })
 }
 
-fn head_commit_prompt(title: &str, detail: Option<&str>) -> ViewPromptParams {
+/// Confirm staging every unstaged change before creating a commit.
+pub(crate) fn stage_all_commit_prompt() -> ViewPromptParams {
+    ViewPromptParams {
+        prompt_id: String::new(),
+        kind: PromptKind::Confirm,
+        title: "Nothing staged. Stage all changes and commit?".to_string(),
+        detail: None,
+        yes_label: None,
+        no_label: None,
+        destructive: None,
+        default: None,
+        placeholder: None,
+        secret: None,
+        items: None,
+        allow_custom: None,
+        preselected: None,
+        min: None,
+        max: None,
+    }
+}
+
+pub(crate) fn head_commit_prompt(title: &str, detail: Option<&str>) -> ViewPromptParams {
     ViewPromptParams {
         prompt_id: String::new(),
         kind: PromptKind::Confirm,

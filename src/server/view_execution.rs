@@ -599,22 +599,25 @@ pub(super) fn key_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let handle = shared
         .session(&repo)
         .ok_or_else(|| Error::new(format!("unknown view: {}", p.view_id)))?;
+    let enter = matches!(p.key.as_str(), "\r" | "<CR>" | "Enter");
+    let resolved = {
+        let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+        session.set_keymaps(keymaps);
+        session.resolved_key_command(&p)?
+    };
     if shared.deferred_pending(&repo)
-        && handle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .resolved_key_command(&p)?
-            .is_some_and(|command| repository_mutation_command(&command))
+        && resolved.as_deref().is_some_and(repository_mutation_command)
     {
         return deferred_operation_response();
+    }
+    if !enter && resolved.as_deref().is_some_and(deferred_commit_command) {
+        return run_deferred_commit_key(shared, &repo, &handle, p);
     }
     let (completion, step): (
         Option<crate::session::PromptCompletion>,
         Option<crate::session::Execution>,
     ) = {
         let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
-        session.set_keymaps(keymaps);
-        let enter = matches!(p.key.as_str(), "\r" | "<CR>" | "Enter");
         if enter {
             if let Some((row_id, text)) =
                 session.prompt_key_target(&p.view_id, p.version, p.cursor.line)?
@@ -640,6 +643,372 @@ pub(super) fn key_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let step = step.expect("a key step was prepared");
     let outcome = drive_execution(shared, &repo, step)?;
     Ok(dispatched_outcome(shared, &repo, outcome)?)
+}
+
+/// Commands whose slow commit preflight runs on the detached setup worker.
+fn deferred_commit_command(command: &str) -> bool {
+    matches!(
+        command,
+        "commit.create" | "commit.amend" | "commit.extend" | "commit.reword"
+    )
+}
+
+/// Run a commit key without letting its slow preflight reach the client.
+///
+/// The session command only validates arguments here; the detached worker
+/// reads status and asks the clean-tree/stage-confirm questions while the
+/// repository reservation refuses other mutation keys. The `view/key` response
+/// therefore never waits on a slow filesystem.
+fn run_deferred_commit_key(
+    shared: &Shared,
+    repo: &str,
+    handle: &SessionHandle,
+    p: ViewKeyParams,
+) -> Result<Dispatched> {
+    let Some(reservation) = shared.reserve_deferred(repo.to_string()) else {
+        return deferred_operation_response();
+    };
+    let step = {
+        let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+        crate::commands::with_deferred_commit_preflight(|| session.start_key(&p))?
+    };
+    let result = match step {
+        crate::session::Execution::Done(result) => result,
+        // A commit command never prompts in deferred mode; keep the ordinary
+        // driver authoritative if a menu or continuation changed underneath.
+        other => {
+            drop(reservation);
+            let outcome = drive_execution(shared, repo, other)?;
+            return dispatched_outcome(shared, repo, outcome);
+        }
+    };
+    let Some(operation) = result.commit.clone() else {
+        // The command refused before any Git work (e.g. invalid arguments).
+        drop(reservation);
+        let outcome = drive_execution(shared, repo, crate::session::Execution::Done(result))?;
+        return dispatched_outcome(shared, repo, outcome);
+    };
+    let crate::git::RepositoryOperation::Commit(operation) = operation else {
+        drop(reservation);
+        let outcome = drive_execution(shared, repo, crate::session::Execution::Done(result))?;
+        return dispatched_outcome(shared, repo, outcome);
+    };
+    if shared.closing.load(Ordering::SeqCst) {
+        drop(reservation);
+        return Ok(Dispatched::value(
+            serde_json::json!({ "effects": Vec::<Effect>::new() }),
+        ));
+    }
+    let runtime = tokio::runtime::Handle::current();
+    spawn_deferred_commit(shared, repo, operation, reservation, runtime);
+    let mut effects = result.effects;
+    effects = custom_ui(&shared.client)
+        .prepare_effects(ViewEffectsParams { effects })
+        .effects;
+    Ok(Dispatched::value(serde_json::json!({ "effects": effects })))
+}
+
+/// The commit setup's verdict after the slow reads.
+enum CommitSetupOutcome {
+    /// Run this operation, delivering the effects that precede it.
+    Proceed {
+        operation: crate::git::CommitOperation,
+        effects: Vec<Effect>,
+    },
+    /// Stop without committing, delivering why.
+    Aborted(Vec<Effect>),
+}
+
+/// Read status and resolve the clean-tree/stage-confirm/HEAD branches.
+///
+/// Mirrors the synchronous preflight in `commands::commit_operation`; the
+/// questions are asked through the client's prompt bridge, which is
+/// cancellation-aware, so `window/workDoneProgress/cancel` stops a gated read
+/// or a waiting question.
+fn run_commit_setup(
+    shared: &Shared,
+    repo_path: &str,
+    operation: crate::git::CommitOperation,
+) -> Result<CommitSetupOutcome> {
+    use crate::git::CommitOperation;
+    let repo = crate::git::GitRepo::open(repo_path)?;
+    let status = repo.status_listing()?;
+    let ui = ServerUi::new(shared);
+    let ask = |request: &crate::protocol::ViewPromptParams| -> Result<bool> {
+        Ok(matches!(
+            crate::ui::answer(&ui, request)?,
+            Some(crate::protocol::PromptValue::Bool(true))
+        ))
+    };
+    let changed = || {
+        vec![Effect::message(
+            MessageLevel::Info,
+            "Repository changed while the prompt was open; try again",
+        )]
+    };
+    let committing = || vec![Effect::message(MessageLevel::Info, "Committing…")];
+    match operation {
+        CommitOperation::Create(options) => {
+            let ready = options.allow_empty || (options.all && !status.unstaged.is_empty());
+            if status.staged.is_empty() && !ready {
+                if status.unstaged.is_empty() && status.untracked.is_empty() {
+                    return Ok(CommitSetupOutcome::Aborted(vec![Effect::Message {
+                        level: MessageLevel::Info,
+                        text: "Nothing to commit (working tree clean)".to_string(),
+                        hint: Some(
+                            "Use `git commit --allow-empty` to record an empty commit.".to_string(),
+                        ),
+                        detail: None,
+                    }]));
+                }
+                let untracked = !status.untracked.is_empty();
+                let fingerprint = crate::commands::RepositoryFingerprint::capture(&repo)?;
+                if !ask(&crate::commands::stage_all_commit_prompt())? {
+                    return Ok(CommitSetupOutcome::Aborted(Vec::new()));
+                }
+                if crate::commands::RepositoryFingerprint::capture(&repo)? != fingerprint {
+                    return Ok(CommitSetupOutcome::Aborted(changed()));
+                }
+                let mut effects = crate::dispatch::execute(
+                    &repo,
+                    &crate::dispatch::Resolution::StageAllUnstaged,
+                    &[],
+                )?;
+                if untracked {
+                    effects.extend(crate::dispatch::execute(
+                        &repo,
+                        &crate::dispatch::Resolution::StageAllUntracked,
+                        &[],
+                    )?);
+                }
+                effects.extend(committing());
+                return Ok(CommitSetupOutcome::Proceed {
+                    operation: CommitOperation::Create(options),
+                    effects,
+                });
+            }
+            Ok(CommitSetupOutcome::Proceed {
+                operation: CommitOperation::Create(options),
+                effects: committing(),
+            })
+        }
+        CommitOperation::Amend(options) => {
+            if status.head.is_none() {
+                return Ok(CommitSetupOutcome::Aborted(vec![Effect::message(
+                    MessageLevel::Info,
+                    "Cannot edit HEAD: this repository has no commit yet",
+                )]));
+            }
+            head_commit_setup(
+                &repo,
+                &ask,
+                &committing,
+                &changed,
+                CommitOperation::Amend(options),
+            )
+        }
+        CommitOperation::Reword(options) => {
+            if status.head.is_none() {
+                return Ok(CommitSetupOutcome::Aborted(vec![Effect::message(
+                    MessageLevel::Info,
+                    "Cannot edit HEAD: this repository has no commit yet",
+                )]));
+            }
+            head_commit_setup(
+                &repo,
+                &ask,
+                &committing,
+                &changed,
+                CommitOperation::Reword(options),
+            )
+        }
+        CommitOperation::Extend(mut options) => {
+            if status.head.is_none() {
+                return Ok(CommitSetupOutcome::Aborted(vec![Effect::message(
+                    MessageLevel::Info,
+                    "Cannot edit HEAD: this repository has no commit yet",
+                )]));
+            }
+            let all_covers = options.all && !status.unstaged.is_empty();
+            let forced = options.allow_empty
+                || options.reset_author
+                || options.signoff
+                || options.author.is_some()
+                || options.date.is_some();
+            if status.staged.is_empty() && !all_covers && !forced {
+                if status.unstaged.is_empty() {
+                    return Ok(CommitSetupOutcome::Aborted(vec![Effect::message(
+                        MessageLevel::Info,
+                        "Nothing staged (or unstaged) to extend",
+                    )]));
+                }
+                let fingerprint = crate::commands::RepositoryFingerprint::capture(&repo)?;
+                if !ask(&crate::commands::head_commit_prompt(
+                    "Nothing staged. Commit all tracked changes and extend HEAD?",
+                    None,
+                ))? {
+                    return Ok(CommitSetupOutcome::Aborted(Vec::new()));
+                }
+                if crate::commands::RepositoryFingerprint::capture(&repo)? != fingerprint {
+                    return Ok(CommitSetupOutcome::Aborted(changed()));
+                }
+                options.all = true;
+            }
+            head_commit_setup(
+                &repo,
+                &ask,
+                &committing,
+                &changed,
+                CommitOperation::Extend(options),
+            )
+        }
+    }
+}
+
+/// Resolve the published-HEAD confirmation before a HEAD-editing commit.
+fn head_commit_setup(
+    repo: &crate::git::GitRepo,
+    ask: &impl Fn(&crate::protocol::ViewPromptParams) -> Result<bool>,
+    committing: &impl Fn() -> Vec<Effect>,
+    changed: &impl Fn() -> Vec<Effect>,
+    operation: crate::git::CommitOperation,
+) -> Result<CommitSetupOutcome> {
+    if repo.head_is_published()? {
+        let fingerprint = crate::commands::RepositoryFingerprint::capture(repo)?;
+        if !ask(&crate::commands::head_commit_prompt(
+            "Rewrite published HEAD?",
+            Some(
+                "HEAD is reachable from a remote-tracking branch. Rewriting it may require a force push.",
+            ),
+        ))? {
+            return Ok(CommitSetupOutcome::Aborted(Vec::new()));
+        }
+        if crate::commands::RepositoryFingerprint::capture(repo)? != fingerprint {
+            return Ok(CommitSetupOutcome::Aborted(changed()));
+        }
+    }
+    Ok(CommitSetupOutcome::Proceed {
+        operation,
+        effects: committing(),
+    })
+}
+
+/// Announce, run and abandon one deferred commit setup on a worker.
+fn spawn_deferred_commit(
+    shared: &Shared,
+    repo: &str,
+    operation: crate::git::CommitOperation,
+    reservation: DeferredReservation,
+    runtime: tokio::runtime::Handle,
+) {
+    let sender = shared.sender.clone();
+    let (token, cancel) =
+        shared.begin_progress_with_scope(&sender, "commit", None, Some(repo), None);
+    let progress = ProgressEnd {
+        shared: shared.clone(),
+        token,
+    };
+    let shared_for_worker = shared.clone();
+    let repo = repo.to_string();
+    let worker = std::thread::Builder::new()
+        .name("magit-lsp-commit-setup".to_string())
+        .spawn(move || {
+            // Keep cancellation reachable while status, staging and the
+            // published-HEAD probe run; the prompt bridge polls the same handle.
+            let outcome = crate::runner::with_cancel(Some(cancel), || {
+                run_commit_setup(&shared_for_worker, &repo, operation)
+            });
+            match outcome {
+                Ok(CommitSetupOutcome::Proceed { operation, effects }) => {
+                    // End the setup token and free its reservation before the
+                    // repository worker announces its own run.
+                    drop(progress);
+                    drop(reservation);
+                    send_effects(&shared_for_worker, &sender, effects);
+                    // The setup worker is a plain thread; enter the request
+                    // runtime so the commit worker's progress announcement can
+                    // spawn its create-reply task.
+                    let (pending, companion) = {
+                        let _runtime = runtime.enter();
+                        spawn_repository_operation(
+                            shared_for_worker.clone(),
+                            repo.clone(),
+                            crate::git::RepositoryOperation::Commit(operation),
+                        )
+                    };
+                    deliver_commit_admission(
+                        &shared_for_worker,
+                        &repo,
+                        &sender,
+                        pending,
+                        companion,
+                    );
+                }
+                Ok(CommitSetupOutcome::Aborted(effects)) => {
+                    send_effects(&shared_for_worker, &sender, effects);
+                    drop(progress);
+                    drop(reservation);
+                }
+                Err(error) => {
+                    let effects = errors::effects_for_result(Err(error)).unwrap_or_else(|error| {
+                        vec![Effect::message(MessageLevel::Error, error.to_string())]
+                    });
+                    send_effects(&shared_for_worker, &sender, effects);
+                    drop(progress);
+                    drop(reservation);
+                }
+            }
+        });
+    if let Err(error) = worker {
+        tracing::warn!(%error, "failed to start the commit setup worker");
+    }
+}
+
+/// Send post-response effects through the client's effect channel.
+fn send_effects(shared: &Shared, sender: &mpsc::UnboundedSender<Message>, effects: Vec<Effect>) {
+    for message in effect_notifications(&shared.client, effects) {
+        let _ = sender.send(message);
+    }
+}
+
+/// Deliver the draft admission and rich companion a commit worker prepared.
+fn deliver_commit_admission(
+    shared: &Shared,
+    repo: &str,
+    sender: &mpsc::UnboundedSender<Message>,
+    pending_render: Option<ViewRender>,
+    companion: Option<CompanionView>,
+) {
+    let mut pushed = false;
+    if let Some((descriptor, render, keymap)) = companion {
+        let view_id = descriptor.id.clone();
+        shared
+            .view_repos
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(view_id, repo.to_string());
+        send_effects(shared, sender, vec![Effect::PushView { descriptor }]);
+        if let Some(message) = deliver_render(shared, render) {
+            let _ = sender.send(message);
+        }
+        if shared.dynamic_keymaps() {
+            if let Some(keymap) = keymap {
+                let _ = sender.send(Message::Notification(Notification::new(
+                    VIEW_KEYMAP.to_string(),
+                    keymap,
+                )));
+            }
+        }
+        pushed = true;
+    }
+    if let Some(render) = pending_render {
+        if let Some(message) = deliver_render(shared, render) {
+            let _ = sender.send(message);
+        }
+    }
+    if pushed {
+        shared.ensure_watcher(repo);
+    }
 }
 
 /// Readable refusal while the prior operation still owns repository cleanup.
