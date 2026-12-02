@@ -17,7 +17,7 @@ implemented and verified by R-NAV (§7); these are server-tree operations.
 | **Reflog** | `magit-reflog` | Read-only `HEAD` reflog list: selector, short hash and subject; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh | T054 |
 | **Line history** | `magit-log` (line range) | Read-only commits touching a line range of one path: short hash and subject; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh | T055 |
 | **Cherry** | `magit-cherry` | `git cherry` between two refs | cherry-pick, show | R-7.2 |
-| **Stash list / show** | `magit-stash-list` | Stashes; show = diff view of a stash | apply, pop, drop, branch | R-6.5 |
+| **Stash list** | `magit-stash-list` | Read-only stash list: positional name and message; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh; apply/pop/drop/branch remain planned (T073) | R-6.5 |
 | **Rebase todo** | `git-rebase-mode` | Structured paused or prepared initial todo with pick/reword/edit/squash/fixup/drop and full-OID commit rows | `p`/`r`/`e`/`s`/`f`/`d` change action; `K`/`J` move row; `ctrl+s` submits; `Escape` cancels | R-TODO / R-7.3 |
 | **Rebase in progress** | status section | Todo position, stopped commit, conflicts | continue, skip, abort, edit todo | R-OP-STATE / R-7.3 |
 
