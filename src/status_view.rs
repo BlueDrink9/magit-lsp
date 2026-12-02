@@ -1138,6 +1138,17 @@ impl StatusView {
         for link in &mut tree.links {
             link.line += 1;
         }
+        if !line.is_empty() {
+            // Added after the shift, so the hint anchors at line zero while
+            // every renderer token already moved down.
+            tree.tokens.push(Token {
+                line: 0,
+                start: 0,
+                length: line.len(),
+                token_type: "muted".to_string(),
+                modifiers: Vec::new(),
+            });
+        }
     }
 }
 
@@ -1403,6 +1414,22 @@ fn push_header_line(tree: &mut Tree, id: &str, label: &str, text: &str) {
     tree.line_nodes.push(LineNode::new(id, NodeKind::Header));
     tree.nodes
         .push(Node::new(id, NodeKind::Header, label, line));
+    // The header line is server-rendered text, so it carries its formatting as
+    // roles: the label is a heading, the ref/subject remainder is muted.
+    tree.tokens.push(Token {
+        line,
+        start: 0,
+        length: label.len(),
+        token_type: "heading".to_string(),
+        modifiers: Vec::new(),
+    });
+    tree.tokens.push(Token {
+        line,
+        start: label.len(),
+        length: text.len() - label.len(),
+        token_type: "muted".to_string(),
+        modifiers: Vec::new(),
+    });
 }
 
 /// Branch-only `Head:` line for the early loading render, which knows the

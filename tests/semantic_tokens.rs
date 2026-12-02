@@ -6,8 +6,9 @@ use magit_lsp_test_support as common;
 use common::stdio::*;
 use common::*;
 use magit_lsp::status_view;
-use magit_lsp::tree::{Token, Tree};
-use magit_lsp::view::{Placement, ViewKind};
+use magit_lsp::status_view::StatusView;
+use magit_lsp::tree::{NodeKind, Token, Tree};
+use magit_lsp::view::{Ctx, Placement, View, ViewKind, Viewport};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -594,8 +595,12 @@ fn semantic_tokens_decode_back_to_the_tree_tokens() {
     }
 
     let tree = status_view::build(&repo.status().expect("status"));
-    // The server render prepends the key-hint line, so every published token
-    // sits one line below the hint-less tree builder.
+    // The server render prepends the key-hint line with its `muted` span, so
+    // every build-tree token sits one line below the hint-less builder.
+    let hint = decoded.first().expect("the hint line carries a span");
+    assert_eq!(hint.line, 0, "the hint span anchors the document");
+    assert_eq!((hint.start, hint.token_type.as_str()), (0, "muted"));
+    assert!(hint.length > 0, "the hint span covers rendered text");
     let expected: Vec<DecodedToken> = expected_tokens(&tree, &token_types, &token_modifiers)
         .into_iter()
         .map(|token| DecodedToken {
@@ -603,7 +608,7 @@ fn semantic_tokens_decode_back_to_the_tree_tokens() {
             ..token
         })
         .collect();
-    assert_eq!(decoded, expected);
+    assert_eq!(&decoded[1..], expected.as_slice());
 
     // A unicode path is longer in bytes than in UTF-16 code units, so the
     // decoded length proves the conversion happened.
@@ -643,6 +648,136 @@ fn semantic_tokens_decode_back_to_the_tree_tokens() {
     server.response_with_id(99);
     server.send(json!({"jsonrpc":"2.0","method":"exit","params":null}));
     assert!(server.finish(Duration::from_secs(10)).success());
+}
+
+/// A1: the server-rendered hint line and each Head/Merge/Push header line carry
+/// canonical semantic roles. A2: hunk headers stay `muted`, `+`/`-` lines stay
+/// `added`/`removed`, and context lines stay untokenized.
+#[test]
+fn status_hint_and_header_lines_emit_canonical_roles() {
+    let (fixture, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+    fixture.git(&["branch", "other", "HEAD~1"]);
+    fixture.git(&["branch", "--set-upstream-to=other", "main"]);
+    fixture.git(&["remote", "add", "fork", "."]);
+    fixture.git(&["fetch", "fork"]);
+    fixture.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let mut view = StatusView::open_repo(repo).expect("status view");
+    let tree = view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    });
+    let roles: std::collections::HashSet<&str> = magit_lsp::semantic_tokens::roles()
+        .iter()
+        .map(|role| role.name)
+        .collect();
+
+    // The hint line and each rendered header line are tiled end to end with
+    // tokens whose roles exist in the canonical table.
+    let hint = tree.lines[0].len();
+    assert!(hint > 0, "the fixture render carries a hint line");
+    assert_line_covered(&tree, 0, &roles);
+    assert_eq!(line_roles(&tree, 0), vec!["muted"], "hint line role");
+    for prefix in ["Head: ", "Merge: ", "Push: "] {
+        let line = tree
+            .lines
+            .iter()
+            .position(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} line: {:?}", tree.lines));
+        assert_line_covered(&tree, line, &roles);
+        assert_eq!(
+            line_roles(&tree, line),
+            vec!["heading", "muted"],
+            "{prefix} line roles"
+        );
+    }
+
+    // A2: the existing hunk formatting is unchanged.
+    let hunk = tree
+        .lines
+        .iter()
+        .position(|line| line.starts_with("    @@"))
+        .expect("hunk header");
+    assert_line_covered(&tree, hunk, &roles);
+    assert_eq!(line_roles(&tree, hunk), vec!["muted"], "hunk header role");
+    let added = tree
+        .lines
+        .iter()
+        .position(|line| line.starts_with("    +"))
+        .expect("added line");
+    assert_line_covered(&tree, added, &roles);
+    assert_eq!(line_roles(&tree, added), vec!["added"], "added line role");
+    let removed = tree
+        .lines
+        .iter()
+        .position(|line| line.starts_with("    -"))
+        .expect("removed line");
+    assert_line_covered(&tree, removed, &roles);
+    assert_eq!(
+        line_roles(&tree, removed),
+        vec!["removed"],
+        "removed line role"
+    );
+
+    // A context line keeps no token at all.
+    let context = tree
+        .line_nodes
+        .iter()
+        .position(|line| line.kind == NodeKind::Line && line.marker == Some(' '))
+        .expect("context line");
+    assert!(
+        tree.tokens.iter().all(|token| token.line != context),
+        "context lines stay untokenized: {:?}",
+        tree.lines[context]
+    );
+}
+
+/// Assert one line is fully tiled by non-overlapping canonical-role tokens.
+fn assert_line_covered(tree: &Tree, line: usize, roles: &std::collections::HashSet<&str>) {
+    let mut tokens: Vec<&Token> = tree
+        .tokens
+        .iter()
+        .filter(|token| token.line == line)
+        .collect();
+    tokens.sort_by_key(|token| token.start);
+    let mut end = 0;
+    for token in tokens {
+        assert!(
+            roles.contains(token.token_type.as_str()),
+            "line {line} uses a non-canonical role {}: {:?}",
+            token.token_type,
+            tree.lines[line]
+        );
+        assert_eq!(
+            token.start, end,
+            "line {line} has a token gap or overlap: {:?}",
+            tree.lines[line]
+        );
+        end = token.start + token.length;
+    }
+    assert_eq!(
+        end,
+        tree.lines[line].len(),
+        "line {line} is not fully covered: {:?}",
+        tree.lines[line]
+    );
+}
+
+/// The distinct roles used on `line`, sorted.
+fn line_roles(tree: &Tree, line: usize) -> Vec<&str> {
+    let mut roles: Vec<&str> = tree
+        .tokens
+        .iter()
+        .filter(|token| token.line == line)
+        .map(|token| token.token_type.as_str())
+        .collect();
+    roles.sort_unstable();
+    roles.dedup();
+    roles
 }
 
 #[test]
