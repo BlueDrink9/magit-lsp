@@ -353,6 +353,13 @@ local function keymap_options(record)
     folds = false,
     only_commands = true,
     commands = commands,
+    -- The server's commit-message keymap only carries normal/visual modes, but
+    -- the user types the message in insert mode. Keep ctrl+Enter confirming
+    -- there too, in both Neovim spellings terminals use for it.
+    insert = {
+      ["<C-CR>"] = commands["common.confirm"],
+      ["<C-Enter>"] = commands["common.confirm"],
+    },
   }
 end
 

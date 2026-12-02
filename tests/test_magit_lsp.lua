@@ -2922,6 +2922,79 @@ T["commit files own full sync, exact bytes and native saves without auto attachm
   MiniTest.expect.equality(child.lua_get("DISCONNECTED"), true)
 end
 
+T["commit draft insert-mode ctrl+Enter confirms through the synchronized barrier"] = function()
+  setup_child()
+  child.lua([[
+    EDIT = require('magit-lsp.edit')
+    SYNCS, BARRIERS = {}, {}
+    local client = vim.lsp.get_client_by_id(STATUS.client_id)
+    local original = client.notify
+    client.notify = function(self, method, payload)
+      if payload.textDocument and payload.textDocument.uri:match('/COMMIT_EDITMSG$') then
+        SYNCS[#SYNCS + 1] = { method, vim.deepcopy(payload) }
+        return true
+      end
+      return original(self, method, payload)
+    end
+    VIEW.request = function(_, _, method, payload, callback)
+      BARRIERS[#BARRIERS + 1] = { method = method, payload = payload, callback = callback }
+    end
+    OPEN_DRAFT = function(id, value)
+      VIEW.apply_keymap({ viewId = id, scope = 'commit-message', mode = 'interactive',
+        capture = false, bindings = {
+          { command = 'common.confirm', keys = { 'ctrl+Enter' }, modes = { 'normal', 'visual' } },
+          { command = 'common.cancel', keys = { 'ctrl+shift+x' }, modes = { 'normal', 'visual' } },
+        },
+      }, STATUS.client_id)
+      local path = STATUS.root .. '/' .. id .. '/COMMIT_EDITMSG'
+      vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
+      local file = assert(io.open(path, 'wb')); file:write(value); file:close()
+      return EDIT.open({ runId = id, uri = vim.uri_from_fname(path),
+        text = value, version = 1, mode = 'realFile', kind = 'commit-message' },
+        { client_id = STATUS.client_id, root = STATUS.root })
+    end
+    ACK = function(index, kind)
+      local b = BARRIERS[index]
+      local p = b.payload.arguments and b.payload.arguments[1] or b.payload
+      b.callback({ type = kind, runId = p.runId, uri = p.uri, version = p.version })
+    end
+    -- Typing in insert mode: the plain Enter inserts a newline and ctrl+Enter
+    -- confirms the flushed multiline text through the same M.confirm path.
+    DOC = OPEN_DRAFT('insert-confirm', 'typed')
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.fn.feedkeys(vim.api.nvim_replace_termcodes(
+      'Ahello<CR>world<C-CR>', true, false, true), 'xt')
+    local flush = SYNCS[#SYNCS]
+    local payload = BARRIERS[1].payload.arguments[1]
+    INSERT_CONFIRM = BARRIERS[1].method == 'workspace/executeCommand'
+      and BARRIERS[1].payload.command == 'magit.command'
+      and payload.command == 'common.confirm' and payload.source == 'synchronized'
+      and payload.runId == DOC.id and payload.uri == DOC.uri
+      and flush[1] == 'textDocument/didChange'
+      and flush[2].contentChanges[1].text == 'typedhello\nworld'
+      and payload.version == flush[2].textDocument.version
+      and VIEW.views[DOC.key] == DOC
+    ACK(1, 'confirmed')
+    INSERT_CONFIRMED = VIEW.views[DOC.key] == nil
+    vim.cmd.stopinsert()
+    HELPERS.wait_for(function() return vim.fn.mode() == 'n' end)
+
+    -- The server-owned normal-mode binding still confirms.
+    BARRIERS = {}
+    DOC = OPEN_DRAFT('normal-confirm', 'normal')
+    vim.fn.feedkeys(vim.api.nvim_replace_termcodes('<C-CR>', true, false, true), 'xt')
+    local normal = BARRIERS[1].payload.arguments[1]
+    NORMAL_CONFIRM = normal.command == 'common.confirm' and normal.source == 'synchronized'
+      and VIEW.views[DOC.key] == DOC
+    ACK(1, 'confirmed')
+    NORMAL_CONFIRMED = VIEW.views[DOC.key] == nil
+  ]])
+  MiniTest.expect.equality(child.lua_get("INSERT_CONFIRM"), true)
+  MiniTest.expect.equality(child.lua_get("INSERT_CONFIRMED"), true)
+  MiniTest.expect.equality(child.lua_get("NORMAL_CONFIRM"), true)
+  MiniTest.expect.equality(child.lua_get("NORMAL_CONFIRMED"), true)
+end
+
 T["saved draft closes through the whole-Vim exit path before teardown"] = function()
   setup_child()
   child.lua([[

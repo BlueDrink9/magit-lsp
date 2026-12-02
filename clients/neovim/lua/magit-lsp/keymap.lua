@@ -76,12 +76,15 @@ end
 ---
 --- `opts.commands` maps a command id to a client-side function (an edit's
 --- confirm/cancel), and `opts.only_commands` drops every binding without one
---- so a real file keeps its ordinary editor keys.
+--- so a real file keeps its ordinary editor keys. `opts.insert` maps extra
+--- insert-mode keys to functions; the server never sends an insert mode, so a
+--- draft declares the keys that must keep working while typing.
 ---@param bufnr integer
 ---@param notice table `view/keymap` params
 ---@param handlers table { press: fun(steps: string[]), command: fun(command: string, args: table|nil) }
 ---@param opts table|nil { fold_keys?: table<string, string>, folds?: boolean,
----  commands?: table<string, function>, only_commands?: boolean }
+---  commands?: table<string, function>, only_commands?: boolean,
+---  insert?: table<string, function> }
 ---@return table[] applied entries
 function M.apply(bufnr, notice, handlers, opts)
   opts = opts or {}
@@ -158,6 +161,12 @@ function M.apply(bufnr, notice, handlers, opts)
         end
       end
     end
+  end
+
+  -- Insert-mode maps are outside the server wire contract; a draft declares the
+  -- exact keys that keep working while typing (e.g. commit-message confirm).
+  for lhs, fn in pairs(opts.insert or {}) do
+    add("i", lhs, fn, "Insert-mode command")
   end
 
   for _, entry in ipairs(M.applied[bufnr] or {}) do
