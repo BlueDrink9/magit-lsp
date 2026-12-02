@@ -35,6 +35,33 @@ local function is_write_command(cmdline)
   return cmd ~= nil and WRITE_COMMANDS[cmd] == true
 end
 
+local QUIT_COMMANDS = { q = true, qu = true, qui = true, quit = true }
+
+--- True when `cmdline` is a bare `:q`/`:quit` (any abbreviation, optional `!`).
+---@param cmdline string
+---@return boolean
+local function is_quit_command(cmdline)
+  local cmd = cmdline:match("^%s*(%a+)!?%s*$")
+  return cmd ~= nil and QUIT_COMMANDS[cmd] == true
+end
+
+--- Route a bare native `:q`/`:quit` in `buf` to `on_quit` instead of quitting
+--- the window (and, as the last window, Vim itself).
+---@param buf integer
+---@param on_quit fun()
+function M.intercept_quit(buf, on_quit)
+  vim.api.nvim_create_autocmd("CmdlineLeave", {
+    buffer = buf,
+    callback = function()
+      if vim.fn.getcmdtype() ~= ":" or not is_quit_command(vim.fn.getcmdline()) then
+        return
+      end
+      pcall(vim.fn.setcmdline, "")
+      on_quit()
+    end,
+  })
+end
+
 --- Show the read-only hint once per session.
 local function notify_read_only()
   if M.read_only_hint_shown then

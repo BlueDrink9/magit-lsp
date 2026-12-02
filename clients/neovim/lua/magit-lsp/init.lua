@@ -56,6 +56,11 @@ local function status_placement(command)
     elseif not win or not vim.api.nvim_win_is_valid(win) then
       win = vim.api.nvim_get_current_win()
     end
+    if not command then
+      -- Remember the user buffer this window showed so closing the view
+      -- restores it instead of leaving an empty window.
+      place_view.previous_buf = vim.api.nvim_win_get_buf(win)
+    end
     show_buffer(win, place_view.buf)
     buffer.enable_folding(win)
     return win

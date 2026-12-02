@@ -515,10 +515,12 @@ end
 
 local function place_main(view, opts)
   local win = opts and opts.win or vim.api.nvim_get_current_win()
-  local previous = view_for_buf(vim.api.nvim_win_get_buf(win))
+  local displaced = vim.api.nvim_win_get_buf(win)
+  local previous = view_for_buf(displaced)
   if previous then
     view.previous = previous.key
   end
+  view.previous_buf = displaced
   vim.api.nvim_win_set_buf(win, view.buf)
   buffer.enable_folding(win)
   return win
@@ -596,6 +598,24 @@ local function restore_document(view)
   return true
 end
 
+--- Restore the buffer a main view displaced, unless it is another view.
+---@param view table
+---@param win integer|nil
+---@return boolean restored
+local function restore_previous_buf(view, win)
+  local buf = view.previous_buf
+  if not buf or buf == view.buf or view_for_buf(buf) or not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return false
+  end
+  if not pcall(vim.api.nvim_win_set_buf, win, buf) then
+    return false
+  end
+  return true
+end
+
 local function on_wiped(key)
   local view = M.views[key]
   if not view or view.closing then
@@ -652,7 +672,10 @@ local function on_wiped(key)
       previous.win = view.win
       M.focus(previous.key)
     else
-      focus_previous(view)
+      -- A wiped main view restores the user buffer it displaced.
+      if not (view.placement == "main" and restore_previous_buf(view, view.win)) then
+        focus_previous(view)
+      end
     end
   end)
 end
@@ -728,6 +751,14 @@ function M.open(descriptor, opts)
       on_wiped(key)
     end,
   })
+
+  -- A bare native `:q` in a main view closes it like the server `q` key does
+  -- instead of quitting the last window (and Vim).
+  if view.placement == "main" then
+    buffer.intercept_quit(view.buf, function()
+      M.close(key, nil, nil, true)
+    end)
+  end
 
   -- A user can add fold mappings while the server is running; re-scan them
   -- whenever the view regains focus.
@@ -826,7 +857,8 @@ end
 ---@param id string local view key or server view id
 ---@param focus_previous_window boolean|nil
 ---@param client_id integer|nil used to resolve a bare server view id
-function M.close(id, focus_previous_window, client_id)
+---@param notify_server boolean|nil tell the server about a user-initiated close
+function M.close(id, focus_previous_window, client_id, notify_server)
   local view = find(id, client_id)
   if not view then
     return
@@ -841,6 +873,18 @@ function M.close(id, focus_previous_window, client_id)
   remove_from_order(key)
   if not view.document then
     hooks.view_close(key)
+  end
+  if notify_server then
+    -- A user-initiated close is unknown to the server; report it explicitly.
+    -- Server-driven closes stay silent (the server already removed the view).
+    local c = client(view.client_id)
+    if c then
+      M.request(view.buf, view.client_id, "view/close", { viewId = view.id }, function(_, err)
+        if err then
+          vim.notify("magit-lsp view close failed: " .. error_message(err), vim.log.levels.WARN)
+        end
+      end)
+    end
   end
 
   local win = view.win
@@ -862,6 +906,9 @@ function M.close(id, focus_previous_window, client_id)
         restored = true
       end
     end
+  end
+  if not restored and view.placement == "main" then
+    restored = restore_previous_buf(view, win)
   end
   if not restored and win and vim.api.nvim_win_is_valid(win) then
     if view.placement == "main" then

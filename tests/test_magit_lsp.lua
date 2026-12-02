@@ -3132,6 +3132,97 @@ T["user wipe requests close once per client and server close never echoes"] = fu
   MiniTest.expect.equality(child.lua_get("CLEAN_CLOSE"), true)
 end
 
+T["quitting the status view restores the displaced file without exiting"] = function()
+  local file = repo .. "/f.txt"
+  child.lua(string.format(
+    [[
+    vim.cmd('edit ' .. vim.fn.fnameescape(%q))
+    FILE_WIN = vim.api.nvim_get_current_win()
+    FILE_BUF = vim.api.nvim_get_current_buf()
+  ]],
+    file
+  ))
+  setup_child()
+  child.lua([[
+    VIEWED = {
+      win = vim.api.nvim_get_current_win(),
+      buf = vim.api.nvim_get_current_buf(),
+      status_buf = STATUS.buf,
+    }
+    CLOSES = {}
+    local c = vim.lsp.get_client_by_id(STATUS.client_id)
+    local orig = c.request
+    c.request = function(self, method, params, handler, bufnr)
+      if method == 'view/close' then CLOSES[#CLOSES + 1] = params.viewId end
+      return orig(self, method, params, handler, bufnr)
+    end
+    M.press({ 'q' })
+    KEY_QUIT = HELPERS.wait_for(function()
+      return VIEW.views[STATUS.key] == nil
+        and require('magit-lsp.requests').pending(STATUS.client_id) == 0
+    end)
+    AFTER_KEY = { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf() }
+  ]])
+  -- A1 (`q` key path): status replaced the file in its window and quit put it back.
+  MiniTest.expect.equality(child.lua_get("VIEWED.win"), child.lua_get("FILE_WIN"))
+  MiniTest.expect.equality(
+    child.lua_get("VIEWED.buf"),
+    child.lua_get("VIEWED.status_buf"),
+    "status opened in the window that showed the file"
+  )
+  MiniTest.expect.equality(child.lua_get("KEY_QUIT"), true)
+  MiniTest.expect.equality(child.lua_get("AFTER_KEY.win"), child.lua_get("FILE_WIN"))
+  MiniTest.expect.equality(child.lua_get("AFTER_KEY.buf"), child.lua_get("FILE_BUF"))
+  MiniTest.expect.equality(
+    child.lua_get("CLOSES"),
+    {},
+    "the server-driven quit sends no view/close"
+  )
+
+  -- A2 (native quit path): reopen in the same window, then native `:q`.
+  child.lua(string.format(
+    [[
+    M.open(%q)
+    NATIVE_READY = HELPERS.wait_for(function() return STATUS_SETTLED(M.status_view()) end)
+    NATIVE = M.status_view()
+    PID = vim.fn.getpid()
+    NATIVE_CLOSES = {}
+    local c = vim.lsp.get_client_by_id(NATIVE.client_id)
+    local orig = c.request
+    c.request = function(self, method, params, handler, bufnr)
+      if method == 'view/close' then NATIVE_CLOSES[#NATIVE_CLOSES + 1] = params.viewId end
+      return orig(self, method, params, handler, bufnr)
+    end
+  ]],
+    repo
+  ))
+  MiniTest.expect.equality(child.lua_get("NATIVE_READY"), true)
+  local ok, err = pcall(child.type_keys, 100, ":q<CR>")
+  MiniTest.expect.equality(ok, true, "native quit must not raise: " .. tostring(err))
+  child.lua([[
+    NATIVE_QUIT = HELPERS.wait_for(function()
+      return VIEW.views[NATIVE.key] == nil
+        and require('magit-lsp.requests').pending(NATIVE.client_id) == 0
+    end)
+    AFTER_NATIVE = {
+      win = vim.api.nvim_get_current_win(),
+      buf = vim.api.nvim_get_current_buf(),
+      same_pid = vim.fn.getpid() == PID,
+      windows = #vim.api.nvim_list_wins(),
+    }
+  ]])
+  MiniTest.expect.equality(child.lua_get("NATIVE_QUIT"), true)
+  MiniTest.expect.equality(child.lua_get("AFTER_NATIVE.same_pid"), true, "Neovim stays alive")
+  MiniTest.expect.equality(child.lua_get("AFTER_NATIVE.windows"), 1)
+  MiniTest.expect.equality(child.lua_get("AFTER_NATIVE.win"), child.lua_get("FILE_WIN"))
+  MiniTest.expect.equality(child.lua_get("AFTER_NATIVE.buf"), child.lua_get("FILE_BUF"))
+  MiniTest.expect.equality(
+    child.lua_get("NATIVE_CLOSES"),
+    child.lua_get("{ NATIVE.id }"),
+    "one view/close per client"
+  )
+end
+
 T["cancelling a picker restores focus and answers cancelled"] = function()
   setup_child()
   child.lua([[
