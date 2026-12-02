@@ -141,7 +141,8 @@ impl Session {
                 }
             }
             let targets = crate::dispatch::displayed_targets(source, command_id, cursor, selection);
-            let repo = crate::git::GitRepo::open(&self.repo_path)?;
+            let repo =
+                crate::git::GitRepo::open(&self.repo_path)?.with_diff_context(self.diff_context);
             let mut rejection = None;
             for target in &targets {
                 match crate::dispatch::target_is_current(&repo, source, command_id, target) {
@@ -279,7 +280,15 @@ impl Session {
 
             let keymaps = Arc::clone(&self.keymaps);
             let mut ctx = commands::CommandCtx::new(
-                view, &repo_path, &keymaps, cursor, selection, args, key, ui,
+                view,
+                &repo_path,
+                &keymaps,
+                cursor,
+                selection,
+                args,
+                key,
+                self.diff_context,
+                ui,
             );
             let outcome = (command.run)(&mut ctx)?;
             let effects = ctx.into_effects();

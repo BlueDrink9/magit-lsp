@@ -3,7 +3,7 @@
 use magit_lsp_test_support as common;
 
 use common::*;
-use magit_lsp::config::Profile;
+use magit_lsp::config::{Config, Profile};
 use magit_lsp::diff_view::{DiffRange, DiffView};
 use magit_lsp::git::GitRepo;
 use magit_lsp::protocol::Effect;
@@ -299,4 +299,150 @@ fn quitting_the_diff_view_returns_focus_to_the_log() {
     assert_eq!(test.view_id(), log_id);
     assert!(test.session().views().get(&diff_id).is_none());
     assert!(test.session().views().get(&log_id).is_some());
+}
+
+fn config_with_context(context: u32) -> Config {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, format!("[diff]\ncontext = {context}\n")).unwrap();
+    magit_lsp::config::load_config(&magit_lsp::config::LoadOptions {
+        config_path: Some(path),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// Context (`' '`) lines under `section` for `path` in the focused tree.
+fn context_lines(test: &TestSession, section: &str, path: &str) -> usize {
+    test.tree()
+        .line_nodes
+        .iter()
+        .filter(|node| {
+            node.section.as_deref() == Some(section)
+                && node.path.as_deref() == Some(path)
+                && node.marker == Some(' ')
+        })
+        .count()
+}
+
+#[test]
+fn configured_diff_context_reaches_staged_and_unstaged_per_file_diffs() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit(
+            "base",
+            [
+                ("staged.txt", lines(10).to_string()),
+                ("unstaged.txt", lines(10).to_string()),
+            ],
+        )
+        .staged_file("staged.txt", lines(10).with(5, "staged change").to_string())
+        .modify(
+            "unstaged.txt",
+            lines(10).with(5, "unstaged change").to_string(),
+        )
+        .build();
+    let config = config_with_context(1);
+    assert_eq!(config.diff.context, 1, "layered config sets the context");
+    let mut test = TestSession::with_config(fixture.path().to_string_lossy(), config);
+    test.open_status_view(STATUS_VIEWPORT);
+    test.ack();
+
+    // One line of context on each side of the single changed line.
+    assert_eq!(context_lines(&test, "staged", "staged.txt"), 2);
+    assert_eq!(context_lines(&test, "unstaged", "unstaged.txt"), 2);
+    let text = test.text().join("\n");
+    assert!(text.contains("@@ -4,3 +4,3 @@"), "{text}");
+
+    // The patch-building diff re-read for staging uses the same context, so
+    // the displayed hunk identity resolves and the change is staged.
+    let line = test.goto_marker("unstaged.txt", '+');
+    assert!(line > 0);
+    let result = test.invoke_here("status.stage");
+    assert!(
+        message_texts(&result.effects).is_empty(),
+        "{:?}",
+        result.effects
+    );
+    assert!(
+        !fixture
+            .git(&["diff", "--cached", "--", "unstaged.txt"])
+            .is_empty(),
+        "the displayed hunk stages under the configured context"
+    );
+}
+
+#[test]
+fn configured_diff_context_reaches_the_range_diff_view() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", lines(10).to_string())])
+        .commit(
+            "change",
+            [("f.txt", lines(10).with(5, "changed").to_string())],
+        )
+        .build();
+    let tip = fixture.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let base = fixture.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let mut test =
+        TestSession::with_config(fixture.path().to_string_lossy(), config_with_context(1));
+    test.open_view_with_args(
+        "diff-1",
+        ViewKind::Other("diff".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        &serde_json::json!({ "from": base, "to": tip, "operator": ".." }),
+    );
+    test.ack();
+
+    assert_eq!(context_lines(&test, "diff", "f.txt"), 2);
+}
+
+#[test]
+fn configured_diff_context_reaches_revision_detail() {
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", lines(10).to_string())])
+        .commit(
+            "change",
+            [("f.txt", lines(10).with(5, "changed").to_string())],
+        )
+        .build();
+    let tip = fixture.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let mut test =
+        TestSession::with_config(fixture.path().to_string_lossy(), config_with_context(1));
+    test.open_view_with_args(
+        "revision-1",
+        ViewKind::Other("revision".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        &serde_json::json!({ "oid": tip }),
+    );
+    test.ack();
+
+    assert_eq!(context_lines(&test, "revision", "f.txt"), 2);
+}
+
+#[test]
+fn default_diff_context_is_three_and_actions_share_it() {
+    let config = Config::default();
+    assert_eq!(config.diff.context, 3, "the unset default is three");
+    let (fixture, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", lines(10).to_string())])
+        .modify("f.txt", lines(10).with(5, "changed").to_string())
+        .build();
+    let mut test = TestSession::with_config(fixture.path().to_string_lossy(), config);
+    test.open_status_view(STATUS_VIEWPORT);
+    test.ack();
+
+    // Three context lines on each side of the single changed line.
+    assert_eq!(context_lines(&test, "unstaged", "f.txt"), 6);
+
+    // The display diff and the patch-building diff both request `-U3`.
+    let line = test.goto_marker("f.txt", '+');
+    assert!(line > 0);
+    let result = test.invoke_here("status.stage");
+    assert!(
+        message_texts(&result.effects).is_empty(),
+        "{:?}",
+        result.effects
+    );
+    assert!(!fixture.git(&["diff", "--cached", "--", "f.txt"]).is_empty());
 }

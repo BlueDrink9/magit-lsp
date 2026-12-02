@@ -93,6 +93,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
             .entry(repo.clone())
             .or_insert_with(|| session.published());
         session.set_keymaps(keymaps);
+        session.set_diff_context(config.config().diff.context);
         let placement = p.placement.unwrap_or_default();
         let (descriptor, render) = if is_status {
             session.open_status_loading(

@@ -320,6 +320,7 @@ pub(super) fn refresh_view_keymaps(shared: &Shared, sender: &mpsc::UnboundedSend
             // a mid-run disable removes the line without reopening the view.
             // Refreshes queue safely in text mode or under a prompt.
             session.set_status_key_hints(config.config().status_key_hints());
+            session.set_diff_context(config.config().diff.context);
             let ids: Vec<_> = session
                 .views()
                 .iter()

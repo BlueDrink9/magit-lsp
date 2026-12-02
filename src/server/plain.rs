@@ -108,6 +108,7 @@ fn bootstrap_plain_view(
     let opened = {
         let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
         session.set_keymaps(config.keymaps());
+        session.set_diff_context(config.config().diff.context);
         session.open_with_section_line_limit(
             view_id.clone(),
             ViewKind::Status,

@@ -822,12 +822,17 @@ pub(crate) struct RebaseTodoSnapshot {
     pub owner: RebaseTodoOwner,
 }
 
+/// The unified-diff context size used when configuration does not set one.
+pub const DEFAULT_DIFF_CONTEXT: u32 = 3;
+
 /// A Git repository handle, cheap to clone once discovery resolved its identities.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
     root: PathBuf,
     git_dir: PathBuf,
     common_dir: PathBuf,
+    /// Unified-diff context (`-U<n>`) every diff from this handle requests.
+    diff_context: u32,
 }
 
 /// Exact staged state owned by a prepared instant autosquash operation.
@@ -1928,6 +1933,7 @@ impl GitRepo {
                 root,
                 git_dir,
                 common_dir,
+                diff_context: DEFAULT_DIFF_CONTEXT,
             },
             branch,
         )))
@@ -1950,6 +1956,21 @@ impl GitRepo {
     /// The repository's working-tree root.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The unified-diff context size (`-U<n>`) this handle's diffs request.
+    pub fn diff_context(&self) -> u32 {
+        self.diff_context
+    }
+
+    /// Return this handle with `context` as the unified-diff context size.
+    ///
+    /// Configuration is applied once at the boundary that owns it; every diff
+    /// this handle produces then requests the same `-U<n>`, so a displayed
+    /// hunk and the fresh diff that builds its patch never disagree.
+    pub fn with_diff_context(mut self, context: u32) -> Self {
+        self.diff_context = context;
+        self
     }
 
     /// Append an ignore rule to the explicitly selected scope without replacing existing bytes.
@@ -2438,6 +2459,7 @@ impl GitRepo {
             "--root",
             "--first-parent",
             "--no-color",
+            &format!("-U{}", self.diff_context),
             "--end-of-options",
             fields[0],
         ])?;
@@ -2530,6 +2552,7 @@ impl GitRepo {
         let right = self.resolve_commit(to)?;
         let separator = if three_dot { "..." } else { ".." };
         let spec = format!("{left}{separator}{right}");
+        let unified = format!("-U{}", self.diff_context);
         let diff = self.run(&[
             "-c",
             "core.quotepath=false",
@@ -2537,6 +2560,7 @@ impl GitRepo {
             "--patch",
             "--no-color",
             "--no-ext-diff",
+            unified.as_str(),
             &spec,
         ])?;
         Self::parse_diff_sections(&diff)
@@ -3296,11 +3320,12 @@ impl GitRepo {
     /// [`RenameOrigins`] lookup.
     fn diff_side(&self, path: &str, staged: bool, origin: Option<&str>) -> Result<String> {
         record_diff_call(&self.root.join(path));
+        let unified = format!("-U{}", self.diff_context);
         let mut args = vec!["-c", "core.quotepath=false", "diff"];
         if staged {
             args.push("--cached");
         }
-        args.extend(["-M", "-U3", "--"]);
+        args.extend(["-M", unified.as_str(), "--"]);
         match origin {
             Some(origin) => {
                 args.push(origin);
@@ -4307,6 +4332,7 @@ mod tests {
             root: PathBuf::from("/nonexistent"),
             git_dir: PathBuf::new(),
             common_dir: PathBuf::new(),
+            diff_context: DEFAULT_DIFF_CONTEXT,
         }
     }
 

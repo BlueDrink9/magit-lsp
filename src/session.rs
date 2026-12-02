@@ -814,6 +814,8 @@ pub struct Session {
     keymaps: Arc<BTreeMap<String, Keymap>>,
     /// Whether newly opened status views render the key-hint line.
     status_key_hints: bool,
+    /// The configured unified-diff context (`-U<n>`) new views and actions use.
+    diff_context: u32,
     /// The next prompt id handed to a prompt request.
     next_prompt: u64,
     pending_prompt: Option<PendingPrompt>,
@@ -1233,6 +1235,7 @@ impl Session {
             views: ViewStack::new(),
             keymaps: Arc::new(BTreeMap::new()),
             status_key_hints: true,
+            diff_context: crate::git::DEFAULT_DIFF_CONTEXT,
             next_prompt: 0,
             pending_prompt: None,
             pending_selections: BTreeMap::new(),
@@ -1313,6 +1316,15 @@ impl Session {
         for view in self.views.iter_mut() {
             view.status_hints = enabled;
         }
+    }
+
+    /// Set the unified-diff context (`-U<n>`) used by future views and actions.
+    ///
+    /// A view's loaded hunks keep the context they were read with; views opened
+    /// after this call, and the patch-building diffs their actions re-read,
+    /// request the new size.
+    pub fn set_diff_context(&mut self, context: u32) {
+        self.diff_context = context;
     }
 
     /// The complete keymap to push for `view_id`, if the scope resolves.
@@ -1439,7 +1451,11 @@ impl Session {
         branch: String,
         opening: crate::status_view::StatusOpening,
     ) -> Result<(ViewDescriptor, ViewRender)> {
-        let view = StatusView::loading_with_branch_opening(repo, branch, opening);
+        let view = StatusView::loading_with_branch_opening(
+            repo.with_diff_context(self.diff_context),
+            branch,
+            opening,
+        );
         let level = view.level();
         let opened = self.open_provider_view(id, placement, viewport, Box::new(view))?;
         // Track the seeded level so key/cycle detail starts where the seeding put
@@ -1483,7 +1499,14 @@ impl Session {
         if self.views.get(&id).is_some() {
             return Err(Error::new(format!("view already open: {id}")));
         }
-        let mut view = create_view(&self.repo_path, &kind, args, &self.keymaps, repo)?;
+        let mut view = create_view(
+            &self.repo_path,
+            &kind,
+            args,
+            &self.keymaps,
+            repo,
+            self.diff_context,
+        )?;
         if let Some(limit) = section_line_limit {
             view.set_section_line_limit(Some(limit));
         }
@@ -2802,6 +2825,7 @@ impl Session {
                     None,
                     None,
                     None,
+                    self.diff_context,
                     &crate::ui::NullUi,
                 );
                 let outcome = commands::resume_prompt(&mut ctx, action, answer)?;
@@ -2918,7 +2942,14 @@ impl Session {
         placement: Placement,
         args: Option<&Value>,
     ) -> Result<(ViewDescriptor, ViewRender)> {
-        let view = create_view(&self.repo_path, &kind, args, &self.keymaps, None)?;
+        let view = create_view(
+            &self.repo_path,
+            &kind,
+            args,
+            &self.keymaps,
+            None,
+            self.diff_context,
+        )?;
         self.push_view(parent_id, kind, placement, view)
     }
 
@@ -3217,11 +3248,14 @@ fn create_view(
     args: Option<&Value>,
     keymaps: &BTreeMap<String, Keymap>,
     repo: Option<GitRepo>,
+    diff_context: u32,
 ) -> Result<Box<dyn View>> {
     match kind {
         ViewKind::Status => Ok(Box::new(match repo {
-            Some(repo) => StatusView::open_repo(repo)?,
-            None => StatusView::open(repo_path)?,
+            Some(repo) => StatusView::open_repo(repo.with_diff_context(diff_context))?,
+            None => {
+                StatusView::open_repo(GitRepo::open(repo_path)?.with_diff_context(diff_context))?
+            }
         })),
         ViewKind::Log => {
             let options = match args {
@@ -3288,8 +3322,11 @@ fn create_view(
                 kind,
                 title,
                 "diff",
-                crate::diff_view::DiffView::new(GitRepo::open(repo_path)?, range)
-                    .map(|view| Box::new(view) as Box<dyn View>),
+                crate::diff_view::DiffView::new(
+                    GitRepo::open(repo_path)?.with_diff_context(diff_context),
+                    range,
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
             ))
         }
         ViewKind::Other(name) if name == "refs" => Ok(read_view_or_message(
@@ -3337,8 +3374,11 @@ fn create_view(
                 kind,
                 format!("Revision {oid}"),
                 "revision",
-                crate::revision_view::RevisionView::new(GitRepo::open(repo_path)?, oid)
-                    .map(|view| Box::new(view) as Box<dyn View>),
+                crate::revision_view::RevisionView::new(
+                    GitRepo::open(repo_path)?.with_diff_context(diff_context),
+                    oid,
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
             ))
         }
         ViewKind::Other(name) if name == "file-at-revision" => {

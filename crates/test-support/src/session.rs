@@ -102,6 +102,7 @@ impl TestSession {
         session.set_keymaps(Arc::new(
             keymap::validate(&config).expect("resolve keymaps"),
         ));
+        session.set_diff_context(config.diff.context);
         Self {
             session,
             config,

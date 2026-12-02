@@ -659,7 +659,7 @@ pub fn resume_prompt(
             if !matches!(answer, PromptValue::Bool(true)) {
                 return Ok(CommandOutcome::default());
             }
-            let repo = GitRepo::open(ctx.repo_path)?;
+            let repo = GitRepo::open(ctx.repo_path)?.with_diff_context(ctx.diff_context);
             if RepositoryFingerprint::capture(&repo)? != fingerprint {
                 ctx.info("Repository changed while the prompt was open; try again");
                 return Ok(CommandOutcome::default());
@@ -688,7 +688,7 @@ pub fn resume_prompt(
             if !matches!(answer, PromptValue::Bool(true)) {
                 return Ok(CommandOutcome::default());
             }
-            let repo = GitRepo::open(ctx.repo_path)?;
+            let repo = GitRepo::open(ctx.repo_path)?.with_diff_context(ctx.diff_context);
             if RepositoryFingerprint::capture(&repo)? != fingerprint {
                 ctx.info("Repository changed while the prompt was open; nothing discarded");
                 return Ok(CommandOutcome::default());
@@ -1586,6 +1586,8 @@ pub struct CommandCtx<'a> {
     pub args: Option<&'a Value>,
     /// The canonical chord that triggered the command through `view/key`.
     pub key: Option<String>,
+    /// The configured unified-diff context for diffs this action re-reads.
+    pub diff_context: u32,
     /// Ask the user a question; `NullUi` when no interactive client is attached.
     pub ui: &'a dyn crate::ui::PromptUi,
     effects: Vec<Effect>,
@@ -1601,6 +1603,7 @@ impl<'a> CommandCtx<'a> {
         selection: Option<Selection>,
         args: Option<&'a Value>,
         key: Option<String>,
+        diff_context: u32,
         ui: &'a dyn crate::ui::PromptUi,
     ) -> Self {
         Self {
@@ -1611,6 +1614,7 @@ impl<'a> CommandCtx<'a> {
             selection,
             args,
             key,
+            diff_context,
             ui,
             effects: Vec::new(),
         }
@@ -4589,8 +4593,14 @@ fn stage_or_unstage(
     } else {
         Vec::new()
     };
-    let (effects, prompt) =
-        stage_or_unstage_at(ctx.view, ctx.repo_path, command, ctx.cursor, selection)?;
+    let (effects, prompt) = stage_or_unstage_at(
+        ctx.view,
+        ctx.repo_path,
+        ctx.diff_context,
+        command,
+        ctx.cursor,
+        selection,
+    )?;
     let succeeded = effects.is_empty();
     let move_cursor = succeeded && prompt.is_none();
     ctx.extend(effects);
@@ -4665,6 +4675,7 @@ fn section_cursor(view: &OpenView, cursor: Option<Cursor>, forward: bool) -> Opt
 fn stage_or_unstage_at(
     view: &OpenView,
     repo_path: &str,
+    diff_context: u32,
     command: dispatch::Command,
     cursor: Option<Cursor>,
     selection: Option<dispatch::LineRange>,
@@ -4731,7 +4742,7 @@ fn stage_or_unstage_at(
         dispatch::resolve(command, dispatch_target(node), None)
     };
 
-    let repo = GitRepo::open(repo_path)?;
+    let repo = GitRepo::open(repo_path)?.with_diff_context(diff_context);
     if let Some(path) = match &resolution {
         dispatch::Resolution::StageFile { path } | dispatch::Resolution::UnstageFile { path } => {
             Some(path.as_str())
