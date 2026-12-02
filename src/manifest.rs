@@ -212,12 +212,14 @@ pub fn vscode_entries(manifest: &Manifest) -> Vec<VscodeEntry> {
             let both_modes = binding.command == "common.toggle-text-mode";
             for key in &binding.keys {
                 let chord = KeyChord::parse(key).expect("manifest keys are canonical");
+                let vscode_key = chord.to_vscode();
+                let tab_context = vscode_key == "tab" || vscode_key == "shift+tab";
                 entries.push(VscodeEntry {
                     profile: profile.profile.clone(),
                     scope: "common".to_string(),
-                    key: chord.to_vscode(),
+                    key: vscode_key,
                     binding: binding.command.clone(),
-                    when: when_clause(None, both_modes),
+                    when: when_clause(None, both_modes, tab_context),
                 });
             }
         }
@@ -231,12 +233,14 @@ pub fn vscode_entries(manifest: &Manifest) -> Vec<VscodeEntry> {
                 }
                 for key in &binding.keys {
                     let chord = KeyChord::parse(key).expect("manifest keys are canonical");
+                    let vscode_key = chord.to_vscode();
+                    let tab_context = vscode_key == "tab" || vscode_key == "shift+tab";
                     entries.push(VscodeEntry {
                         profile: profile.profile.clone(),
                         scope: scope.scope.clone(),
-                        key: chord.to_vscode(),
+                        key: vscode_key,
                         binding: binding.command.clone(),
-                        when: when_clause(Some(&scope.scope), false),
+                        when: when_clause(Some(&scope.scope), false, tab_context),
                     });
                 }
             }
@@ -277,11 +281,17 @@ fn shared_bindings(scopes: &[ScopeManifest]) -> Vec<&Binding> {
 /// The `when` clause of one entry.
 ///
 /// `scope` is `None` for a shared entry, whose clause must then hold in every
-/// magit view; `both_modes` drops the text-mode term for the toggle.
-fn when_clause(scope: Option<&str>, both_modes: bool) -> String {
+/// magit view; `both_modes` drops the text-mode term for the toggle;
+/// `tab_context` adds the `editorTabMovesFocus` guard native Tab bindings carry,
+/// so a fold entry never claims Tab while VS Code reserves it for focus
+/// traversal.
+fn when_clause(scope: Option<&str>, both_modes: bool, tab_context: bool) -> String {
     let mut when = String::from(
         "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible",
     );
+    if tab_context {
+        when.push_str(" && !editorTabMovesFocus");
+    }
     if let Some(scope) = scope {
         when.push_str(&format!(" && magit.scope == '{scope}'"));
     }

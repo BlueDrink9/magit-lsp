@@ -72,11 +72,15 @@ function mapFoldKeys(input) {
       continue;
     }
 
+    // Tab entries carry the same focus-mode guard as the generated default, so a
+    // mirrored Tab never claims the key while VS Code reserves it for focus.
+    const tabGuard =
+      entry.key === "tab" || entry.key === "shift+tab" ? " && !editorTabMovesFocus" : "";
     const result = {
       key: entry.key,
       command: "magit.invoke",
       args: { command: target.command },
-      when: "magit.active && !magit.textMode && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible",
+      when: `magit.active && !magit.textMode && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible${tabGuard}`,
     };
     if (target.args) {
       result.args.args = target.args;

@@ -481,6 +481,9 @@ test("canonical status Enter, fold and refresh bindings keep the focus gate", ()
     ["g", "common.refresh"],
     ["f5", "common.refresh"],
   ];
+  // Tab must yield to VS Code's Tab-focus accessibility mode like every native
+  // Tab binding, or the fold entry competes with focus traversal.
+  const extraTerms = { tab: ["!editorTabMovesFocus"] };
   for (const [key, command] of required) {
     const matches = generated.filter(
       (entry) =>
@@ -496,6 +499,7 @@ test("canonical status Enter, fold and refresh bindings keep the focus gate", ()
       "!findWidgetVisible",
       "!renameInputVisible",
       "!magit.textMode",
+      ...(extraTerms[key] || []),
     ]) {
       assert(terms.includes(term), `${key}: missing ${term}`);
     }
@@ -707,6 +711,23 @@ test("native fold shortcuts map to magit.invoke entries", () => {
     args: { recursive: true },
   });
   assert.equal(entries[4].mac, "cmd+alt+[");
+});
+
+test("mirrored Tab fold shortcuts carry the Tab-focus-mode guard", () => {
+  const [tab] = mapFoldKeys([{ key: "tab", command: "editor.toggleFold" }]);
+  assert.equal(tab.args.command, "common.toggle-section");
+  const terms = tab.when.split(" && ");
+  for (const term of [
+    "magit.active",
+    "editorTextFocus",
+    "!magit.textMode",
+    "!editorTabMovesFocus",
+  ]) {
+    assert(terms.includes(term), `tab: missing ${term}`);
+  }
+  // Only Tab-key entries need the guard; other folded keys keep the base gate.
+  const [chord] = mapFoldKeys([{ key: "ctrl+k ctrl+l", command: "editor.toggleFold" }]);
+  assert(!chord.when.includes("!editorTabMovesFocus"));
 });
 
 test("fold levels become detail changes", () => {

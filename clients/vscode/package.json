@@ -256,7 +256,7 @@
         "args": {
           "command": "common.toggle-section"
         },
-        "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !magit.textMode"
+        "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !editorTabMovesFocus && !magit.textMode"
       },
       {
         "key": "alt+1",
@@ -304,7 +304,7 @@
         "args": {
           "command": "common.cycle-visibility"
         },
-        "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !magit.textMode"
+        "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !editorTabMovesFocus && !magit.textMode"
       },
       {
         "key": "alt+left",
