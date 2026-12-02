@@ -254,10 +254,10 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `stash.format-patch` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.keep-index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.list` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.list` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.pop` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.push` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.show` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.show` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.snapshot-both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.snapshot-index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.snapshot-worktree` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |

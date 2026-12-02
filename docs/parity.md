@@ -163,8 +163,8 @@
 | `magit-stash-apply` | `z a` | `stash.apply` | Planned R-6.5 | stash |
 | `magit-stash-pop` | `z p` | `stash.pop` | Planned R-6.5 | stash |
 | `magit-stash-drop` | `z k` | `stash.drop` | Planned R-6.5 | stash |
-| `magit-stash-list` | `z l` | `stash.list` | Planned R-6.5 | stash |
-| `magit-stash-show` | `z v` | `stash.show` | Planned R-6.5 | stash |
+| `magit-stash-list` | `z l` | `stash.list` | Implemented | stash |
+| `magit-stash-show` | `z v` | `stash.show` | Implemented | stash |
 | `magit-stash-branch` | `z b` | `stash.branch` | Planned R-6.5 | stash |
 | `magit-stash-branch-here` | `z B` | `stash.branch-here` | Planned R-6.5 | stash |
 | `magit-stash-format-patch` | `z f` | `stash.format-patch` | Planned R-6.5 | stash |
