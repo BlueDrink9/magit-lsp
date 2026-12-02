@@ -2096,7 +2096,8 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
 - [x] **NVIM-APPLY-EDITS-NEWLINES — Fix `replacement string item contains newlines` in apply_edits.** User-provided (2026-12-02). `nvim_buf_set_lines` fails via `buffer.lua:111 set_lines` then `buffer.lua:126 apply_edits` then `view.lua:404 apply_render` then `init.lua:311 handler` with `'replacement string' item contains newlines`.
   - Done: 5f7902e
   - Verified: make test-file FILE=tests/test_magit_lsp.lua @ 5f7902e → extended apply_render case passes; target still exits 1 only on the pre-existing `native commit buffer close refuses dirty text...` failure, reproduced at 7d5a117 with this change reverted.
-- [ ] **NVIM-HEAD-COLOURS — Add colours to nvim head/header bits.** User-provided (2026-12-02). Nvim also has no colours in the head and header bits (parity with VS Code hunk/header colour ticket).
+- [x] **NVIM-HEAD-COLOURS — Add colours to nvim head/header bits.** User-provided (2026-12-02). Nvim also has no colours in the head and header bits (parity with VS Code hunk/header colour ticket).
+  - Done: dca5f70
 - [ ] **NVIM-QUIT-BUFFER — Quitting nvim status buffer should close buffer, not exit vim.** User-provided (2026-12-02). Quitting the nvim status buffer shouldn't exit vim, just close the buffer and return to whatever was visible previously.
 - [ ] **NVIM-NOTIFY-SPAM — Silence per-action Neovim notifications.** User-provided (2026-12-02). Neovim emits a notification on every single action, which is annoying and undesired.
 - [ ] **MENU-COLOURS-SLOW — Fix commit/dispatch menus opening uncoloured and slow to update.** User-provided (2026-12-02). Commit and dispatch menus open uncoloured, at least initially; slow to update.
