@@ -584,7 +584,7 @@ fn rich_command_requirement_uses_every_declared_effect() {
     );
     for effect in declared {
         let mut block = rich_block();
-        let declared: Vec<&str> = ["clipboard", "editDocument", "visitFile"]
+        let declared: Vec<&str> = ["clipboard", "editDocument", "openMergeTool", "visitFile"]
             .into_iter()
             .filter(|name| *name != effect.name())
             .collect();
