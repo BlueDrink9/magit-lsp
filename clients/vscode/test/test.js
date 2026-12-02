@@ -472,6 +472,38 @@ test("generated and mirrored bindings require editor focus and exclude widgets",
   }
 });
 
+test("escape reaches Vim outside dismissable scopes", () => {
+  const entries = require("../package.json").contributes.keybindings;
+  const escapes = entries.filter(
+    (entry) => entry.key === "escape" && entry.args?.command === "common.cancel",
+  );
+  // A focused Magit view in `scope`; no scope term means no scope is set.
+  const applies = (entry, scope) => {
+    const state = {
+      "magit.active": true,
+      editorTextFocus: true,
+      "magit.scope": scope,
+      "magit.textMode": false,
+    };
+    return entry.when.split(" && ").every((term) => {
+      if (term.startsWith("magit.scope == ")) {
+        return term.slice("magit.scope == ".length) === `'${scope}'`;
+      }
+      return term.startsWith("!") ? !state[term.slice(1)] : !!state[term];
+    });
+  };
+  // Outside these scopes Escape must reach Vim mode and other extensions.
+  for (const scope of ["status", "log", "process-log", undefined]) {
+    const matches = escapes.filter((entry) => applies(entry, scope));
+    assert.equal(matches.length, 0, `escape -> common.cancel in ${scope ?? "a scope-less view"}`);
+  }
+  // These scopes render dismissable content that `cancel` pops.
+  for (const scope of ["menu", "select", "log.select", "rebase-todo"]) {
+    const matches = escapes.filter((entry) => applies(entry, scope));
+    assert.equal(matches.length, 1, `escape -> common.cancel in ${scope}`);
+  }
+});
+
 test("canonical status Enter, fold and refresh bindings keep the focus gate", () => {
   const generated = require("../package.json").contributes.keybindings;
   // A shared binding is emitted once without a scope term; the rest stay scoped.
