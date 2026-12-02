@@ -1396,3 +1396,85 @@ fn real_file_production_helper_rejects_spoofs_and_duplicate_join() {
     assert!(exit.success());
     assert!(!log.contains(&token), "private helper token leaked in logs");
 }
+
+/// A crashed predecessor with our PID can leave its bridge directory and socket
+/// behind; startup must still bind a fresh socket and commit through it.
+#[test]
+fn a_stale_bridge_directory_with_our_pid_does_not_block_commit() {
+    magit_lsp_test_support::cargo_server_binary!();
+    use std::os::unix::net::UnixListener;
+
+    let (tmp, _repo) = staged_repo();
+    let root = TempDir::new().expect("private temp root");
+    let root_path = root.path().to_string_lossy().into_owned();
+    // The shell blocks before exec, so its PID is the server's PID; prepare the
+    // stale directory it would have left after a hard kill.
+    let mut server = TestServer::spawn_prepared(&[("TMPDIR", &root_path)], "read -r ready");
+    server.recv_timeout = Duration::from_secs(20);
+    let stale = root.path().join(format!("magit-lsp-{}", server.pid()));
+    std::fs::create_dir(&stale).expect("stale bridge directory");
+    let dead = UnixListener::bind(stale.join("editor.sock")).expect("stale bridge socket");
+    drop(dead); // nothing listens: the path is a leftover, not a live bridge
+    server.send_raw(b"ready\n");
+
+    let response = server.initialize_rich(json!({}));
+    assert!(
+        response["result"]["capabilities"].is_object(),
+        "initialize response: {response}"
+    );
+
+    let socket = server.socket_path();
+    let dir = socket
+        .parent()
+        .expect("bridge socket directory")
+        .to_path_buf();
+    assert_ne!(dir, stale, "startup must not reuse the stale directory");
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("magit-lsp-{}-", server.pid())),
+        "the bridge binds under a fresh unique directory: {dir:?}"
+    );
+
+    let repo = json!(tmp.path().to_string_lossy());
+    let status = open_status(&mut server, 2, &repo);
+    let _menu = invoke(&mut server, 3, &status, "open.commit", json!(null));
+    let edit = start_commit(&mut server, &status);
+    sync_draft(&mut server, &edit, "Stale bridge dir\n");
+    let confirmed = finish_draft(&mut server, 5, &edit);
+    assert_eq!(confirmed["result"]["type"], "confirmed", "{confirmed}");
+    wait_for_commit(&tmp, "Stale bridge dir");
+    assert_eq!(
+        tmp.git(&["status", "--porcelain"]),
+        "",
+        "the commit leaves the worktree and index clean"
+    );
+
+    server.shutdown_and_exit();
+    let exit = server.finish(Duration::from_secs(20));
+    assert!(exit.success(), "server exited: {exit:?}");
+}
+
+/// Shutdown removes the bridge socket and its private directory, so repeated
+/// starts never accumulate stale directories.
+#[test]
+fn bridge_shutdown_removes_its_socket_directory() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let root = TempDir::new().expect("private temp root");
+    let root_path = root.path().to_string_lossy().into_owned();
+    let mut server = TestServer::spawn(&[("TMPDIR", &root_path)]);
+    server.recv_timeout = Duration::from_secs(20);
+    server.initialize(json!({}));
+    let socket = server.socket_path();
+    let dir = socket
+        .parent()
+        .expect("bridge socket directory")
+        .to_path_buf();
+    assert!(dir.exists(), "the bridge directory exists while serving");
+    server.shutdown_and_exit();
+    let exit = server.finish(Duration::from_secs(20));
+    assert!(exit.success(), "server exited: {exit:?}");
+    assert!(!socket.exists(), "the bridge socket is removed at shutdown");
+    assert!(!dir.exists(), "the bridge directory is removed at shutdown");
+}

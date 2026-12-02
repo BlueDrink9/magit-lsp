@@ -1430,19 +1430,148 @@ fn absolute(file: &str) -> Result<PathBuf> {
     Ok(crate::path::canonical_or_raw(&path))
 }
 
+/// The bridge directory to remove when the process exits normally.
+#[cfg(unix)]
+static BRIDGE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remove the bridge socket and its private directory at normal process exit.
+///
+/// Registered with `atexit` once per process from [`bind_listener`]: a hard
+/// kill skips it, so [`reclaim_stale_bridge_dir`] repairs that on the next
+/// start with the same PID.
+#[cfg(unix)]
+extern "C" fn remove_bridge_dir() {
+    if let Some(dir) = BRIDGE_DIR.get() {
+        let _ = std::fs::remove_file(dir.join("editor.sock"));
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Remember `dir` for exit-time removal, registering the handler once.
+#[cfg(unix)]
+fn arm_bridge_cleanup(dir: &Path) {
+    if BRIDGE_DIR.set(dir.to_path_buf()).is_ok() {
+        // SAFETY: the handler only reads the immutable path stored in
+        // `BRIDGE_DIR` and removes that directory; it runs once as the process
+        // exits.
+        let _ = unsafe { libc::atexit(remove_bridge_dir) };
+    }
+}
+
+/// Whether a process still accepts connections on `socket`.
+///
+/// Probes with a non-blocking connect so a foreign listener that never accepts
+/// cannot wedge startup; anything but a refusal counts as live.
+#[cfg(unix)]
+fn bridge_socket_is_live(socket: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return true;
+    }
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        unsafe { libc::close(fd) };
+        return true;
+    }
+    let path = socket.as_os_str().as_bytes();
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    if path.len() >= address.sun_path.len() {
+        unsafe { libc::close(fd) };
+        return true;
+    }
+    for (target, byte) in address.sun_path.iter_mut().zip(path) {
+        *target = *byte as libc::c_char;
+    }
+    let length = (std::mem::size_of::<libc::sa_family_t>() + path.len() + 1) as libc::socklen_t;
+    let connected = unsafe {
+        libc::connect(
+            fd,
+            &address as *const libc::sockaddr_un as *const libc::sockaddr,
+            length,
+        )
+    };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    unsafe { libc::close(fd) };
+    connected == 0 || error == Some(libc::EINPROGRESS) || error == Some(libc::EAGAIN)
+}
+
+/// Reclaim a bridge directory a crashed predecessor with our PID left behind.
+///
+/// Only a private directory holding at most our own dead socket qualifies. A
+/// foreign directory, symlink or live socket is preserved and keeps startup
+/// refusing it, so the bridge never binds inside content it did not create.
+#[cfg(unix)]
+fn reclaim_stale_bridge_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+
+    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !metadata.file_type().is_dir() {
+        return false;
+    }
+    let socket = dir.join("editor.sock");
+    if let Ok(socket_metadata) = std::fs::symlink_metadata(&socket) {
+        if !socket_metadata.file_type().is_socket() || bridge_socket_is_live(&socket) {
+            return false;
+        }
+        if std::fs::remove_file(&socket).is_err() {
+            return false;
+        }
+    }
+    std::fs::remove_dir(dir).is_ok()
+}
+
+/// Create a fresh, uniquely suffixed bridge directory for this start.
+#[cfg(unix)]
+fn fresh_bridge_dir(builder: &mut std::fs::DirBuilder, temp: &Path) -> Result<PathBuf> {
+    let pid = std::process::id();
+    for attempt in 1..=100u32 {
+        let dir = temp.join(format!("magit-lsp-{pid}-{attempt}"));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(Error::new(format!(
+                    "cannot exclusively create the editor bridge directory: {error}"
+                )));
+            }
+        }
+    }
+    Err(Error::new(format!(
+        "cannot find a free editor bridge directory for pid {pid}"
+    )))
+}
+
 #[cfg(unix)]
 fn bind_listener(emitter: EffectEmitter, askpass: AskpassPrompt) -> Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixListener;
 
-    let dir = std::env::temp_dir().join(format!("magit-lsp-{}", std::process::id()));
+    let temp = std::env::temp_dir();
+    let base = temp.join(format!("magit-lsp-{}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     builder.mode(0o700);
-    builder.create(&dir).map_err(|error| {
-        Error::new(format!(
-            "cannot exclusively create the editor bridge directory: {error}"
-        ))
-    })?;
+    let dir = match builder.create(&base) {
+        Ok(()) => base,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !reclaim_stale_bridge_dir(&base) {
+                return Err(Error::new(format!(
+                    "cannot exclusively create the editor bridge directory: {error}"
+                )));
+            }
+            // Never reuse a reclaimed name: a fresh start gets a fresh directory.
+            fresh_bridge_dir(&mut builder, &temp)?
+        }
+        Err(error) => {
+            return Err(Error::new(format!(
+                "cannot exclusively create the editor bridge directory: {error}"
+            )));
+        }
+    };
     let path = dir.join("editor.sock");
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
@@ -1467,6 +1596,7 @@ fn bind_listener(emitter: EffectEmitter, askpass: AskpassPrompt) -> Result<PathB
             let _ = std::fs::remove_dir(&dir);
             Error::new(format!("cannot start the editor bridge: {error}"))
         })?;
+    arm_bridge_cleanup(&dir);
     Ok(path)
 }
 
