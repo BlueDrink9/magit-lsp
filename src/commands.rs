@@ -443,11 +443,29 @@ pub enum PromptAction {
         branch: Option<String>,
     },
     /// Create a tag with the answered name.
-    TagCreate,
-    /// Create the named lightweight tag at the answered revision.
+    TagCreate {
+        /// The tag menu's `-a` selection.
+        annotate: bool,
+        /// The tag menu's `-f` selection.
+        force: bool,
+    },
+    /// Create the named tag at the answered revision.
     TagCreateRevision {
         /// The tag name answered at the first prompt.
         name: String,
+        /// The tag menu's `-a` selection.
+        annotate: bool,
+        /// The tag menu's `-f` selection.
+        force: bool,
+    },
+    /// Create the annotated tag with the answered message.
+    TagCreateMessage {
+        /// The tag name answered at the first prompt.
+        name: String,
+        /// The validated revision answered at the second prompt.
+        revision: String,
+        /// The tag menu's `-f` selection.
+        force: bool,
     },
     /// Delete the answered tag.
     TagDelete,
@@ -1394,7 +1412,7 @@ pub fn resume_prompt(
                 ..Default::default()
             })
         }
-        PromptAction::TagCreate => {
+        PromptAction::TagCreate { annotate, force } => {
             let PromptValue::Text(name) = answer else {
                 return Err(crate::Error::new("Expected a tag name"));
             };
@@ -1402,18 +1420,54 @@ pub fn resume_prompt(
             Ok(CommandOutcome {
                 prompt: Some((
                     branch_name_prompt("Tag revision", "HEAD", "Revision"),
-                    PromptAction::TagCreateRevision { name },
+                    PromptAction::TagCreateRevision {
+                        name,
+                        annotate,
+                        force,
+                    },
                 )),
                 ..Default::default()
             })
         }
-        PromptAction::TagCreateRevision { name } => {
+        PromptAction::TagCreateRevision {
+            name,
+            annotate,
+            force,
+        } => {
             let PromptValue::Text(revision) = answer else {
                 return Err(crate::Error::new("Expected a revision"));
             };
+            let revision = revision.trim().to_owned();
+            if annotate {
+                return Ok(CommandOutcome {
+                    prompt: Some((
+                        branch_name_prompt("Tag message", "", "Tag message"),
+                        PromptAction::TagCreateMessage {
+                            name,
+                            revision,
+                            force,
+                        },
+                    )),
+                    ..Default::default()
+                });
+            }
             branch_action(
                 ctx,
-                |repo| repo.create_lightweight_tag(&name, revision.trim()),
+                |repo| repo.create_tag_at(&name, &revision, None, force),
+                format!("Created tag {name}"),
+            )
+        }
+        PromptAction::TagCreateMessage {
+            name,
+            revision,
+            force,
+        } => {
+            let PromptValue::Text(message) = answer else {
+                return Err(crate::Error::new("Expected a tag message"));
+            };
+            branch_action(
+                ctx,
+                |repo| repo.create_tag_at(&name, &revision, Some(&message), force),
                 format!("Created tag {name}"),
             )
         }
@@ -3629,15 +3683,45 @@ fn refuse_unsupported_args(ctx: &mut CommandCtx<'_>, command: &str) -> Result<bo
     Ok(true)
 }
 
-/// Prompt for the name of a lightweight tag, then its target revision.
+/// Prompt for the tag name, then its target revision.
+///
+/// `-a`/`--annotate` continues to a message prompt; `-f`/`--force` replaces an
+/// existing tag. Signing switches are refused without prompting or mutating,
+/// because this command never invokes GPG.
 fn tag_create(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
-    if refuse_unsupported_args(ctx, "tag.create")? {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected tag.create switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    let mut annotate = false;
+    let mut force = false;
+    let mut refused = Vec::new();
+    for key in args.switches {
+        match key.as_str() {
+            "-a" | "--annotate" => annotate = true,
+            "-f" | "--force" => force = true,
+            _ => refused.push(key),
+        }
+    }
+    refused.extend(args.options.into_keys());
+    if !refused.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "tag.create does not support the selected arguments: {}",
+                refused.join(", ")
+            ),
+        ));
         return Ok(CommandOutcome::default());
     }
     Ok(CommandOutcome {
         prompt: Some((
             branch_name_prompt("Create tag", "", "New tag name"),
-            PromptAction::TagCreate,
+            PromptAction::TagCreate { annotate, force },
         )),
         ..Default::default()
     })

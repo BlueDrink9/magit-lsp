@@ -1576,11 +1576,51 @@ impl GitRepo {
 
     /// Create a lightweight tag at a selected commit, ignoring signing config.
     pub fn create_lightweight_tag(&self, name: &str, revision: &str) -> Result<()> {
+        self.create_tag_at(name, revision, None, false)
+    }
+
+    /// Create an annotated tag with `message` at a selected commit, ignoring
+    /// signing config. The empty message is refused before Git runs.
+    pub fn create_annotated_tag(&self, name: &str, revision: &str, message: &str) -> Result<()> {
+        self.create_tag_at(name, revision, Some(message), false)
+    }
+
+    /// Create a tag at a selected commit, annotated when `message` is given and
+    /// replacing an existing tag when `force` is set.
+    ///
+    /// Signing is disabled for this invocation only, so a `tag.gpgSign` default
+    /// cannot add a signature or convert a lightweight tag into an annotated
+    /// one; the repository configuration is left untouched. Name and revision
+    /// are refused when option-like, and an annotated tag needs a non-empty
+    /// message, so neither can change `git tag`'s mode.
+    pub fn create_tag_at(
+        &self,
+        name: &str,
+        revision: &str,
+        message: Option<&str>,
+        force: bool,
+    ) -> Result<()> {
         Self::reject_option_like("tag name", name)?;
         Self::reject_option_like("revision", revision)?;
+        if let Some(message) = message {
+            if message.trim().is_empty() || message.contains('\0') {
+                return Err(Error::new("An annotated tag needs a non-empty message"));
+            }
+        }
         let commit = self.resolve_commit(revision)?;
-        self.run(&["-c", "tag.gpgSign=false", "tag", "--", name, &commit])
-            .map(|_| ())
+        let mut args = vec!["-c", "tag.gpgSign=false", "tag"];
+        if force {
+            args.push("-f");
+        }
+        if let Some(message) = message {
+            args.push("-a");
+            args.push("-m");
+            args.push(message);
+        }
+        args.push("--");
+        args.push(name);
+        args.push(&commit);
+        self.run(&args).map(|_| ())
     }
 
     /// Delete `name`, leaving Git's refusal of a missing tag to surface as its
