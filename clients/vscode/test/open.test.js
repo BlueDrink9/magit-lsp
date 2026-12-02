@@ -374,6 +374,21 @@ async function testStatusOpenLifecycle() {
   // not just match a snapshot. Rust manifest tests check server registry IDs.
   for (const binding of bindings) {
     assert(commands.has(binding.command), binding.command);
+    if (binding.command === "magit.open") {
+      assert(
+        !/(^|\&\&|\|\|)\s*magit\.active\b/.test(binding.when || ""),
+        "global open binding must not require magit.active",
+      );
+      const before = requests.filter((request) => request.method === "view/open").length;
+      await commands.get(binding.command)();
+      assert.equal(
+        requests.filter((request) => request.method === "view/open").length,
+        before,
+        "alt+x g reuses the existing status view",
+      );
+      assert.equal(require("../lib/store").store.views.size, 1);
+      continue;
+    }
     await commands.get(binding.command)(binding.args);
     assert.equal(requests.at(-1).method, "view/invoke");
     assert.equal(requests.at(-1).params.command, binding.args.command);

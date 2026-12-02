@@ -1457,6 +1457,11 @@
           "command": "process-log.clear"
         },
         "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'process-log' && !magit.textMode"
+      },
+      {
+        "key": "alt+x g",
+        "command": "magit.open",
+        "when": "editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !magit.textMode"
       }
     ],
     "configuration": {

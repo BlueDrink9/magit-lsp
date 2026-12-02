@@ -440,14 +440,16 @@ test("generated and mirrored bindings require editor focus and exclude widgets",
   const mirrored = mapFoldKeys([{ key: "ctrl+k ctrl+l", command: "editor.toggleFold" }]);
   for (const entry of [...generated, ...mirrored]) {
     const terms = entry.when.split(" && ");
-    for (const term of [
-      "magit.active",
+    const required = [
       "editorTextFocus",
       "!quickInputVisible",
       "!suggestWidgetVisible",
       "!findWidgetVisible",
       "!renameInputVisible",
-    ]) {
+    ];
+    // The global status-open shortcut works with no Magit view open.
+    if (entry.command !== "magit.open") required.unshift("magit.active");
+    for (const term of required) {
       assert(terms.includes(term), `${entry.key}: missing ${term}`);
     }
     // Test the focus gate independently of scope/text-mode variants.
@@ -528,15 +530,17 @@ test("generated bindings compact common keys and avoid denied workbench shortcut
     );
     const terms = entry.when.split(" && ");
     // Every shared entry still excludes widget focus and, except the toggle,
-    // text mode; only the scope term is dropped.
-    for (const term of [
-      "magit.active",
+    // text mode; only the scope term is dropped. The global status-open
+    // shortcut also drops the `magit.active` term.
+    const required = [
       "editorTextFocus",
       "!quickInputVisible",
       "!suggestWidgetVisible",
       "!findWidgetVisible",
       "!renameInputVisible",
-    ]) {
+    ];
+    if (entry.command !== "magit.open") required.unshift("magit.active");
+    for (const term of required) {
       assert(terms.includes(term), `${entry.key}: missing ${term}`);
     }
   }
@@ -628,6 +632,11 @@ test("one generic dispatcher carries every contributed action binding", () => {
   }
   assert.equal(contributions.keybindings.length > 100, true);
   for (const binding of contributions.keybindings) {
+    if (binding.command === "magit.open") {
+      // The status-open shortcut is a client command, not a server action.
+      assert.equal(binding.key, "alt+x g");
+      continue;
+    }
     assert.equal(binding.command, "magit.invoke", binding.key);
     assert.equal(typeof binding.args?.command, "string", binding.key);
     assert.match(binding.args.command, /^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/);

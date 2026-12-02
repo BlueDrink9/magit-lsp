@@ -36,7 +36,18 @@ const output = execFileSync(
   { cwd: repoRoot, encoding: "utf8" },
 );
 
-const keybindings = JSON.parse(output);
+// Open Status is a VSCode-layer convenience, not a server view binding, so it is
+// composed here after the generated entries. It stays usable with no Magit view
+// open, hence no `magit.active` term, while keeping the focus and picker guards.
+const globalKeybindings = [
+  {
+    key: "alt+x g",
+    command: "magit.open",
+    when: "editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && !magit.textMode",
+  },
+];
+
+const keybindings = [...JSON.parse(output), ...globalKeybindings];
 const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
 pkg.contributes = pkg.contributes || {};
 
