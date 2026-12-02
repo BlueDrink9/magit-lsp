@@ -6,6 +6,15 @@ use magit_lsp::editor::{Reply, COMMIT_MESSAGE_KIND};
 use magit_lsp::file_uri::uri_from_path;
 use magit_lsp::git::GitRepo;
 use magit_lsp::protocol::DraftFinishReason::{Confirm, NormalClose};
+use magit_lsp::server::CommitDiffView;
+use magit_lsp::tree::NodeKind;
+use magit_lsp::view::{Ctx, View};
+use magit_lsp_test_support as fixtures;
+use magit_lsp_test_support::client_pump;
+use magit_lsp_test_support::editor_model::presets::{profile_model, NamedProfile};
+use magit_lsp_test_support::fake_editor;
+use magit_lsp_test_support::stdio;
+use serde_json::json;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -758,4 +767,255 @@ fn linked_worktree_uses_actual_gitdir_not_common_or_dotgit_file() {
     assert_eq!(fs::read(&target).unwrap(), b"linked only");
     assert_eq!(fs::read_to_string(main.target).unwrap(), TEMPLATE);
     assert!(linked.join(".git").is_file());
+}
+
+fn diff_ctx() -> Ctx<'static> {
+    Ctx {
+        viewport: Default::default(),
+        pending: &[],
+    }
+}
+
+fn numbered_lines(count: usize) -> String {
+    (1..=count).map(|line| format!("line {line}\n")).collect()
+}
+
+fn numbered_lines_with(count: usize, changed: usize, text: &str) -> String {
+    (1..=count)
+        .map(|line| {
+            if line == changed {
+                format!("{text}\n")
+            } else {
+                format!("line {line}\n")
+            }
+        })
+        .collect()
+}
+
+fn committed_repo() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["config", "user.email", "test@example.com"]);
+    git(dir.path(), &["config", "user.name", "Test"]);
+    fs::write(dir.path().join("lines.txt"), numbered_lines(10)).unwrap();
+    git(dir.path(), &["add", "lines.txt"]);
+    git(dir.path(), &["commit", "-qm", "base"]);
+    dir
+}
+
+fn staged_fixture(context: Option<u32>) -> (TempDir, GitRepo) {
+    let dir = committed_repo();
+    fs::write(
+        dir.path().join("lines.txt"),
+        numbered_lines_with(10, 5, "changed"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "lines.txt"]);
+    let repo = GitRepo::open(dir.path()).unwrap();
+    let repo = match context {
+        Some(context) => repo.with_diff_context(context),
+        None => repo,
+    };
+    (dir, repo)
+}
+
+#[test]
+fn commit_diff_companion_renders_staged_hunks_and_a_labeled_empty_state() {
+    let (_dir, repo) = staged_fixture(None);
+    let mut view = CommitDiffView::new(repo).unwrap();
+    let tree = view.render(&diff_ctx());
+    let text = tree.lines.join("\n");
+    assert_eq!(text.lines().next(), Some("Staged changes"), "{text}");
+    assert!(text.contains("lines.txt"), "{text}");
+    assert!(text.contains("+changed"), "{text}");
+    assert!(
+        tree.line_nodes.iter().any(|line| {
+            line.section.as_deref() == Some("staged")
+                && line.path.as_deref() == Some("lines.txt")
+                && line.kind == NodeKind::File
+        }),
+        "the staged file row carries file identity: {tree:#?}"
+    );
+    assert_eq!(view.files().len(), 1, "one staged file");
+
+    let empty_dir = committed_repo();
+    let mut empty = CommitDiffView::new(GitRepo::open(empty_dir.path()).unwrap()).unwrap();
+    let text = empty.render(&diff_ctx()).lines.join("\n");
+    assert_eq!(text, "Staged changes\nNo staged changes");
+    assert!(
+        !text.contains("fatal"),
+        "the empty state is not an error: {text}"
+    );
+}
+
+#[test]
+fn commit_diff_companion_honors_the_configured_diff_context() {
+    let (_default_dir, default_repo) = staged_fixture(None);
+    assert_eq!(default_repo.diff_context(), 3, "default context is three");
+    let mut default_view = CommitDiffView::new(default_repo).unwrap();
+    let default_text = default_view.render(&diff_ctx()).lines.join("\n");
+    assert!(
+        default_text.contains("@@ -2,7 +2,7 @@"),
+        "default context shows three lines each side: {default_text}"
+    );
+    let hunk = &default_view.files()[0].hunks[0];
+    assert_eq!((hunk.old_count, hunk.new_count), (7, 7));
+
+    let (_narrow_dir, narrow_repo) = staged_fixture(Some(1));
+    assert_eq!(narrow_repo.diff_context(), 1);
+    let mut narrow_view = CommitDiffView::new(narrow_repo).unwrap();
+    let narrow_text = narrow_view.render(&diff_ctx()).lines.join("\n");
+    assert!(
+        narrow_text.contains("@@ -4,3 +4,3 @@"),
+        "configured context shows one line each side: {narrow_text}"
+    );
+    let hunk = &narrow_view.files()[0].hunks[0];
+    assert_eq!((hunk.old_count, hunk.new_count), (3, 3));
+}
+
+#[test]
+fn commit_diff_companion_refresh_is_stable_and_tracks_new_staging() {
+    let (dir, repo) = staged_fixture(None);
+    let mut view = CommitDiffView::new(repo).unwrap();
+    let first = view.render(&diff_ctx()).lines;
+    view.on_refresh().unwrap();
+    let second = view.render(&diff_ctx()).lines;
+    assert_eq!(first, second, "an unchanged refresh rewrites nothing");
+
+    fs::write(dir.path().join("new.txt"), "new file\n").unwrap();
+    git(dir.path(), &["add", "new.txt"]);
+    view.on_refresh().unwrap();
+    let updated = view.render(&diff_ctx()).lines.join("\n");
+    assert!(updated.contains("new.txt"), "{updated}");
+    assert_eq!(
+        updated.matches("Staged changes").count(),
+        1,
+        "refresh does not duplicate the companion header: {updated}"
+    );
+}
+
+fn open_rich_status(
+    repo: &fixtures::RepoFixture,
+    env: &[(&str, &str)],
+) -> (client_pump::ClientPump, String) {
+    fixtures::cargo_server_binary!();
+    let model = profile_model(NamedProfile::RichNative);
+    let mut client = client_pump::ClientPump::with_model(
+        stdio::TestServer::spawn(env),
+        fake_editor::Profile::Standard,
+        &model,
+    );
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/open",
+        "params": {
+            "kind": "status",
+            "args": {"repo_path": repo.path().to_string_lossy()},
+            "viewport": {"cols": 100, "rows": 30}
+        }
+    }));
+    let opened = client.until_response(id);
+    let view = opened["result"]["id"]
+        .as_str()
+        .expect("status view opened")
+        .to_owned();
+    client.until(|client| {
+        client
+            .rich
+            .as_ref()
+            .and_then(|rich| rich.views.get(&view))
+            .is_some_and(|state| {
+                state.version > 0
+                    && !state.lines.is_empty()
+                    && !state
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("Loading repository status"))
+            })
+    });
+    (client, view)
+}
+
+/// Start a commit draft and return the pushed companion's view id and lines.
+fn start_commit_companion(client: &mut client_pump::ClientPump, view: &str) -> (String, String) {
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/invoke",
+        "params": {"viewId": view, "command": "commit.create"}
+    }));
+    let response = client.until_response(id);
+    assert!(
+        response["error"].is_null(),
+        "commit.create failed: {response}"
+    );
+    let descriptor = response["result"]["effects"]
+        .as_array()
+        .expect("invoke effects")
+        .iter()
+        .find(|effect| effect["type"] == "pushView" && effect["descriptor"]["kind"] == "diff")
+        .map(|effect| &effect["descriptor"])
+        .unwrap_or_else(|| panic!("a staged-diff companion is pushed: {response}"));
+    let companion = descriptor["id"]
+        .as_str()
+        .expect("companion view id")
+        .to_owned();
+    assert_ne!(companion, view, "the companion is a separate view");
+    client.until(|client| {
+        client
+            .rich
+            .as_ref()
+            .and_then(|rich| rich.views.get(&companion))
+            .is_some_and(|state| {
+                state.lines.first().map(String::as_str) == Some("Staged changes")
+                    && state.lines.iter().any(|line| line.contains("f.txt"))
+            })
+    });
+    let lines = client
+        .rich
+        .as_ref()
+        .and_then(|rich| rich.views.get(&companion))
+        .expect("companion rendered")
+        .lines
+        .join("\n");
+    (companion, lines)
+}
+
+#[test]
+fn opening_a_commit_draft_presents_the_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let (mut client, view) = open_rich_status(&repo, &[]);
+    let (_, lines) = start_commit_companion(&mut client, &view);
+    assert!(
+        lines.contains("f.txt"),
+        "the staged file is listed: {lines}"
+    );
+    assert!(lines.contains('+'), "staged hunk lines are shown: {lines}");
+    client.finish();
+}
+
+#[test]
+fn the_companion_uses_the_configured_diff_context() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file(
+            "f.txt",
+            fixtures::lines(10).with(5, "line5 CHANGED").to_string(),
+        )
+        .build();
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    fs::write(&config_path, "[diff]\ncontext = 1\n").unwrap();
+    let config = config_path.to_string_lossy().to_string();
+    let (mut client, view) = open_rich_status(&repo, &[("MAGIT_LSP_CONFIG", &config)]);
+    let (_, lines) = start_commit_companion(&mut client, &view);
+    assert!(
+        lines.contains("@@ -4,3 +4,3 @@"),
+        "the companion honours the configured context: {lines}"
+    );
+    client.finish();
 }

@@ -39,6 +39,7 @@ mod requests;
 mod ui;
 mod view_execution;
 
+pub use view_execution::CommitDiffView;
 #[cfg(test)]
 use view_execution::CommitEdit;
 use view_execution::{

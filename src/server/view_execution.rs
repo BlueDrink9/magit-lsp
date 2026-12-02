@@ -1,6 +1,11 @@
 use super::requests::DeferredStatus;
 use super::*;
 
+use crate::diff_view::{empty_tree, push_line, render_files};
+use crate::patch::FileDiff;
+use crate::tree::NodeKind;
+use crate::view::{Ctx, Scope, View};
+
 /// Worker-owned same-repository mutation reservation.
 pub(super) struct DeferredReservation {
     pub(super) repositories: Arc<Mutex<HashSet<String>>>,
@@ -904,7 +909,7 @@ pub(super) fn dispatched_outcome(
         })
         .effects;
     let mut notifications = Vec::new();
-    let pending_render = if let Some(operation) = outcome
+    let (pending_render, companion) = if let Some(operation) = outcome
         .commit
         .filter(|_| !shared.closing.load(Ordering::SeqCst))
     {
@@ -912,8 +917,13 @@ pub(super) fn dispatched_outcome(
         // lock: it waits for the user to edit and confirm.
         spawn_repository_operation(shared.clone(), repo.to_string(), operation)
     } else {
-        None
+        (None, None)
     };
+    if let Some((descriptor, _, _)) = &companion {
+        outcome.effects.push(Effect::PushView {
+            descriptor: descriptor.clone(),
+        });
+    }
     // Views pushed or popped by an effect must be routable before the client
     // can send a key for them.
     let mut repo_view_pushed = false;
@@ -996,6 +1006,17 @@ pub(super) fn dispatched_outcome(
         .map(|render| render.view_id.clone());
     if let Some(render) = pending_render {
         notifications.extend(deliver_render(shared, render));
+    }
+    if let Some((_, render, keymap)) = companion {
+        notifications.extend(deliver_render(shared, render));
+        if shared.dynamic_keymaps() {
+            if let Some(keymap) = keymap {
+                notifications.push(Message::Notification(Notification::new(
+                    VIEW_KEYMAP.to_string(),
+                    keymap,
+                )));
+            }
+        }
     }
     if let Some(render) = outcome.render {
         notifications.extend(deliver_render(shared, render));
@@ -1164,24 +1185,115 @@ fn flush_deferred_renders(shared: &Shared, repo: &str) -> Vec<Message> {
         .collect()
 }
 
+/// Read-only companion showing the staged diff while a commit message is edited.
+///
+/// It mirrors the configured unified-diff context through the repository handed
+/// to [`CommitDiffView::new`]; an empty index renders a labeled empty state
+/// instead of a Git error.
+pub struct CommitDiffView {
+    repo: crate::git::GitRepo,
+    files: Vec<FileDiff>,
+}
+
+impl CommitDiffView {
+    /// Load the staged (HEAD vs index) diff for `repo`.
+    pub fn new(repo: crate::git::GitRepo) -> Result<Self> {
+        let mut view = Self {
+            repo,
+            files: Vec::new(),
+        };
+        view.reload()?;
+        Ok(view)
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        let status = self.repo.status()?;
+        let mut files = Vec::new();
+        for entry in &status.staged {
+            let diff = self.repo.diff_staged(&entry.path)?;
+            if let Some(file) = crate::patch::parse_file_diff(&diff) {
+                files.push(file);
+            }
+        }
+        self.files = files;
+        Ok(())
+    }
+
+    /// The staged per-file diffs currently rendered.
+    pub fn files(&self) -> &[FileDiff] {
+        &self.files
+    }
+}
+
+impl View for CommitDiffView {
+    fn kind(&self) -> ViewKind {
+        ViewKind::Other("diff".to_string())
+    }
+
+    fn title(&self) -> String {
+        "Staged changes".to_string()
+    }
+
+    fn scope(&self) -> Scope {
+        Scope::new("diff")
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn render(&mut self, _ctx: &Ctx<'_>) -> Tree {
+        let mut tree = empty_tree();
+        push_line(
+            &mut tree,
+            "staged:header",
+            NodeKind::Header,
+            "Staged changes",
+        );
+        if self.files.is_empty() {
+            push_line(
+                &mut tree,
+                "staged:empty",
+                NodeKind::Message,
+                "No staged changes",
+            );
+        } else {
+            render_files(&mut tree, "staged", &self.files, 0);
+        }
+        tree
+    }
+
+    fn on_refresh(&mut self) -> Result<()> {
+        self.reload()
+    }
+}
+
+/// The companion view and keymap admitted alongside a newly opened commit draft.
+type CompanionView = (ViewDescriptor, ViewRender, Option<ViewKeymapParams>);
+
 /// Run `git commit` on a detached worker and refresh the views afterwards.
 ///
 /// The worker owns the editor wait, so neither the sessions mutex nor the repo
 /// lock is held while Git blocks on the helper. Only the final refresh takes
-/// the session lock again, briefly. For a commit draft, the returned render is
-/// the admission of the pending row that the caller must deliver.
+/// the session lock again, briefly. For a commit draft, the first returned
+/// render is the admission of the pending row that the caller must deliver; the
+/// optional companion is the read-only staged diff pushed beside the editor.
 fn spawn_repository_operation(
     shared: Shared,
     repo: String,
     operation: crate::git::RepositoryOperation,
-) -> Option<ViewRender> {
+) -> (Option<ViewRender>, Option<CompanionView>) {
     let mut pending_render = None;
     let Some(reservation) = shared.reserve_deferred(repo.clone()) else {
         let _ = shared.sender.send(show_message(
             1,
             "Wait for the current Git operation to finish".to_string(),
         ));
-        return None;
+        return (None, None);
     };
     let unsupported = shared
         .client
@@ -1203,12 +1315,12 @@ fn spawn_repository_operation(
                     "Client does not support editDocument",
                 )],
             }));
-        return None;
+        return (None, None);
     }
     let sender = shared.sender.clone();
     // The begin is sent before the invoke response, so the client is not idle
     // until the editor (or the failure) has been answered.
-    let (edit, edit_id, edit_scope) = match &operation {
+    let (edit, edit_id, edit_scope, companion) = match &operation {
         crate::git::RepositoryOperation::Commit(_) => {
             let edit_id = match editor::registry().create(
                 &repo,
@@ -1221,9 +1333,44 @@ fn spawn_repository_operation(
                         1,
                         format!("Cannot open commit draft: {error}"),
                     ));
-                    return None;
+                    return (None, None);
                 }
             };
+            let config = shared.config.for_repository(std::path::Path::new(&repo));
+            // Only a rich client can hold the message editor and a companion
+            // view at the same time; Plain owns one stable document slot.
+            let rich = matches!(
+                shared
+                    .client
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .presentation
+                    .as_ref(),
+                Some(Presentation::Rich(_))
+            );
+            // Load the staged diff before taking the session lock: it runs Git.
+            let companion_view = if rich {
+                match crate::git::GitRepo::open(std::path::Path::new(&repo)) {
+                    Ok(git) => {
+                        match CommitDiffView::new(
+                            git.with_diff_context(config.config().diff.context),
+                        ) {
+                            Ok(view) => Some(Box::new(view) as Box<dyn View>),
+                            Err(error) => {
+                                tracing::warn!(%error, "failed to load staged diff companion");
+                                None
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to open repository for staged diff companion");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let mut companion = None;
             // The command published the focused view before this draft existed,
             // so render it again now: the published snapshot then already shows
             // the pending row and an unchanged watcher refresh is a no-op.
@@ -1233,15 +1380,35 @@ fn spawn_repository_operation(
                     Ok(render) => pending_render = render,
                     Err(error) => report_pending_refresh_error(&shared, error),
                 }
+                if let Some(view) = companion_view {
+                    let id = shared.next_view_id();
+                    let viewport = session
+                        .views()
+                        .iter()
+                        .last()
+                        .map(|view| view.descriptor().viewport)
+                        .unwrap_or_default();
+                    match session.open_provider_view(
+                        id,
+                        crate::view::Placement::Bottom,
+                        viewport,
+                        view,
+                    ) {
+                        Ok((descriptor, render)) => {
+                            let keymap = session.keymap_notice(&descriptor.id);
+                            companion = Some((descriptor, render, keymap));
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to open staged diff companion")
+                        }
+                    }
+                }
             }
             shared
                 .edit_configs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(
-                    edit_id.clone(),
-                    shared.config.for_repository(std::path::Path::new(&repo)),
-                );
+                .insert(edit_id.clone(), config);
             let commit = CommitEdit {
                 id: edit_id.clone(),
                 configs: shared.edit_configs.clone(),
@@ -1253,6 +1420,7 @@ fn spawn_repository_operation(
                 },
                 Some(edit_id),
                 None,
+                companion,
             )
         }
         crate::git::RepositoryOperation::InstantRebase(_) => {
@@ -1281,7 +1449,7 @@ fn spawn_repository_operation(
                         1,
                         format!("Cannot open instant autosquash draft scope: {error}"),
                     ));
-                    return None;
+                    return (None, None);
                 }
             };
             (
@@ -1291,6 +1459,7 @@ fn spawn_repository_operation(
                 },
                 None,
                 Some(scope),
+                None,
             )
         }
     };
@@ -1438,5 +1607,5 @@ fn spawn_repository_operation(
     if let Err(error) = worker {
         tracing::warn!(%error, "failed to start the commit worker");
     }
-    pending_render
+    (pending_render, companion)
 }
