@@ -154,7 +154,7 @@ fn revision_view_renders_cached_message_body_and_file_hunks() {
     );
 
     let data = view.data().expect("detail is cached");
-    for file in &data.files {
+    for (file_index, file) in data.files.iter().enumerate() {
         assert!(
             tree.nodes
                 .iter()
@@ -163,7 +163,43 @@ fn revision_view_renders_cached_message_body_and_file_hunks() {
             "file node for {}",
             file.path
         );
+        let file_id = format!("revision:file:{file_index}:{}", file.path);
+        let file_node = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == file_id)
+            .expect("file node id");
+        assert_eq!(file_node.section.as_deref(), Some("revision"));
+        let blank_id = format!("revision:blank:{}", file_index + 1);
+        assert!(tree.line_nodes.iter().any(|line| line.node == blank_id));
+        assert!(
+            tree.line_nodes
+                .iter()
+                .any(|line| line.node == file_id && line.section.as_deref() == Some("revision")),
+            "file line node id and section for {}",
+            file.path
+        );
         for hunk in &file.hunks {
+            let hunk_id = format!("{file_id}/hunk:{}", hunk.id);
+            let hunk_node = tree
+                .nodes
+                .iter()
+                .find(|node| node.id == hunk_id)
+                .expect("hunk node id");
+            assert_eq!(hunk_node.section.as_deref(), Some("revision"));
+            assert_eq!(hunk_node.hunk_id.as_deref(), Some(hunk.id.as_str()));
+            assert_eq!(hunk_node.new_line, Some(hunk.new_start));
+            assert!(
+                hunk.lines
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, _)| tree.nodes.iter().any(|node| {
+                        node.id == format!("{hunk_id}/line:{offset}")
+                            && node.section.as_deref() == Some("revision")
+                    })),
+                "line node ids and sections for {}",
+                file.path
+            );
             assert!(
                 tree.nodes
                     .iter()

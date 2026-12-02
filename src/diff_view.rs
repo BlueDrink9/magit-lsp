@@ -91,38 +91,50 @@ fn render(range: &DiffRange, files: &[FileDiff]) -> Tree {
         NodeKind::Header,
         &format!("Diff {}", range.spec()),
     );
-    for (index, file) in files.iter().enumerate() {
-        blank(&mut tree, index);
-        file_nodes(&mut tree, file, index);
-    }
+    render_files(&mut tree, "diff", files, 0);
     tree
 }
 
-fn file_nodes(tree: &mut Tree, file: &FileDiff, file_index: usize) {
-    let file_id = format!("diff:file:{file_index}:{}", file.path);
+/// Push `files` under `section` as blank-separated file and hunk nodes, with
+/// blank ids numbered from `blank_base`.
+pub(crate) fn render_files(tree: &mut Tree, section: &str, files: &[FileDiff], blank_base: usize) {
+    for (index, file) in files.iter().enumerate() {
+        blank(tree, section, index + blank_base);
+        file_nodes(tree, section, file, index);
+    }
+}
+
+fn file_nodes(tree: &mut Tree, section: &str, file: &FileDiff, file_index: usize) {
+    let file_id = format!("{section}:file:{file_index}:{}", file.path);
     let line = tree.lines.len();
     tree.lines.push(format!("  {}", file.path));
     let mut entry = LineNode::new(&file_id, NodeKind::File);
-    entry.section = Some("diff".to_string());
+    entry.section = Some(section.to_string());
     entry.path = Some(file.path.clone());
     tree.line_nodes.push(entry);
 
     let index = tree.nodes.len();
     let mut file_node = Node::new(&file_id, NodeKind::File, file.path.clone(), line);
-    file_node.section = Some("diff".to_string());
+    file_node.section = Some(section.to_string());
     file_node.path = Some(file.path.clone());
     tree.nodes.push(file_node);
 
     let mut children = Vec::new();
     for hunk in &file.hunks {
-        children.push(hunk_nodes(tree, file, &file_id, hunk));
+        children.push(hunk_nodes(tree, section, file, &file_id, hunk));
     }
     let end_line = tree.lines.len().saturating_sub(1);
     tree.nodes[index].end_line = end_line;
     tree.nodes[index].children = children;
 }
 
-fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> String {
+fn hunk_nodes(
+    tree: &mut Tree,
+    section: &str,
+    file: &FileDiff,
+    file_id: &str,
+    hunk: &Hunk,
+) -> String {
     let hunk_id = format!("{file_id}/hunk:{}", hunk.id);
     let line = tree.lines.len();
     tree.lines.push(format!(
@@ -130,7 +142,7 @@ fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> S
         hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
     ));
     let mut entry = LineNode::new(&hunk_id, NodeKind::Hunk);
-    entry.section = Some("diff".to_string());
+    entry.section = Some(section.to_string());
     entry.path = Some(file.path.clone());
     entry.hunk_id = Some(hunk.id.clone());
     entry.new_line = Some(hunk.new_start);
@@ -138,7 +150,7 @@ fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> S
 
     let index = tree.nodes.len();
     let mut hunk_node = Node::new(&hunk_id, NodeKind::Hunk, "@@", line);
-    hunk_node.section = Some("diff".to_string());
+    hunk_node.section = Some(section.to_string());
     hunk_node.path = Some(file.path.clone());
     hunk_node.hunk_id = Some(hunk.id.clone());
     hunk_node.new_line = Some(hunk.new_start);
@@ -164,7 +176,7 @@ fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> S
             }
 
             let mut entry = LineNode::new(&id, NodeKind::Line);
-            entry.section = Some("diff".to_string());
+            entry.section = Some(section.to_string());
             entry.path = Some(file.path.clone());
             entry.hunk_id = Some(hunk.id.clone());
             entry.marker = Some(diff_line.marker);
@@ -174,7 +186,7 @@ fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> S
             tree.line_nodes.push(entry);
 
             let mut node = Node::new(&id, NodeKind::Line, diff_line.text.clone(), line);
-            node.section = Some("diff".to_string());
+            node.section = Some(section.to_string());
             node.path = Some(file.path.clone());
             node.hunk_id = Some(hunk.id.clone());
             node.marker = Some(diff_line.marker);
@@ -191,7 +203,8 @@ fn hunk_nodes(tree: &mut Tree, file: &FileDiff, file_id: &str, hunk: &Hunk) -> S
     hunk_id
 }
 
-fn empty_tree() -> Tree {
+/// An empty tree for a view to render into.
+pub(crate) fn empty_tree() -> Tree {
     Tree {
         version: 0,
         lines: Vec::new(),
@@ -203,15 +216,17 @@ fn empty_tree() -> Tree {
     }
 }
 
-fn push_line(tree: &mut Tree, id: &str, kind: NodeKind, text: &str) {
+/// Push one plain line with `id`, `kind` and `text`.
+pub(crate) fn push_line(tree: &mut Tree, id: &str, kind: NodeKind, text: &str) {
     let line = tree.lines.len();
     tree.lines.push(text.to_string());
     tree.line_nodes.push(LineNode::new(id, kind));
     tree.nodes.push(Node::new(id, kind, text, line));
 }
 
-fn blank(tree: &mut Tree, index: usize) {
-    let id = format!("diff:blank:{index}");
+/// Push a blank separator owned by `section` at `index`.
+pub(crate) fn blank(tree: &mut Tree, section: &str, index: usize) {
+    let id = format!("{section}:blank:{index}");
     tree.lines.push(String::new());
     tree.line_nodes.push(LineNode::new(&id, NodeKind::Blank));
     tree.nodes

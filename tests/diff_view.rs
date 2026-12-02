@@ -54,13 +54,30 @@ fn diff_view_renders_files_and_hunks_changed_in_the_range() {
 
     let files = view.files();
     assert_eq!(files.len(), 2, "both changed files: {files:?}");
-    for file in files {
+    for (file_index, file) in files.iter().enumerate() {
         assert!(
             tree.nodes.iter().any(|node| node.kind == NodeKind::File
                 && node.path.as_deref() == Some(file.path.as_str())),
             "file node for {}",
             file.path
         );
+        let file_id = format!("diff:file:{file_index}:{}", file.path);
+        let file_node = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == file_id)
+            .expect("file node id");
+        assert_eq!(file_node.section.as_deref(), Some("diff"));
+        assert_eq!(file_node.path.as_deref(), Some(file.path.as_str()));
+        assert!(
+            tree.line_nodes
+                .iter()
+                .any(|line| line.node == file_id && line.section.as_deref() == Some("diff")),
+            "file line node id and section for {}",
+            file.path
+        );
+        let blank_id = format!("diff:blank:{file_index}");
+        assert!(tree.line_nodes.iter().any(|line| line.node == blank_id));
         assert!(
             tree.line_nodes
                 .iter()
@@ -70,6 +87,26 @@ fn diff_view_renders_files_and_hunks_changed_in_the_range() {
             file.path
         );
         for hunk in &file.hunks {
+            let hunk_id = format!("{file_id}/hunk:{}", hunk.id);
+            let hunk_node = tree
+                .nodes
+                .iter()
+                .find(|node| node.id == hunk_id)
+                .expect("hunk node id");
+            assert_eq!(hunk_node.section.as_deref(), Some("diff"));
+            assert_eq!(hunk_node.hunk_id.as_deref(), Some(hunk.id.as_str()));
+            assert_eq!(hunk_node.new_line, Some(hunk.new_start));
+            assert!(
+                hunk.lines
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, _)| tree.nodes.iter().any(|node| {
+                        node.id == format!("{hunk_id}/line:{offset}")
+                            && node.section.as_deref() == Some("diff")
+                    })),
+                "line node ids and sections for {}",
+                file.path
+            );
             assert!(
                 tree.nodes.iter().any(|node| node.kind == NodeKind::Hunk
                     && node.path.as_deref() == Some(file.path.as_str())
