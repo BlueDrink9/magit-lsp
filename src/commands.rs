@@ -311,6 +311,8 @@ pub enum SelectionOperation {
     PickCommit,
     /// Create a fixup commit for one selected commit.
     FixupCommit,
+    /// Create a squash commit for one selected commit.
+    SquashCommit,
     /// Run an instant autosquash for one selected commit.
     InstantAutosquash(crate::instant_rebase::InstantAutosquashKind),
     /// Use one selected commit as the exclusive base for an initial rebase.
@@ -2115,6 +2117,14 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "commit.squash",
+            scope: Scope::MenuAction,
+            doc: "Create a squash commit",
+            status: CommandStatus::Implemented,
+            run: commit_squash,
+            effects: &[],
+        },
+        command! {
             id: "commit.absorb",
             scope: Scope::MenuAction,
             doc: "Absorb staged changes with git-absorb",
@@ -3667,6 +3677,27 @@ fn commit_fixup(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
                 allow_free_text: false,
             },
             operation: SelectionOperation::FixupCommit,
+        }),
+        ..Default::default()
+    })
+}
+
+fn commit_squash(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.status_listing()?.head.is_none() {
+        ctx.info("Cannot create a squash commit in a repository with no commits");
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        open_selection: Some(SelectionRequest {
+            options: crate::session::log_options_from_args(None)?,
+            settings: CommitSelection {
+                purpose: "squash commit".into(),
+                prompt: "Select commit to squash".into(),
+                multi: false,
+                allow_free_text: false,
+            },
+            operation: SelectionOperation::SquashCommit,
         }),
         ..Default::default()
     })

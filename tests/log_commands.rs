@@ -161,6 +161,97 @@ fn fixup_git_failure_reports_message_and_restores_usable_caller() {
 }
 
 #[test]
+fn squash_selection_confirm_commits_staged_change_for_full_selected_oid() {
+    let (tmp, _) = RepoFixture::new()
+        .commit("selected target subject", [("f.txt", "base\n")])
+        .commit("newer HEAD subject", [("f.txt", "head\n")])
+        .staged_file("f.txt", "staged squash\n")
+        .build();
+    let target = git(tmp.path(), &["rev-parse", "HEAD~1"]).trim().to_string();
+    let prior_head = git(tmp.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let caller = test.view_id().to_string();
+    test.invoke("commit.squash");
+    let picker = test.view_id().to_string();
+    test.ack();
+    let log = test.session().views().get(&picker).unwrap();
+    let target_line = log
+        .tree()
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_deref() == Some(&target))
+        .unwrap_or_else(|| {
+            panic!(
+                "target {target}; nodes {:?}",
+                log.tree()
+                    .nodes
+                    .iter()
+                    .map(|node| (&node.id, node.kind, &node.commit))
+                    .collect::<Vec<_>>()
+            )
+        })
+        .start_line;
+    test.set_cursor(magit_lsp::protocol::Cursor {
+        line: target_line,
+        column: 0,
+    });
+    test.invoke_here("common.confirm");
+    assert_eq!(test.view_id(), caller);
+    let head = git(tmp.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    assert_ne!(head, prior_head);
+    assert_eq!(
+        git(tmp.path(), &["show", "-s", "--format=%s", "HEAD"]).trim(),
+        "squash! selected target subject"
+    );
+    assert_eq!(git(tmp.path(), &["rev-parse", "HEAD^"]).trim(), prior_head);
+    assert_eq!(
+        git(tmp.path(), &["show", "--format=", "--name-only", "HEAD"]).trim(),
+        "f.txt"
+    );
+    assert_eq!(
+        git(tmp.path(), &["show", "HEAD:f.txt"]).trim(),
+        "staged squash"
+    );
+    assert_eq!(
+        git(tmp.path(), &["show", "--format=%P", "--no-patch", "HEAD"]).trim(),
+        prior_head
+    );
+}
+
+#[test]
+fn squash_selection_cancel_preserves_repo_and_restores_caller() {
+    use magit_lsp::protocol::Effect;
+
+    let (tmp, _) = RepoFixture::new()
+        .commit("selected target subject", [("f.txt", "base\n")])
+        .commit("newer HEAD subject", [("f.txt", "head\n")])
+        .staged_file("f.txt", "staged squash\n")
+        .build();
+    let head = git(tmp.path(), &["rev-parse", "HEAD"]);
+    let index = git(tmp.path(), &["write-tree"]);
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let caller = test.view_id().to_string();
+    test.invoke("commit.squash");
+    let picker = test.view_id().to_string();
+    test.ack();
+
+    let result = test.invoke("common.cancel");
+    assert!(result
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::PopView { view_id } if view_id == &picker)));
+    assert!(result
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::FocusView { view_id } if view_id == &caller)));
+    assert_eq!(test.view_id(), caller);
+    assert_eq!(git(tmp.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(tmp.path(), &["write-tree"]), index);
+}
+
+#[test]
 fn log_menu_opens_log_and_q_returns_to_status_in_each_profile() {
     for (profile, opener) in [(Profile::Standard, "l"), (Profile::Vim, "l")] {
         let (tmp, _repo) = RepoFixture::new()

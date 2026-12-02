@@ -565,12 +565,19 @@ impl Session {
                         ..InvokeResult::empty()
                     });
                 }
-                if operation == SelectionOperation::FixupCommit {
+                if operation == SelectionOperation::FixupCommit
+                    || operation == SelectionOperation::SquashCommit
+                {
+                    let (flag, verb, marker) = if operation == SelectionOperation::SquashCommit {
+                        ("--squash", "squash", "squash!")
+                    } else {
+                        ("--fixup", "fix up", "fixup!")
+                    };
                     let Some(oid) = valid.first().filter(|_| valid.len() == 1).cloned() else {
                         return Ok(InvokeResult {
                             effects: vec![Effect::message(
                                 MessageLevel::Warn,
-                                "Select exactly one commit to fix up",
+                                format!("Select exactly one commit to {verb}"),
                             )],
                             ..InvokeResult::empty()
                         });
@@ -587,7 +594,13 @@ impl Session {
                             })
                         }
                     };
-                    let result = repo.commit(&["--fixup", &oid], &[]);
+                    let result = if operation == SelectionOperation::SquashCommit {
+                        // Git opens an editor for `--squash`; the marker commit
+                        // is created without editing, like Magit's squash.
+                        repo.commit(&["--no-edit", flag, &oid], &[])
+                    } else {
+                        repo.commit(&[flag, &oid], &[])
+                    };
                     self.pending_selections.remove(view_id);
                     self.views.remove(view_id);
                     let mut effects = vec![
@@ -601,7 +614,7 @@ impl Session {
                     match result {
                         Ok(_) => effects.push(Effect::message(
                             MessageLevel::Info,
-                            format!("Created fixup! {subject}"),
+                            format!("Created {marker} {subject}"),
                         )),
                         Err(error) => {
                             effects.push(Effect::from_error(&error).unwrap_or_else(|| {

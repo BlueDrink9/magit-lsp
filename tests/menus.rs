@@ -632,6 +632,16 @@ fn commit_fixup_action_is_implemented() {
 }
 
 #[test]
+fn commit_squash_action_is_implemented() {
+    let menu = magit_lsp::menus::named("commit").expect("commit menu");
+    assert!(matches!(
+        menu.item("s"),
+        Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
+            if command == "commit.squash" && label == "Squash"
+    ));
+}
+
+#[test]
 fn commit_absorb_action_is_implemented() {
     let menu = magit_lsp::menus::named("commit").expect("commit menu");
     assert!(matches!(

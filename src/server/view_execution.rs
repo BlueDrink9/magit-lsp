@@ -702,6 +702,7 @@ pub(super) fn repository_mutation_command(command: &str) -> bool {
             | "commit.extend"
             | "commit.reword"
             | "commit.fixup"
+            | "commit.squash"
             | "commit.absorb"
             | "commit.absorb-and-rebase"
             | "commit.instant-fixup"
