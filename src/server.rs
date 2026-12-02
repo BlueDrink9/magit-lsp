@@ -50,7 +50,8 @@ use view_execution::{
 
 use plain::{
     close_plain, deliver_plain_close_outcome, handle_plain_key, plain_change,
-    reconcile_rich_prompt, refresh_pending_views, report_pending_refresh_error,
+    reconcile_rich_prompt, refresh_pending_draft_rows, refresh_pending_views,
+    report_pending_refresh_error,
 };
 use plain::{deliver_plain_effects, deliver_render, route_plain_render, schedule_plain_open};
 use requests::{handle_request, Dispatched};

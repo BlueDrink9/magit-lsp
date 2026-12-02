@@ -1584,9 +1584,24 @@ fn spawn_repository_operation(
                     // A failed operation left the repository unchanged, so the
                     // open views are still accurate: re-reading every view here
                     // only delays the abort feedback (seconds once several
-                    // companions are open). Withheld watcher renders still land
-                    // below, and the next ordinary refresh drops the pending
-                    // draft row now that its run has finished.
+                    // companions are open). Only the views that still show the
+                    // finished run's pending draft row need a render, which drops
+                    // it now that its registry entry is gone. Withheld watcher
+                    // renders still land below.
+                    if !shared.closing.load(Ordering::SeqCst) {
+                        match refresh_pending_draft_rows(&shared, &repo) {
+                            Ok(renders) => {
+                                for render in renders {
+                                    if let Some(message) = deliver_render(&shared, render) {
+                                        messages.push(message);
+                                    }
+                                }
+                            }
+                            Err(refresh_error) => {
+                                report_pending_refresh_error(&shared, refresh_error)
+                            }
+                        }
+                    }
                     messages.extend(flush_deferred_renders(&shared, &repo));
                     let effects = errors::effects_for_result(Err(error)).unwrap_or_else(|error| {
                         vec![Effect::message(MessageLevel::Error, error.to_string())]
