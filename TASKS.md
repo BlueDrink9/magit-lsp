@@ -2171,7 +2171,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 
 ### Feature — Phase 13: Advanced workflows
 
-- [ ] **T074 — merge-conflicts.**
+- [x] **T074 — merge-conflicts.**
+  - Done: `0912b0f`
+  - Verified: `make test-rust FILTER="--test merge_conflicts --test parity --test commands"` @ 38819d5 → exit 0; parity rows for `merge.plain`/`merge.abort` are Implemented and the other merge actions stay Planned R-7.1.
   - Planning hint (2026-11-22): research the reachable conflict/status/continue/abort path before sharing primitives. A shared conflict foundation is a candidate, not a verified hard dependency for T069/T073/T075/T085. Distinguish clean success, refusal and conflicted result while preserving bytes/state/cancellation. No production mechanism is prescribed here.
 - [ ] **T075 — mergetool-effect.**
   - Planning hint (2026-11-22): deliver a structured native-tool effect after T074; the T074 shared conflict foundation is a candidate, not a verified dependency. Research the reachable conflict/status/continue/abort path before sharing primitives, and preserve bytes/state/cancellation on refusal or cancel. No production mechanism is prescribed here.
