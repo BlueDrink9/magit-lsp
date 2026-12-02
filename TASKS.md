@@ -2183,7 +2183,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T076 — sequencer-state.**
   - Done: `e214ae1`
   - Verified: `make test-rust FILTER="--test rebase_state"` and `make test-rust FILTER="--test merge_conflicts --test network_seam --test status_render"` @ 340ea39 → both exit 0; `examples` 38 ok and `plain_core` 23 ok after prerequisite commits `416fc76` (example recordings regen), `8b6e65b` + `36b31c0` (plain_core OpenMergeTool capability); full `make test-rust` red ONLY on the pre-existing `plain_draft` publication-window/session-lock deadlock (logs `build/test-logs/rust.c67PMy`, `build/test-logs/rust.Iaxyds`).
-- [ ] **T077 — cherry-view.**
+- [x] **T077 — cherry-view.**
+  - Done: `e625b11`
+  - Verified: `make test-rust FILTER="--test cherry_view --test status_render --test commands"` @ f897f09 → exit 0 (all 5 new cherry_view tests pass, including the `open.cherries` failure check: an unknown upstream yields an Error message effect and pushes no view)
 - [ ] **T078 — rebase-options.**
 - [ ] **T079 — rebase-merges.**
 - [ ] **T080 — scripted-sequence-edit.**
