@@ -569,7 +569,7 @@ impl Session {
                 // any menus stacked above it) and run the command there, so
                 // e.g. an action that refreshes the status buffer never runs
                 // against a menu.
-                let target = match self.matching_ancestor(view_id, registered) {
+                let mut target = match self.matching_ancestor(view_id, registered) {
                     Some(target) => target,
                     None => {
                         return Ok(InvokeResult {
@@ -585,6 +585,26 @@ impl Session {
                     .views
                     .get(view_id)
                     .and_then(|view| view.menu_origin.clone());
+                // The ancestor scan matches by scope, not placement, so a
+                // companion diff view pushed above the view the menu was
+                // opened from can capture the action. The retained origin
+                // names that exact view; prefer it only when the scan landed
+                // on such a diff companion, never over a document owner.
+                if let Some(origin) = origin.as_ref() {
+                    let landed_on_diff = self.views.get(&target).is_some_and(|view| {
+                        view.descriptor().kind.as_str() == "diff"
+                            && origin.view_id.as_str() != target.as_str()
+                    });
+                    if landed_on_diff
+                        && self.views.get(&origin.view_id).is_some_and(|view| {
+                            registered.applies_to(view.descriptor().scope.as_str())
+                                && (registered.target == commands::CommandTarget::View
+                                    || !view.is_menu())
+                        })
+                    {
+                        target = origin.view_id.clone();
+                    }
+                }
                 let origin = origin.filter(|origin| origin.view_id == target);
                 // The required-tree positional predicate omits commands that
                 // may consume an optional cursor, so default conservatively to
