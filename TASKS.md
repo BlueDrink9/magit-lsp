@@ -2164,7 +2164,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T072 — stash-views.**
   - Done: dca6009
   - Verified: `make test-rust FILTER="--test stash_view"` @ e148caf → exit 0 (4 passed). A1/A2/A3: `tests/stash_view.rs`; A4 check: `make test-rust FILTER="--test parity"` and `--test commands` @ e148caf → exit 0; `stash.list`/`stash.show` Implemented, `stash.apply`/`stash.pop`/`stash.drop`/`stash.branch` remain Planned R-6.5.
-- [ ] **T073 — stash-operations.**
+- [x] **T073 — stash-operations.**
+  - Done: 9599664
+  - Verified: `make test-rust FILTER="--test stash_ops --test parity --test commands"` @ b12884d → exit 0 (stash_ops 8 passed, parity 7 passed, commands 141 passed).
   - Planning hint (2026-11-22): establish stable stash identity first (T072; `stash@{n}` indexing is forbidden). Research the existing reachable conflict/status/continue/abort path before sharing primitives; distinguish clean success, refusal and conflicted results, preserving bytes/state/cancellation. No production mechanism is prescribed here.
 
 ### Feature — Phase 13: Advanced workflows
