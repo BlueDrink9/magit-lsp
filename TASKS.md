@@ -2151,7 +2151,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Done: 8ce3224
 - [x] **T066 — instant-rewrite.**
   - Done: 0791c97
-- [ ] **T068 — network-seam.**
+- [x] **T068 — network-seam.**
+  - Done: 1bf5bec
 - [ ] **T069 — fetch-push-pull.**
   - Planning hint (2026-11-22): finish the T068 network seam first. Research the existing reachable conflict/status/continue/abort path before sharing primitives; distinguish clean success, refusal and conflicted-result handling and preserve bytes/state/cancellation. No production mechanism is prescribed here.
 - [x] **T070 — branch-reset.** Delivered early as Early T070 (see that ad hoc entry).
