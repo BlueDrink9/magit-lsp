@@ -2062,7 +2062,9 @@ Every ticket states **Target Files**, **Reference Files**, **Architectural Const
   - Done: `b7820b6`
 - [x] **VSCODE-HUNK-COLOURS — Colour/format VS Code hunks green-red and differentiate header/helper bar.** User-provided (2026-12-02). Hunks currently unformatted/uncoloured (possibly semantic-highlight limitation); want standard green/red colouring. Also format the top header/key-helper bar (italics, grey colour and/or underline) to differentiate it.
   - Done: `f209188`
-- [ ] **VSCODE-FOLD-TAB — Fix default fold key (tab) in VS Code client.** User-provided (2026-12-02). Even the default fold key (tab) does not work.
+- [x] **VSCODE-FOLD-TAB — Fix default fold key (tab) in VS Code client.** User-provided (2026-12-02). Even the default fold key (tab) does not work.
+  - Done: `cac2e3d`
+  - Verified: `make vscode-tab-fold` @ `0df18ea` → exit 0; evidence `build/vscode-tab-fold-evidence/` (reverted part-1 run fails)
 - [ ] **VSCODE-PROCESS-LOG-EMPTY — Fix blank process log and unhelpful commit-failed message.** User-provided (2026-12-02). Process log is blank; creating a commit says only "commit failed" (e.g. nothing staged) with no detail, no hint to check the log, and the log itself is empty.
 - [ ] **VSCODE-DEFAULT-OPEN-KEY — Provide default keybinding to open status view (Edamagit-like).** User-provided (2026-12-02). Think about creating a default key binding similar to Edamagit for opening the status view.
 - [ ] **VSCODE-ESCAPE-PASSTHROUGH — Pass Escape through when no menu open so Vim mode/extensions can handle it.** User-provided (2026-12-02). Cannot use Escape to enter Vim mode when not already in Vim mode while in status view. When no menus are open and just in the status view, Escape should pass through unchanged so other extensions can handle it (may need `when` clauses on every Escape binding to exclude status-plus-menu-open).
