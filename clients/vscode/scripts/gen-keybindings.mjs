@@ -12,6 +12,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { mergeProfiles } from "../lib/keybindings.js";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const clientRoot = resolve(here, "..");
 const repoRoot = resolve(clientRoot, "..", "..");
@@ -25,16 +27,32 @@ function serverCommand() {
   }
   return {
     command: "cargo",
-    args: ["run", "--quiet", "--manifest-path", join(repoRoot, "Cargo.toml"), "--"],
+    args: [
+      "run",
+      "--quiet",
+      "--manifest-path",
+      join(repoRoot, "Cargo.toml"),
+      "--bin",
+      "magit-lsp",
+      "--",
+    ],
   };
 }
 
 const server = serverCommand();
-const output = execFileSync(
-  server.command,
-  [...server.args, "keymap", "--format", "vscode", "--profile", "standard"],
-  { cwd: repoRoot, encoding: "utf8" },
-);
+// Both shipped profiles are generated, then merged: the server still resolves
+// the selected profile for actions it owns, but the static contribution must
+// not fire another profile's key.
+const profiles = ["standard", "vim"].map((profile) => ({
+  profile,
+  entries: JSON.parse(
+    execFileSync(
+      server.command,
+      [...server.args, "keymap", "--format", "vscode", "--profile", profile],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  ),
+}));
 
 // Open Status is a VSCode-layer convenience, not a server view binding, so it is
 // composed here after the generated entries. It stays usable with no Magit view
@@ -47,7 +65,7 @@ const globalKeybindings = [
   },
 ];
 
-const keybindings = [...JSON.parse(output), ...globalKeybindings];
+const keybindings = [...mergeProfiles(profiles), ...globalKeybindings];
 const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
 pkg.contributes = pkg.contributes || {};
 

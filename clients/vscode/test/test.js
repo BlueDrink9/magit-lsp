@@ -14,6 +14,7 @@ const { parseJsonc, mapFoldKeys, resolveKeybindingsPath } = require("../lib/fold
 const { promptItems, answerFor: answerPrompt, customChoice } = require("../lib/prompt");
 const { pickItems, answerFor: answerPick } = require("../lib/pick");
 const { isEditEffect, editingContext, draftAction } = require("../lib/edit");
+const { mergeProfiles } = require("../lib/keybindings");
 const promptVectors = require("../../../tests/data/client-contracts.json").prompts;
 const pickVectors = require("../../../tests/data/client-contracts.json").picks;
 const noVisionPolicy = require("./no-vision");
@@ -452,10 +453,15 @@ test("generated and mirrored bindings require editor focus and exclude widgets",
     for (const term of required) {
       assert(terms.includes(term), `${entry.key}: missing ${term}`);
     }
-    // Test the focus gate independently of scope/text-mode variants.
+    // Test the focus gate independently of scope/profile/text-mode variants.
     const gate = (state) =>
       terms.every((term) => {
-        if (term.startsWith("magit.scope") || term.includes("magit.textMode")) return true;
+        if (
+          term.startsWith("magit.scope") ||
+          term.startsWith("magit.profile") ||
+          term.includes("magit.textMode")
+        )
+          return true;
         return term.startsWith("!") ? !state[term.slice(1)] : !!state[term];
       });
     const status = { "magit.active": true, editorTextFocus: true };
@@ -538,6 +544,63 @@ test("canonical status Enter, fold and refresh bindings keep the focus gate", ()
       assert(terms.includes(term), `${key}: missing ${term}`);
     }
   }
+});
+
+test("profile context keeps z off open.stash under the Vim profile", () => {
+  const entries = require("../package.json").contributes.keybindings;
+  // A focused status view in each profile; the profile term is the context key
+  // the extension sets at activation.
+  const matches = (entry, profile) => {
+    const state = {
+      "magit.active": true,
+      editorTextFocus: true,
+      "magit.scope": "status",
+      "magit.textMode": false,
+      "magit.profile": profile,
+    };
+    return entry.when.split(" && ").every((term) => {
+      if (term.startsWith("magit.scope == ")) {
+        return term.slice("magit.scope == ".length) === "'status'";
+      }
+      if (term.startsWith("magit.profile == ")) {
+        return term.slice("magit.profile == ".length) === `'${profile}'`;
+      }
+      return term.startsWith("!") ? !state[term.slice(1)] : !!state[term];
+    });
+  };
+  const stash = (key, profile) =>
+    entries.some(
+      (entry) =>
+        entry.key === key && entry.args?.command === "open.stash" && matches(entry, profile),
+    );
+  // Vim uses `z` as a fold prefix, so only `Z` opens the stash menu.
+  assert.equal(stash("z", "vim"), false, "vim z must stay a fold prefix");
+  assert.equal(stash("shift+z", "vim"), true, "vim Z opens the stash menu");
+  // Standard keeps its canonical `z` binding and has no bare `Z` successor.
+  assert.equal(stash("z", "standard"), true, "standard z opens the stash menu");
+  assert.equal(stash("shift+z", "standard"), false, "standard binds no shift+z");
+});
+
+test("contributed keybindings merge the standard and vim server manifests", () => {
+  const expected = mergeProfiles([
+    {
+      profile: "standard",
+      entries: require("../../../tests/snapshots/keybindings-standard.json"),
+    },
+    {
+      profile: "vim",
+      entries: require("../../../tests/snapshots/keybindings-vim.json"),
+    },
+  ]);
+  const contributed = require("../package.json").contributes.keybindings;
+  const generated = contributed.filter((entry) => entry.command === "magit.invoke");
+  assert.deepEqual(generated, expected, "committed bindings drift from the profile manifests");
+  assert.equal(contributed.at(-1).command, "magit.open", "status-open shortcut stays last");
+  assert.equal(
+    contributed.length,
+    expected.length + 1,
+    "only the client-owned status-open shortcut is composed",
+  );
 });
 
 test("generated bindings compact common keys and avoid denied workbench shortcuts", () => {

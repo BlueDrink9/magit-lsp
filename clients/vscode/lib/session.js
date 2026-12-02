@@ -229,6 +229,14 @@ function activate(context) {
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
   );
 
+  // Generated bindings only one profile owns are gated on this key; set it
+  // before any view opens so the static manifest matches the resolved profile.
+  void vscode.commands.executeCommand(
+    "setContext",
+    "magit.profile",
+    vscode.workspace.getConfiguration("magit-lsp").get("profile") || "standard",
+  );
+
   setup(context);
 
   store.clientReady = startClient(context).catch((error) => {
