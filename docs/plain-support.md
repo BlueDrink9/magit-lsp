@@ -246,16 +246,16 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `select.enter-rev` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.inspect` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.toggle-mark` | select | Implemented | — | — | Available | Available | Available | — |
-| `stash.apply` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.apply` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.branch` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.branch` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.branch-here` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.drop` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.drop` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.format-patch` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.keep-index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.list` | menu-action | Implemented | — | — | Available | Available | Available | — |
-| `stash.pop` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.pop` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.push` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.show` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.snapshot-both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |

@@ -56,10 +56,10 @@
 | `-` | `-t` | `-` | Implemented | fetch |
 | `-` | `-u` | `-` | Implemented | fetch |
 | `-` | `-F` | `-` | Implemented | fetch |
-| `magit-fetch-from-pushremote` | `f p` | `fetch.from-pushremote` | Planned R-6.2 | fetch |
-| `magit-fetch-from-upstream` | `f u` | `fetch.from-upstream` | Planned R-6.2 | fetch |
+| `magit-fetch-from-pushremote` | `f p` | `fetch.from-pushremote` | Implemented | fetch |
+| `magit-fetch-from-upstream` | `f u` | `fetch.from-upstream` | Implemented | fetch |
 | `magit-fetch-other` | `f e` | `fetch.other` | Planned R-6.2 | fetch |
-| `magit-fetch-all` | `f a` | `fetch.all` | Planned R-6.2 | fetch |
+| `magit-fetch-all` | `f a` | `fetch.all` | Implemented | fetch |
 | `magit-fetch-branch` | `f o` | `fetch.branch` | Planned R-6.2 | fetch |
 | `magit-fetch-refspec` | `f r` | `fetch.refspec` | Planned R-6.2 | fetch |
 | `magit-fetch-modules` | `f m` | `fetch.modules` | Planned R-6.2 | fetch |
@@ -160,12 +160,12 @@
 | `magit-snapshot-index` | `z I` | `stash.snapshot-index` | Planned R-6.5 | stash |
 | `magit-snapshot-worktree` | `z W` | `stash.snapshot-worktree` | Planned R-6.5 | stash |
 | `magit-wip-commit` | `z r` | `stash.wip-commit` | Planned R-6.5 | stash |
-| `magit-stash-apply` | `z a` | `stash.apply` | Planned R-6.5 | stash |
-| `magit-stash-pop` | `z p` | `stash.pop` | Planned R-6.5 | stash |
-| `magit-stash-drop` | `z k` | `stash.drop` | Planned R-6.5 | stash |
+| `magit-stash-apply` | `z a` | `stash.apply` | Implemented | stash |
+| `magit-stash-pop` | `z p` | `stash.pop` | Implemented | stash |
+| `magit-stash-drop` | `z k` | `stash.drop` | Implemented | stash |
 | `magit-stash-list` | `z l` | `stash.list` | Implemented | stash |
 | `magit-stash-show` | `z v` | `stash.show` | Implemented | stash |
-| `magit-stash-branch` | `z b` | `stash.branch` | Planned R-6.5 | stash |
+| `magit-stash-branch` | `z b` | `stash.branch` | Implemented | stash |
 | `magit-stash-branch-here` | `z B` | `stash.branch-here` | Planned R-6.5 | stash |
 | `magit-stash-format-patch` | `z f` | `stash.format-patch` | Planned R-6.5 | stash |
 | `-` | `?` | `open.dispatch` | Implemented | stash |
