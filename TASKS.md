@@ -2114,7 +2114,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T059 — push-baseline.**
   - **Done:** `9800612` (push-else-upstream baseline behind the Git boundary; unresolvable push ref falls back to upstream, never fetches; no-baseline label kept).
   - **Verified:** `make test-rust FILTER="--test status_render"` → ok.
-- [ ] **T060 — status-history-sections.**
+- [x] **T060 — status-history-sections.**
+  - **Done:** `c09848d` (Pushed = `upstream..baseline`, capped at 20, closed + render-lazy; Unpushed newest-20 open with lazy `More`; fold choices survive refresh; labeled fallbacks; VIEWS.md updated).
+  - **Verified:** `make test-rust FILTER="--test status_render"` → ok.
 - [ ] **T061 — unpulled-and-headers.**
 - [ ] **T062 — commit-staged-diff.**
 - [ ] **T063 — commit-trailers-lint.**
