@@ -2120,7 +2120,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T061 — unpulled-and-headers.**
   - **Done:** `bef32bd` (Unpulled mirrors Pushed — closed, lazy, capped at 20; `Tag:` header via first tag at HEAD through `ref_summary`; VIEWS.md updated).
   - **Verified:** `make test-rust FILTER="--test status_render"` → ok (32 passed).
-- [ ] **T062 — commit-staged-diff.**
+- [x] **T062 — commit-staged-diff.**
+  - **Done:** `2a0aca6` (rich-client-only `Placement::Bottom` staged-diff companion beside the commit draft; configured context; refresh-safe; errors logged-and-skipped so diff reads never block commits; close lifecycle stays with T064).
+  - **Verified:** `make test-rust FILTER="--test editor_drafts"` → ok (26 passed).
 - [ ] **T063 — commit-trailers-lint.**
 - [ ] **T064 — commit-edit-close.**
 - [ ] **T065 — targeted-fixup-squash.**
