@@ -444,6 +444,13 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - **Done:** `6ec3b2c` (menu row Implemented) + `0b94451` (regenerated parity/plain-support).
   - **Verified:** `make test-rust FILTER="--test menus"` → `ok`; `make registry-docs-check` → `ok`.
 
+- [x] **LUA-KEYMAP-NEW-SCOPES — Fix the 4 Lua failures from the Phase 11 gate.**
+  - **Done:** `e2a99a0` (Neovim client drops default `vim.lsp`/`vim.diagnostic` buffer maps such as `K` in server-owned views; they shadowed the server keymap once `hoverProvider` was advertised) + `218a78a` (regenerated VSCode manifest for the Phase 11 view scopes; pre-existing staleness at base).
+  - **Verified:** `make test-file FILE=tests/test_magit_lsp.lua` → `ok: lua` (all 70, incl. the 4 former failures); `make test` keybindings target green. Full-gate green deferred to BATCHED-PAIR below (pre-existing `ui-test` failure, proven unrelated via harness-module evidence).
+- [x] **BUG-BATCHED-PAIR — Accept the batched delete-then-insert pair in one didChange.** Full `make test` past the Lua fix fails `ui-test` scenario `plain-keys-visual-stage` (`build/test-logs/ui-test.ZdqOTt`): real Neovim batches the visual-substitute deletion plus the typed insertion into one didChange with two changes, but `src/presentation/keys.rs:214` marks any multi-change notification `complex` and `:282-284` repairs it; the passing Rust test sends two separate notifications. Introduced by `0ae7282`/`cf5bc71` (after the last green artifact, before `d345d84`); worker-proven not caused by the keymap fix (plain harness loads zero magit modules, never reads the VSCode manifest). Decide via advisor whether the classifier must accept the in-one-notification pair (real clients batch) or the driver must settle between keys (test-only fiction), then implement. test: the named `ui-file` scenario green; check: full `make test` green afterward.
+  - **Done:** advisor verdict (a) + `328eb9b` (strict 2-change shape — pure delete + same-start one-grapheme insert — through the existing pair path; all other multi-change stays complex; mismatched-position/newline siblings pinned complex; `axyb` pin untouched).
+  - **Verified:** `make ui-file FILE=tests/ui/scenarios/plain-keys-visual-stage.scn` → ok; full `make test` → all targets ok (one unrelated `menu-compact-args` style flake passed in isolation and on rerun).
+
 ## Audit findings and work order (2026-11-18)
 
 This file alone owns checkbox states and Done evidence. [TASKS_PART_SEVEN.md](./TASKS_PART_SEVEN.md) owns detailed numbered scopes/dependencies, not duplicate completion status. Current contracts live in maintained architecture/protocol references, not historical attempt logs.
