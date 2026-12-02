@@ -69,6 +69,23 @@ pub fn map_git_failure(_exit_code: i32, stderr: &str, subcommand: &str) -> UserE
             "This folder is not inside a Git repository.".to_string(),
             None,
         )
+    } else if text.contains("dubious ownership") || text.contains("safe.directory") {
+        // Git names the untrusted repository in stderr; reuse that path in the
+        // remedy so the hint can be run as printed. The detail keeps the full
+        // output, which is where the path lives when the wording differs.
+        let path = stderr
+            .split_once("repository at '")
+            .and_then(|(_, rest)| rest.split_once('\''))
+            .map(|(path, _)| path)
+            .unwrap_or("<path>");
+        return UserError {
+            summary: "Git does not trust the owner of this repository.".to_string(),
+            hint: Some(format!(
+                "If you trust its owner, allow it: git config --global --add safe.directory {path}"
+            )),
+            detail: Some(stderr.trim_end().to_string()),
+            command,
+        };
     } else if text.contains("would be overwritten") {
         (
             "Your local changes would be overwritten. Commit, stash or discard them first."

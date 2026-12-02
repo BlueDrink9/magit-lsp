@@ -186,6 +186,68 @@ fn unmapped_failure_uses_the_fallback_with_stderr_detail() {
     assert_eq!(user.command.as_deref(), Some("git add"));
 }
 
+#[test]
+fn dubious_ownership_returns_a_trust_summary_hint_and_detail() {
+    let stderr = "fatal: detected dubious ownership in repository at '/tmp/repo'\n\
+To add an exception for this directory, call:\n\n\
+\tgit config --global --add safe.directory /tmp/repo";
+
+    let user = map_git_failure(128, stderr, "rev-parse");
+
+    assert_eq!(
+        user.summary,
+        "Git does not trust the owner of this repository."
+    );
+    let hint = user.hint.as_deref().expect("safe.directory hint");
+    assert!(hint.contains("safe.directory"), "{hint}");
+    assert_eq!(user.detail.as_deref(), Some(stderr));
+    assert_eq!(user.command.as_deref(), Some("git rev-parse"));
+}
+
+#[test]
+fn dubious_ownership_keeps_the_full_rev_parse_command_line_and_detail() {
+    let stderr = "fatal: detected dubious ownership in repository at '/tmp/repo'\n\
+To add an exception for this directory, call:\n\n\
+\tgit config --global --add safe.directory /tmp/repo";
+    let failure = GitFailure {
+        exit_code: 128,
+        stderr: stderr.to_string(),
+        args: vec![
+            "rev-parse".to_string(),
+            "--show-toplevel".to_string(),
+            "--git-dir".to_string(),
+            "--git-common-dir".to_string(),
+        ],
+        subcommand: "rev-parse".to_string(),
+        warning: None,
+    };
+
+    let user = failure.user_error();
+    assert_eq!(
+        user.command.as_deref(),
+        Some("git rev-parse --show-toplevel --git-dir --git-common-dir")
+    );
+    assert!(
+        user.detail
+            .as_deref()
+            .is_some_and(|detail| !detail.is_empty()),
+        "the full stderr must survive into the error payload: {user:?}"
+    );
+
+    let Effect::Message {
+        text,
+        hint: Some(hint),
+        detail: Some(detail),
+        ..
+    } = Effect::from_git_failure(&failure)
+    else {
+        panic!("expected a message effect with hint and detail");
+    };
+    assert_eq!(text, "Git does not trust the owner of this repository.");
+    assert!(hint.contains("safe.directory"), "{hint}");
+    assert!(detail.contains("dubious ownership"), "{detail}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_rejected_commit_names_the_hook_and_points_at_the_process_log() {
