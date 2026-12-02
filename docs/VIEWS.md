@@ -16,7 +16,7 @@ implemented and verified by R-NAV (§7); these are server-tree operations.
 | **Refs** | `magit-show-refs` | Read-only Branches, Remotes and Tags list; Enter (`common.confirm`) on a ref row opens that commit's revision view | `common.confirm`, common navigation and refresh; no ahead/behind counts or ref-management actions yet | R-5.3 |
 | **Reflog** | `magit-reflog` | Read-only `HEAD` reflog list: selector, short hash and subject; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh | T054 |
 | **Line history** | `magit-log` (line range) | Read-only commits touching a line range of one path: short hash and subject; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh | T055 |
-| **Cherry** | `magit-cherry` | `git cherry` between two refs | cherry-pick, show | R-7.2 |
+| **Cherry** | `magit-cherry` | Read-only `git cherry` between two refs (`upstream`, `head`; defaults to the branch's upstream and `HEAD`): `+`/`-` marker, short hash and subject; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh; cherry-pick remains planned (R-7.2) | T077 |
 | **Stash list** | `magit-stash-list` | Read-only stash list: positional name and message; Enter (`common.confirm`) opens the entry's revision view; shares the `refs` scope | `common.confirm`, common navigation and refresh; apply/pop/drop/branch remain planned (T073) | R-6.5 |
 | **Rebase todo** | `git-rebase-mode` | Structured paused or prepared initial todo with pick/reword/edit/squash/fixup/drop and full-OID commit rows | `p`/`r`/`e`/`s`/`f`/`d` change action; `K`/`J` move row; `ctrl+s` submits; `Escape` cancels | R-TODO / R-7.3 |
 | **Rebase in progress** | status section | Todo position, stopped commit, conflicts | continue, skip, abort, edit todo | R-OP-STATE / R-7.3 |
@@ -46,7 +46,7 @@ Other log menu actions (including reflog object lists, other/related revisions a
 matching refs) remain planned; visible menu entries are not a support promise.
 Plain log rows open the revision view on Enter (`common.confirm`), and select
 mode uses `select.inspect` to open it without dropping marks. The reflog,
-line-history and refs views share the `refs` scope, `file-at-revision` shares the
+line-history, refs and cherry views share the `refs` scope, `file-at-revision` shares the
 `revision` scope, and server-emitted `magit://revision/<oid>` links on commit and
 ref rows target the revision view. See [log menu keys](./KEYMAPS.md#541-log-menu-supported-subset).
 

@@ -388,6 +388,17 @@ pub struct ReflogEntry {
     pub subject: String,
 }
 
+/// One `git cherry` entry: a commit `head` has that may lack an upstream copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CherryEntry {
+    /// Full object ID of the commit.
+    pub oid: String,
+    /// Subject line of the commit.
+    pub subject: String,
+    /// Whether an equivalent patch is already upstream (`-`); `false` is `+`.
+    pub patch_equivalent: bool,
+}
+
 /// Repository status: branch plus the staged and unstaged file lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -3355,6 +3366,47 @@ impl GitRepo {
                     oid,
                     selector,
                     subject,
+                })
+            })
+            .collect())
+    }
+
+    /// Commits `head` has that `upstream` does not, one entry per `git cherry` line.
+    ///
+    /// `upstream` and `head` are resolved by Git itself when omitted: the
+    /// current branch's upstream and `HEAD`. An option-like argument is refused
+    /// here so user text can never select a different `git cherry` mode.
+    /// `patch_equivalent` is `true` for a `-` line (an equivalent patch is
+    /// already upstream) and `false` for a `+` line (the patch is missing).
+    pub fn cherry(&self, upstream: Option<&str>, head: Option<&str>) -> Result<Vec<CherryEntry>> {
+        if let Some(upstream) = upstream {
+            Self::reject_option_like("upstream", upstream)?;
+        }
+        if let Some(head) = head {
+            Self::reject_option_like("head", head)?;
+        }
+        let upstream = upstream.unwrap_or("@{upstream}");
+        // `-v` adds the subject; without it Git prints only the sign and hash.
+        let mut args = vec!["cherry", "--no-abbrev", "-v", upstream];
+        if let Some(head) = head {
+            args.push(head);
+        }
+        let output = self.run(&args)?;
+        Ok(output
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ' ');
+                let patch_equivalent = match fields.next()? {
+                    "+" => false,
+                    "-" => true,
+                    _ => return None,
+                };
+                let oid = fields.next()?.trim().to_string();
+                let subject = fields.next().unwrap_or("").trim().to_string();
+                Some(CherryEntry {
+                    oid,
+                    subject,
+                    patch_equivalent,
                 })
             })
             .collect())

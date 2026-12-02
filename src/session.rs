@@ -3360,6 +3360,24 @@ fn create_view(
             crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
                 .map(|view| Box::new(view) as Box<dyn View>),
         )),
+        ViewKind::Other(name) if name == "cherries" => {
+            let arg = |key: &str| {
+                args.and_then(|args| args.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            Ok(read_view_or_message(
+                kind,
+                "Cherries".to_string(),
+                "refs",
+                crate::cherry_view::CherryView::new(
+                    GitRepo::open(repo_path)?,
+                    arg("upstream"),
+                    arg("head"),
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
+            ))
+        }
         ViewKind::Other(name) if name == "stash" => Ok(read_view_or_message(
             kind,
             "Stashes".to_string(),

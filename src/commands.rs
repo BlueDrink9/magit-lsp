@@ -2352,12 +2352,14 @@ fn build() -> Registry {
             open_patch_create,
         ),
         planned("open.refs", Scope::Status, "Open the refs view", "R-5.3"),
-        planned(
-            "open.cherries",
-            Scope::Status,
-            "Open the cherry view",
-            "R-7.2",
-        ),
+        command! {
+            id: "open.cherries",
+            scope: Scope::Status,
+            doc: "Open the cherry view",
+            status: CommandStatus::Implemented,
+            run: open_cherries,
+            effects: &[],
+        },
         planned("open.run", Scope::Status, "Run a Git command", "R-8.2"),
         command! {
             id: "open.process-log",
@@ -4877,6 +4879,28 @@ fn open_dispatch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 fn open_process_log(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     Ok(CommandOutcome {
         open_view: Some((ViewKind::ProcessLog, Placement::Main)),
+        ..Default::default()
+    })
+}
+
+/// Open the `git cherry` view between refs.
+///
+/// The optional `upstream` and `head` arguments select the compared refs; Git
+/// defaults to the current branch's upstream and `HEAD`. The read is validated
+/// here so a failure (for example an unknown upstream) is a readable message
+/// with no view pushed, instead of a request error.
+fn open_cherries(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let args = ctx.args.and_then(Value::as_object);
+    let arg = |name: &str| args.and_then(|args| args.get(name)).and_then(Value::as_str);
+    if let Err(err) = GitRepo::open(ctx.repo_path)?.cherry(arg("upstream"), arg("head")) {
+        let effect = Effect::from_error(&err)
+            .unwrap_or_else(|| Effect::message(MessageLevel::Error, err.to_string()));
+        ctx.effects.push(effect);
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("cherries".to_string()), Placement::Main)),
+        open_args: ctx.args.cloned(),
         ..Default::default()
     })
 }
