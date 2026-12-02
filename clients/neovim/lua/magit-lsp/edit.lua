@@ -212,10 +212,10 @@ function M.cancel(key)
   )
 end
 
---- Ordinary buffer teardown confirms saved disk text by the accepted LSP assumption.
+--- Deliver the single saved-file close for a draft, before any teardown.
 ---@param record table
-function M.on_closed(record)
-  if record.closing or record.disconnected or record.detached or vim.v.exiting ~= vim.NIL then
+local function deliver_close(record)
+  if record.closing or record.disconnected or record.detached then
     return
   end
   -- Capture edits even when native teardown precedes the scheduled on_lines
@@ -223,6 +223,47 @@ function M.on_closed(record)
   M.flush(record)
   record.detached = true
   notify(record, "textDocument/didClose", { textDocument = { uri = record.uri } })
+end
+
+--- Ordinary buffer teardown confirms saved disk text by the accepted LSP assumption.
+---@param record table
+function M.on_closed(record)
+  if vim.v.exiting ~= vim.NIL then
+    return
+  end
+  deliver_close(record)
+end
+
+--- Deliver a saved-file close before editor teardown, while the transport is live.
+--- A modified buffer is a forced exit: it disconnects and lets the server abort,
+--- so unsaved text is never confirmed from stale disk bytes.
+function M.on_exit()
+  local client_id
+  for _, record in pairs(view.views) do
+    if
+      record.document
+      and not record.busy
+      and vim.api.nvim_buf_is_valid(record.buf)
+      and not vim.bo[record.buf].modified
+    then
+      deliver_close(record)
+      client_id = client_id or record.client_id
+    end
+  end
+  local client = client_id and vim.lsp.get_client_by_id(client_id)
+  if not client then
+    return
+  end
+  -- Teardown stops the connection immediately after this autocommand and the
+  -- notification write is asynchronous. An ordered follow-up request whose
+  -- response we wait for proves the earlier didClose was already read.
+  local answered = false
+  client:request("window/workDoneProgress/create", { token = "magit-lsp-exit" }, function()
+    answered = true
+  end)
+  vim.wait(200, function()
+    return answered
+  end, 5)
 end
 
 --- Retain disconnected drafts as editable recovery buffers, with no finish path.
@@ -262,6 +303,10 @@ end
 --- Register the real commit-file placement.
 function M.setup()
   view.register_placement("edit", { place = M.place })
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = vim.api.nvim_create_augroup("magit_lsp_draft_exit", { clear = true }),
+    callback = M.on_exit,
+  })
   vim.api.nvim_create_autocmd("LspProgress", {
     group = vim.api.nvim_create_augroup("magit_lsp_draft_progress", { clear = true }),
     callback = function(args)

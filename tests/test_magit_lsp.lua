@@ -2922,6 +2922,110 @@ T["commit files own full sync, exact bytes and native saves without auto attachm
   MiniTest.expect.equality(child.lua_get("DISCONNECTED"), true)
 end
 
+T["saved draft closes through the whole-Vim exit path before teardown"] = function()
+  setup_child()
+  child.lua([[
+    EDIT = require('magit-lsp.edit')
+    SYNCS = {}
+    local client = vim.lsp.get_client_by_id(STATUS.client_id)
+    local original = client.notify
+    client.notify = function(self, method, payload)
+      if payload.textDocument and payload.textDocument.uri:match('/COMMIT_EDITMSG$') then
+        SYNCS[#SYNCS + 1] = { method, vim.deepcopy(payload) }
+        return true
+      end
+      return original(self, method, payload)
+    end
+    local path = STATUS.root .. '/saved-exit/COMMIT_EDITMSG'
+    vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
+    local file = assert(io.open(path, 'wb')); file:write('old subject\n'); file:close()
+    DOC = EDIT.open({ runId = 'saved-exit', uri = vim.uri_from_fname(path),
+      text = 'old subject\n', version = 1, mode = 'realFile', kind = 'commit-message' },
+      { client_id = STATUS.client_id, root = STATUS.root })
+    assert(vim.fn.exists('#magit_lsp_draft_exit#VimLeavePre') == 1,
+      'the whole-Vim exit handler must be registered')
+    vim.api.nvim_buf_set_lines(DOC.buf, 0, -1, false, { 'reworded subject' })
+    EDIT.save(DOC.key)
+    SYNCS = {}
+    vim.api.nvim_exec_autocmds('VimLeavePre', { group = 'magit_lsp_draft_exit' })
+    SAVED_EXIT = {
+      detached = DOC.detached == true,
+      did_close = #SYNCS == 1 and SYNCS[1][1] == 'textDocument/didClose'
+        and SYNCS[1][2].textDocument.uri == DOC.uri,
+      disk = vim.fn.readfile(path),
+    }
+  ]])
+  MiniTest.expect.equality(child.lua_get("SAVED_EXIT"), {
+    detached = true,
+    did_close = true,
+    disk = { "reworded subject" },
+  })
+end
+
+T["forced reword quit and explicit cancel abort without a saved-file close"] = function()
+  setup_child()
+  child.lua([[
+    EDIT = require('magit-lsp.edit')
+    SYNCS, BARRIERS = {}, {}
+    local client = vim.lsp.get_client_by_id(STATUS.client_id)
+    local original = client.notify
+    client.notify = function(self, method, payload)
+      if payload.textDocument and payload.textDocument.uri:match('/COMMIT_EDITMSG$') then
+        SYNCS[#SYNCS + 1] = { method, vim.deepcopy(payload) }
+        return true
+      end
+      return original(self, method, payload)
+    end
+    VIEW.request = function(_, _, method, payload, callback)
+      BARRIERS[#BARRIERS + 1] = { method = method, payload = payload, callback = callback }
+    end
+    local path = STATUS.root .. '/forced-exit/COMMIT_EDITMSG'
+    vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
+    local file = assert(io.open(path, 'wb')); file:write('kept subject\n'); file:close()
+    DOC = EDIT.open({ runId = 'forced-exit', uri = vim.uri_from_fname(path),
+      text = 'kept subject\n', version = 1, mode = 'realFile', kind = 'commit-message' },
+      { client_id = STATUS.client_id, root = STATUS.root })
+    vim.api.nvim_buf_set_lines(DOC.buf, 0, -1, false, { 'discarded subject' })
+    SYNCS = {}
+    vim.api.nvim_exec_autocmds('VimLeavePre', { group = 'magit_lsp_draft_exit' })
+    FORCED_EXIT = {
+      detached = DOC.detached == true,
+      did_close = #SYNCS > 0 and SYNCS[1][1] == 'textDocument/didClose',
+      syncs = #SYNCS,
+      modified = vim.bo[DOC.buf].modified,
+      disk = vim.fn.readfile(path),
+    }
+    EDIT.cancel(DOC.key)
+    local cancel = BARRIERS[#BARRIERS]
+    local cancel_payload = cancel.payload.arguments[1]
+    CANCELED = {
+      method = cancel.method,
+      command = cancel_payload.command,
+      run = cancel_payload.runId,
+      uri = cancel_payload.uri,
+      did_close = #SYNCS > 0 and SYNCS[1][1] == 'textDocument/didClose',
+    }
+    cancel.callback({ type = 'aborted', runId = cancel_payload.runId,
+      uri = cancel_payload.uri, version = cancel_payload.version })
+    CANCELED.closed = VIEW.views[DOC.key] == nil
+  ]])
+  MiniTest.expect.equality(child.lua_get("FORCED_EXIT"), {
+    detached = false,
+    did_close = false,
+    syncs = 0,
+    modified = true,
+    disk = { "kept subject" },
+  })
+  MiniTest.expect.equality(child.lua_get("CANCELED"), {
+    method = "workspace/executeCommand",
+    command = "common.cancel",
+    run = "forced-exit",
+    uri = child.lua_get("DOC.uri"),
+    did_close = false,
+    closed = true,
+  })
+end
+
 T["native commit buffer close refuses dirty text and recovers a rejected saved close"] = function()
   setup_child()
   git_out({ "add", "f.txt" })
