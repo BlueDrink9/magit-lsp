@@ -2153,7 +2153,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Done: 0791c97
 - [x] **T068 — network-seam.**
   - Done: 1bf5bec
-- [ ] **T069 — fetch-push-pull.**
+- [x] **T069 — fetch-push-pull.**
+  - Done: b7956a6
+  - Verified: `rg -n 'id: "push|id: "pull' src/commands.rs` @ 0e60c41 → all 8 implemented actions registered as Implemented; 7 push/pull actions remain Planned R-6.2 with deferral reasons in b7956a6
   - Planning hint (2026-11-22): finish the T068 network seam first. Research the existing reachable conflict/status/continue/abort path before sharing primitives; distinguish clean success, refusal and conflicted-result handling and preserve bytes/state/cancellation. No production mechanism is prescribed here.
 - [x] **T070 — branch-reset.** Delivered early as Early T070 (see that ad hoc entry).
 - [ ] **T071 — annotated-tags.**
