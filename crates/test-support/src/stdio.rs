@@ -667,24 +667,50 @@ fn settled_text(mut text: impl FnMut() -> String) -> String {
     }
 }
 
+/// Marker in the server's startup log naming the editor bridge socket.
+///
+/// [`drain_stderr`] pins this line across truncation: a TRACE flood on the
+/// commit-edit path can otherwise evict the startup announcement before a
+/// bridge test's poll finds it.
+const PINNED_STDERR_MARKER: &str = "editor bridge listening socket=";
+
 /// Drain the server's stderr so a full pipe can never block it, keeping the
 /// tail for failure messages.
+///
+/// When the log overflows, the pinned line matching [`PINNED_STDERR_MARKER`]
+/// is restored at the front so it survives the whole run.
 fn drain_stderr(mut stderr: std::process::ChildStderr, log: Arc<Mutex<String>>) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0u8; 4096];
+        let mut pinned: Option<String> = None;
         loop {
             match stderr.read(&mut buffer) {
                 Ok(0) | Err(_) => return,
                 Ok(read) => {
                     let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     log.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    if pinned.is_none() {
+                        pinned = pinned_line(&log);
+                    }
                     if log.len() > 200_000 {
                         log.drain(..100_000);
+                        if let Some(line) = &pinned {
+                            if !log.contains(line.as_str()) {
+                                log.insert_str(0, &format!("{line}\n"));
+                            }
+                        }
                     }
                 }
             }
         }
     })
+}
+
+/// Return the complete line containing [`PINNED_STDERR_MARKER`], if captured.
+fn pinned_line(log: &str) -> Option<String> {
+    let start = log.find(PINNED_STDERR_MARKER)?;
+    let end = log[start..].find('\n')? + start;
+    Some(log[start..end].to_string())
 }
 
 /// Read every frame from `stdout`, reporting stray or truncated bytes.

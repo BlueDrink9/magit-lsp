@@ -2279,13 +2279,27 @@ fn replay_example_env(
                             .is_some_and(|text| text.starts_with("Committed:"))
                         && line.message.get("method").and_then(Value::as_str)
                             != Some("window/showMessage");
-                    if !is_create && !is_phase && !is_commit_message {
+                    // The commit draft publishes advisory lint for its
+                    // `COMMIT_EDITMSG` buffer on every synchronized change; the
+                    // old recordings predate those frames. Insert them as added
+                    // wire traffic rather than letting them overwrite the
+                    // recorded exchange.
+                    let is_diagnostics = regenerate
+                        && method == Some("textDocument/publishDiagnostics")
+                        && actual["params"]["uri"]
+                            .as_str()
+                            .is_some_and(|uri| uri.ends_with("/COMMIT_EDITMSG"))
+                        && line.message.get("method").and_then(Value::as_str)
+                            != Some("textDocument/publishDiagnostics");
+                    if !is_create && !is_phase && !is_commit_message && !is_diagnostics {
                         break;
                     }
                     let note = if is_create {
                         "server asks the client to create the deferred status progress token"
                     } else if is_commit_message {
                         "server reports the completed commit"
+                    } else if is_diagnostics {
+                        "server publishes advisory lint for the commit draft buffer"
                     } else {
                         "server reports the deferred status progress phase"
                     };
@@ -2330,6 +2344,11 @@ fn replay_example_env(
                     // id registered, so the recorded reply answers it.
                     if actual.get("method").is_some() && actual.get("id").is_some() {
                         outbound.push(actual["id"].clone());
+                    }
+                    // A run-bearing response the loop stepped past still names
+                    // this run, so later client frames expand its recorded id.
+                    if run_id.is_none() {
+                        run_id = observed_run_id(&actual);
                     }
                     observed =
                         canonical_frame(&actual, &observed_roots, binary, &mut observed_hashes);
@@ -2437,12 +2456,13 @@ fn regenerated_fragments(
     let artifacts = regeneration_artifacts(name)?;
     let mut fragments = Vec::new();
     let mut offset = 0;
-    for artifact in &artifacts {
+    for (position, artifact) in artifacts.iter().enumerate() {
         let path = root.join(artifact);
         let original = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        // Fragmented recordings keep their recorded line boundaries; a
-        // monolithic recording owns every remaining line.
-        let end = if artifacts.len() == 1 {
+        // Fragmented recordings keep their recorded line boundaries, except that
+        // newly inserted wire traffic grows the last fragment, which owns every
+        // remaining line; a monolithic recording owns every line outright.
+        let end = if position + 1 == artifacts.len() {
             lines.len()
         } else {
             offset + original.lines().count()
