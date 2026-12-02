@@ -202,8 +202,16 @@ fn default_visibility() -> Visibility {
     visibility.set("section:rebase", VisibilityState::Expanded);
     visibility.set("section:unpushed", VisibilityState::Expanded);
     visibility.set("section:recent", VisibilityState::Expanded);
+    // Older unpushed commits and the already-pushed list load lazily: both stay
+    // closed until the user asks for them.
+    visibility.set("section:unpushed:more", VisibilityState::Collapsed);
+    visibility.set("section:pushed", VisibilityState::Collapsed);
     visibility
 }
+
+/// Newest unpushed commits rendered directly; older ones sit in a lazy `More`
+/// group that only renders when the user explicitly expands it.
+const UNPUSHED_VISIBLE: usize = 20;
 
 impl StatusView {
     /// Read the repository status and prepare a view for it.
@@ -637,6 +645,7 @@ impl StatusView {
             "untracked",
             "stash",
             "unpushed",
+            "pushed",
             "recent",
         ] {
             self.visibility
@@ -1209,6 +1218,10 @@ impl View for StatusView {
                     self.visibility
                         .set(section.id.clone(), VisibilityState::Expanded);
                 }
+                // The lazy More group exists only while its parent section is
+                // expanded, so reveal it even when it was out of the tree.
+                self.visibility
+                    .set("section:unpushed:more", VisibilityState::Expanded);
                 self.level = LEVEL_MAX;
                 true
             }
@@ -1442,6 +1455,10 @@ where
             &unpushed_suffix,
             &status.unpushed,
         );
+        if !status.pushed.is_empty() {
+            let (pushed_title, pushed_suffix) = Self::pushed_heading(status);
+            self.commit_section_pushed("pushed", &pushed_title, &pushed_suffix, &status.pushed);
+        }
         let (recent_title, recent_suffix) = Self::recent_heading(status);
         self.commit_section("recent", &recent_title, &recent_suffix, &status.recent);
     }
@@ -1463,6 +1480,17 @@ where
         } else {
             ("Unpushed".to_string(), "(no upstream)".to_string())
         }
+    }
+
+    /// Heading title and suffix for the pushed section: the push destination the
+    /// upstream lacks. The section only renders when such commits exist, so the
+    /// destination is always resolved.
+    fn pushed_heading(status: &Status) -> (String, String) {
+        let title = match &status.push {
+            Some(push) => format!("Pushed to {}", push.name),
+            None => "Pushed".to_string(),
+        };
+        (title, format!("({})", status.pushed.len()))
     }
 
     /// Heading title and suffix for the recent-commits section, labeled when
@@ -1612,6 +1640,29 @@ where
     }
 
     fn commit_section(&mut self, key: &str, title: &str, suffix: &str, commits: &[StatusCommit]) {
+        self.commit_section_inner(key, title, suffix, commits, true);
+    }
+
+    /// Render the pushed section, whose capped rows stay hidden until the user
+    /// explicitly expands it.
+    fn commit_section_pushed(
+        &mut self,
+        key: &str,
+        title: &str,
+        suffix: &str,
+        commits: &[StatusCommit],
+    ) {
+        self.commit_section_inner(key, title, suffix, commits, false);
+    }
+
+    fn commit_section_inner(
+        &mut self,
+        key: &str,
+        title: &str,
+        suffix: &str,
+        commits: &[StatusCommit],
+        open_by_default: bool,
+    ) {
         let section_id = format!("section:{key}");
 
         self.tree.lines.push(String::new());
@@ -1647,13 +1698,74 @@ where
             modifiers: Vec::new(),
         });
 
-        if self.visibility.is_expanded(&section_id) {
-            let children = commits
+        let expanded = if open_by_default {
+            self.visibility.is_expanded(&section_id)
+        } else {
+            // A lazy section has no rows until the user records an expansion,
+            // so even a bare build keeps it closed.
+            self.visibility.explicit_state(&section_id) == Some(VisibilityState::Expanded)
+        };
+        if !expanded {
+            return;
+        }
+        let children = if key == "unpushed" && commits.len() > UNPUSHED_VISIBLE {
+            let (visible, older) = commits.split_at(UNPUSHED_VISIBLE);
+            let mut children = visible
                 .iter()
                 .map(|commit| self.commit_row(key, commit))
                 .collect::<Vec<_>>();
+            children.push(self.commit_more(key, older));
+            children
+        } else {
+            commits
+                .iter()
+                .map(|commit| self.commit_row(key, commit))
+                .collect::<Vec<_>>()
+        };
+        self.tree.nodes[index].children = children;
+    }
+
+    /// Render the lazy `More` group holding the unpushed commits older than
+    /// [`UNPUSHED_VISIBLE`]. Its rows render only when the group is explicitly
+    /// expanded, and its identity is the section, never a row index.
+    fn commit_more(&mut self, section: &str, older: &[StatusCommit]) -> String {
+        let more_id = format!("section:{section}:more");
+        let line = self.tree.lines.len();
+        let text = format!("More ({})", older.len());
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(&more_id, NodeKind::Section);
+        entry.section = Some(section.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut node = Node::new(&more_id, NodeKind::Section, &text, line);
+        node.section = Some(section.to_string());
+        self.tree.nodes.push(node);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: "More".len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: "More".len() + 1,
+            length: text.len() - "More".len() - 1,
+            token_type: "muted".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        if self.visibility.explicit_state(&more_id) == Some(VisibilityState::Expanded) {
+            let children = older
+                .iter()
+                .map(|commit| self.commit_row(section, commit))
+                .collect::<Vec<_>>();
             self.tree.nodes[index].children = children;
         }
+        more_id
     }
 
     fn commit_row(&mut self, section: &str, commit: &StatusCommit) -> String {

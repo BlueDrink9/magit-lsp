@@ -429,6 +429,10 @@ pub struct Status {
     /// there is no baseline, no commit or a detached HEAD.
     #[serde(default)]
     pub unpushed: Vec<StatusCommit>,
+    /// Commits the push destination (`baseline`) has that the upstream lacks,
+    /// newest first; empty when no push destination differs from the upstream.
+    #[serde(default)]
+    pub pushed: Vec<StatusCommit>,
     /// A short recent-commit list for `HEAD`, newest first; empty in a
     /// repository with no commits.
     #[serde(default)]
@@ -714,6 +718,7 @@ impl Status {
             untracked: Vec::new(),
             stashes: Vec::new(),
             unpushed: Vec::new(),
+            pushed: Vec::new(),
             recent: Vec::new(),
         }
     }
@@ -1325,10 +1330,14 @@ impl GitRepo {
     /// Number of recent commits the status view lists.
     const RECENT_LIMIT: usize = 10;
 
+    /// Number of pushed commits the status view lists.
+    const PUSHED_LIMIT: usize = 20;
+
     /// Fill the display-only commit lists of a freshly parsed status.
     ///
     /// These are best-effort reads: the unpushed list needs a branch with a
-    /// baseline, and the recent list needs a commit, so an unborn, detached or
+    /// baseline, the pushed list needs a push destination that differs from the
+    /// upstream, and the recent list needs a commit, so an unborn, detached or
     /// untracked repository simply keeps the empty list its section labels.
     fn read_commit_sections(&self, status: &mut Status) {
         if status.head.is_some() && status.branch != "HEAD" {
@@ -1336,6 +1345,19 @@ impl GitRepo {
                 status.unpushed = self
                     .commit_rows(&format!("{baseline}..HEAD"), None)
                     .unwrap_or_default();
+                // Pushed commits are the push destination's commits the
+                // upstream lacks. Equal refs push nothing beyond the upstream,
+                // so the section stays empty.
+                if let Some(upstream) = &status.upstream {
+                    if upstream != baseline {
+                        status.pushed = self
+                            .commit_rows(
+                                &format!("{upstream}..{baseline}"),
+                                Some(Self::PUSHED_LIMIT),
+                            )
+                            .unwrap_or_default();
+                    }
+                }
             }
         }
         if status.head.is_some() {

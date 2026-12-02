@@ -91,6 +91,7 @@ fn old_parser_status() -> Status {
         }],
         stashes: Vec::new(),
         unpushed: Vec::new(),
+        pushed: Vec::new(),
         recent: Vec::new(),
     }
 }
@@ -1318,6 +1319,15 @@ fn commit_sections_label_repositories_without_a_comparison() {
         .lines
         .iter()
         .all(|line| !line.starts_with("Unpushed to ")));
+    assert!(
+        tree.lines.iter().all(|line| !line.starts_with("Pushed")),
+        "no baseline means no pushed section and no invented ref: {:?}",
+        tree.lines
+    );
+    assert!(tree
+        .nodes
+        .iter()
+        .all(|node| !node.id.starts_with("pushed/")));
 
     let (_tmp, repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
@@ -1335,6 +1345,11 @@ fn commit_sections_label_repositories_without_a_comparison() {
         .nodes
         .iter()
         .all(|node| !node.id.starts_with("unpushed/")));
+    assert!(tree.lines.iter().all(|line| !line.starts_with("Pushed")));
+    assert!(tree
+        .nodes
+        .iter()
+        .all(|node| !node.id.starts_with("pushed/")));
 
     let (_tmp, repo) = init_unborn_repo();
     let tree = no_upstream(&repo);
@@ -1353,9 +1368,227 @@ fn commit_sections_label_repositories_without_a_comparison() {
         .nodes
         .iter()
         .all(|node| !node.id.starts_with("unpushed/") && !node.id.starts_with("recent/")));
+    assert!(tree.lines.iter().all(|line| !line.starts_with("Pushed")));
+    assert!(tree
+        .nodes
+        .iter()
+        .all(|node| !node.id.starts_with("pushed/")));
 }
 
-/// UI-STATUS-KEY-HINTS A1: the status buffer opens with a context-sensitive
+/// T060 A1: the unpushed section renders the newest twenty commits directly and
+/// puts the older ones behind a lazy `More` group that expands on demand.
+#[test]
+fn unpushed_section_shows_the_newest_twenty_with_a_lazy_more_group() {
+    let mut fixture = RepoFixture::new();
+    for index in 0..22 {
+        fixture = fixture.commit(&format!("c{index}"), [(format!("f{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    tmp.git(&["branch", "other", "HEAD~21"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let closed = view.render(&ctx);
+    let short = |rev: &str| tmp.git(&["rev-parse", "--short", rev]).trim().to_string();
+
+    let heading = line_of(&closed, "Unpushed to other (21)");
+    assert_eq!(closed.line_nodes[heading].node, "section:unpushed");
+    assert_eq!(
+        closed.lines[heading + 1],
+        format!("  {} c21", short("HEAD")),
+        "the newest commit opens with the section"
+    );
+    assert_eq!(
+        closed.lines[heading + 20],
+        format!("  {} c2", short("HEAD~19")),
+        "the twentieth newest commit is the last direct row"
+    );
+    let oldest = format!("  {} c1", short("HEAD~20"));
+    assert!(
+        closed.lines.iter().all(|line| line != &oldest),
+        "the oldest commit stays behind the More group: {:?}",
+        closed.lines
+    );
+    let more = line_of(&closed, "More (1)");
+    assert_eq!(closed.line_nodes[more].node, "section:unpushed:more");
+    assert!(
+        closed
+            .node("section:unpushed:more")
+            .unwrap()
+            .children
+            .is_empty(),
+        "the More group starts closed"
+    );
+
+    assert!(view.set_visibility(
+        &closed,
+        Some(more),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    let open = view.render(&ctx);
+    assert!(
+        open.lines.iter().any(|line| line == &oldest),
+        "expanding the More group reveals the older commit: {:?}",
+        open.lines
+    );
+    assert_eq!(
+        open.node("section:unpushed:more").unwrap().children.len(),
+        1
+    );
+}
+
+/// T060 A2: the pushed section renders closed in a new view and only loads its
+/// capped rows when expanded.
+#[test]
+fn pushed_section_starts_closed_and_loads_a_limited_list_lazily() {
+    let mut fixture = RepoFixture::new();
+    for index in 0..22 {
+        fixture = fixture.commit(&format!("c{index}"), [(format!("f{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    tmp.git(&["branch", "base", "HEAD~21"]);
+    tmp.git(&["branch", "--set-upstream-to=base", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", "HEAD"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let status = repo.status().expect("status");
+    assert_eq!(status.baseline.as_deref(), Some("fork/main"));
+    assert_eq!(
+        status.pushed.len(),
+        20,
+        "the pushed read enforces the section limit"
+    );
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let closed = view.render(&ctx);
+    let heading = line_of(&closed, "Pushed to fork/main (20)");
+    assert_eq!(closed.line_nodes[heading].node, "section:pushed");
+    assert!(
+        closed.node("section:pushed").unwrap().children.is_empty(),
+        "a new view renders the pushed section closed"
+    );
+    assert!(
+        closed
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("pushed/")),
+        "a closed pushed section has no rows"
+    );
+
+    assert!(view.set_visibility(
+        &closed,
+        Some(heading),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    let open = view.render(&ctx);
+    let rows = open
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with("pushed/"))
+        .count();
+    assert_eq!(rows, 20, "the section limit caps the rendered rows");
+    let head_oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert!(
+        open.node(&format!("pushed/{head_oid}")).is_some(),
+        "expanding the pushed section renders its rows"
+    );
+    let oldest_oid = tmp.git(&["rev-parse", "HEAD~20"]).trim().to_string();
+    assert!(
+        open.node(&format!("pushed/{oldest_oid}")).is_none(),
+        "the commit beyond the limit is not rendered"
+    );
+}
+
+/// T060 A3: fold choices for the unpushed More group and the pushed section
+/// survive a refresh.
+#[test]
+fn unpushed_and_pushed_fold_choices_survive_a_refresh() {
+    // Unpushed: expanding the More group is a user choice that a refresh keeps.
+    let mut fixture = RepoFixture::new();
+    for index in 0..22 {
+        fixture = fixture.commit(&format!("c{index}"), [(format!("f{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    tmp.git(&["branch", "other", "HEAD~21"]);
+    tmp.git(&["branch", "--set-upstream-to=other", "main"]);
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let ctx = Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    };
+    let closed = view.render(&ctx);
+    let more = line_of(&closed, "More (1)");
+    assert!(view.set_visibility(
+        &closed,
+        Some(more),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    view.on_refresh().unwrap();
+    let refreshed = view.render(&ctx);
+    let oldest_oid = tmp.git(&["rev-parse", "HEAD~20"]).trim().to_string();
+    assert!(
+        refreshed.node(&format!("unpushed/{oldest_oid}")).is_some(),
+        "the expanded More group survives a refresh: {:?}",
+        refreshed.lines
+    );
+
+    // Pushed: expanding the section is likewise kept across a refresh.
+    let mut fixture = RepoFixture::new();
+    for index in 0..4 {
+        fixture = fixture.commit(&format!("p{index}"), [(format!("g{index}.txt"), TEN_LINES)]);
+    }
+    let (tmp, repo) = fixture.build();
+    tmp.git(&["branch", "base", "HEAD~3"]);
+    tmp.git(&["branch", "--set-upstream-to=base", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", "HEAD"]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().unwrap();
+    assert!(view.install_fresh_state(fresh));
+    let closed = view.render(&ctx);
+    let heading = line_of(&closed, "Pushed to fork/main (3)");
+    assert!(
+        closed
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("pushed/")),
+        "the pushed rows start closed: {:?}",
+        closed.lines
+    );
+    assert!(view.set_visibility(
+        &closed,
+        Some(heading),
+        VisibilityCommand::Show { recursive: false }
+    ));
+    view.on_refresh().unwrap();
+    let refreshed = view.render(&ctx);
+    let head_oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert!(
+        refreshed.node(&format!("pushed/{head_oid}")).is_some(),
+        "the expanded pushed section survives a refresh: {:?}",
+        refreshed.lines
+    );
+}
 /// key-hint line above the header: `?`, the text-mode toggle and section
 /// movement plus stage/unstage at file scope; hunk scope shows the hunk
 /// stage/unstage keys; text mode shows only the exit key; a narrow viewport
