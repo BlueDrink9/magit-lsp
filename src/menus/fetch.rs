@@ -26,14 +26,14 @@ pub fn definition() -> MenuDef {
                         "fetch.from-pushremote",
                         "push-remote",
                         "magit-fetch-from-pushremote",
-                        "R-6.2",
+                        "",
                     ),
                     action(
                         "u",
                         "fetch.from-upstream",
                         "upstream",
                         "magit-fetch-from-upstream",
-                        "R-6.2",
+                        "",
                     ),
                     action(
                         "e",
@@ -42,7 +42,7 @@ pub fn definition() -> MenuDef {
                         "magit-fetch-other",
                         "R-6.2",
                     ),
-                    action("a", "fetch.all", "all remotes", "magit-fetch-all", "R-6.2"),
+                    action("a", "fetch.all", "all remotes", "magit-fetch-all", ""),
                 ],
             ),
             group(
