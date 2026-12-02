@@ -802,6 +802,77 @@ T["bare :Magit reopens a wiped status without a second server"] = function()
   assert_no_line("    +NEW line")
 end
 
+T["bare :Magit focuses a hidden status buffer in the current window"] = function()
+  setup_child()
+  child.lua(string.format("vim.cmd('cd ' .. vim.fn.fnameescape(%q))", repo))
+  child.lua([[
+    M = require('magit-lsp')
+    SESSION = M.sessions[vim.fn.getcwd()]
+    CLIENT = SESSION.client_id
+    CLIENTS_BEFORE = #vim.lsp.get_clients({ name = 'magit-lsp' })
+    VIEWS_BEFORE = vim.tbl_count(require('magit-lsp.view').views)
+    RECORD = M.status_view()
+    STATUS_WIN = RECORD.win
+    FILE_BUF = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_win_set_buf(vim.api.nvim_get_current_win(), FILE_BUF)
+    HIDDEN = vim.fn.bufwinid(RECORD.buf) == -1
+  ]])
+  MiniTest.expect.equality(child.lua_get("HIDDEN"), true, "the status buffer is hidden")
+
+  child.cmd("Magit")
+  local state = child.lua_get([[
+    (function()
+      local record = M.status_view()
+      return {
+        same_record = record == RECORD,
+        visible = vim.fn.bufwinid(RECORD.buf) ~= -1,
+        focused = vim.api.nvim_get_current_buf() == RECORD.buf,
+        same_win = vim.api.nvim_get_current_win() == STATUS_WIN,
+        same_session = M.sessions[vim.fn.getcwd()] == SESSION,
+        same_client = M.sessions[vim.fn.getcwd()].client_id == CLIENT,
+        clients = #vim.lsp.get_clients({ name = 'magit-lsp' }),
+        clients_before = CLIENTS_BEFORE,
+        views = vim.tbl_count(require('magit-lsp.view').views),
+        views_before = VIEWS_BEFORE,
+      }
+    end)()
+  ]])
+  MiniTest.expect.equality(state.same_record, true, "the status view record is reused")
+  MiniTest.expect.equality(state.visible, true, "bare :Magit shows the hidden status buffer")
+  MiniTest.expect.equality(state.focused, true, "the shown status buffer is focused")
+  MiniTest.expect.equality(state.same_win, true, "the status buffer is shown in the current window")
+  MiniTest.expect.equality(state.same_session, true, "the configured session is reused")
+  MiniTest.expect.equality(state.same_client, true, "no duplicate server was started")
+  MiniTest.expect.equality(state.clients, state.clients_before, "the client count is unchanged")
+  MiniTest.expect.equality(state.views, state.views_before, "no duplicate view record was added")
+
+  -- Repeating it while the status window is already visible must not disturb it.
+  child.cmd("Magit")
+  local repeat_state = child.lua_get([[
+    (function()
+      local record = M.status_view()
+      return {
+        same_record = record == RECORD,
+        focused = vim.api.nvim_get_current_buf() == RECORD.buf,
+        clients = #vim.lsp.get_clients({ name = 'magit-lsp' }),
+        views = vim.tbl_count(require('magit-lsp.view').views),
+      }
+    end)()
+  ]])
+  MiniTest.expect.equality(repeat_state.same_record, true, "repeat :Magit reuses the view")
+  MiniTest.expect.equality(
+    repeat_state.focused,
+    true,
+    "repeat :Magit keeps the status buffer focused"
+  )
+  MiniTest.expect.equality(
+    repeat_state.clients,
+    state.clients_before,
+    "repeat :Magit starts no new server"
+  )
+  MiniTest.expect.equality(repeat_state.views, state.views_before, "repeat :Magit adds no new view")
+end
+
 T[":Magit starts an explicit repository directory"] = function()
   local other = make_repo(true, project .. "/build/test-repos/explicit start")
   vim.fn.writefile({ "other" }, other .. "/other.txt")

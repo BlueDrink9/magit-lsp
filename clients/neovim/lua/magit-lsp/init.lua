@@ -183,7 +183,7 @@ end
 function M.open(root)
   local record = M.status_view(root)
   if record then
-    view.focus(record.key)
+    view.focus_or_show(record.key)
     return record.descriptor
   end
   local session
@@ -365,7 +365,7 @@ function M.setup(opts)
   if existing then
     local record = view.status(root)
     if record then
-      view.focus(record.key)
+      view.focus_or_show(record.key)
       return record.descriptor
     end
   end

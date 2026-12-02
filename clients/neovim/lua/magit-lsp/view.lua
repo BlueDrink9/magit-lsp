@@ -620,6 +620,25 @@ function M.fit_float(view)
   end
 end
 
+--- Focus a view, showing its hidden buffer in the current window when it has
+--- no window left.
+---@param id string local key or server view id
+---@param client_id integer|nil
+---@return boolean focused
+function M.focus_or_show(id, client_id)
+  if M.focus(id, client_id) then
+    return true
+  end
+  local view = find(id, client_id)
+  if not view or not view.buf or not vim.api.nvim_buf_is_valid(view.buf) then
+    return false
+  end
+  local placement = M.placements[view.placement] or M.placements.main
+  view.win = placement.place(view, { win = vim.api.nvim_get_current_win() })
+  vim.api.nvim_set_current_win(view.win)
+  return true
+end
+
 --- Place a main descriptor in the selected window, remembering its predecessor.
 M.place_main = place_main
 --- Place a side descriptor in a vertical split.
