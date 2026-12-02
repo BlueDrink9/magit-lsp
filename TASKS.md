@@ -2144,8 +2144,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T063 — commit-trailers-lint.**
   - **Done:** `5ffdc3e` (pure `editor/lint.rs` rules + signoff helper; `author_ident` via `git var`; `commit-message.add-signoff` draft-lane applyEdit push, idempotent; advisory publish/clear diagnostics; close lifecycle stays with T064).
   - **Verified:** `make test-rust FILTER="--test editor_drafts"` → ok (30 passed; re-verified post-format).
-- [ ] **T064 — commit-edit-close.**
+- [x] **T064 — commit-edit-close.**
   - Flip the integration.js companion assertion to 0 after draft confirm/cancel closes companions.
+  - Done: ec38c37
 - [ ] **T065 — targeted-fixup-squash.**
 - [ ] **T066 — instant-rewrite.**
 - [ ] **T068 — network-seam.**
