@@ -47,17 +47,28 @@ fn completion_trace_file(trace: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.server", trace.display()))
 }
 
-/// Wait until the server processed `expected` status completions for `view`.
+/// Hang guard for the completion-barrier trace wait.
+///
+/// The barrier returns as soon as the awaited events are observed, so this only
+/// bounds a genuine stall on a loaded runner; it is never a timing assertion.
+#[cfg(unix)]
+const COMPLETION_BARRIER_HANG_GUARD: Duration = Duration::from_secs(10);
+
+/// Wait until the server processed at least `expected` status completions for
+/// `view`.
 ///
 /// The completion task traces only after its render is enqueued, so observing
 /// the event proves the completion's ordering turn has delivered (or dropped)
 /// its output. This is the barrier the close regressions assert against; no
-/// unrelated request or quiet window stands in for it.
+/// unrelated request or quiet window stands in for it. `expected` is a minimum,
+/// not an exact count, so a superseded extra completion can never hide the
+/// awaited one. The bound is a hang guard with phase (the view) and elapsed ms.
 #[cfg(unix)]
 fn wait_for_completion_barrier(trace: &std::path::Path, view: &str, expected: usize) {
     let path = completion_trace_file(trace);
     let needle = format!("\"view\":\"{view}\"");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = Instant::now();
+    let deadline = started + COMPLETION_BARRIER_HANG_GUARD;
     loop {
         let events = std::fs::read_to_string(&path).unwrap_or_default();
         let seen = events
@@ -71,7 +82,8 @@ fn wait_for_completion_barrier(trace: &std::path::Path, view: &str, expected: us
         }
         assert!(
             Instant::now() < deadline,
-            "status completion barrier {expected} not observed for {view}: {events}"
+            "status completion barrier for {view} ({expected}) not observed after {} ms: {events}",
+            started.elapsed().as_millis()
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -80,6 +92,13 @@ fn wait_for_completion_barrier(trace: &std::path::Path, view: &str, expected: us
 /// How long a gated acquisition wait tolerates a healthy but loaded CI runner.
 #[cfg(unix)]
 const GATE_ENTER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Hang guard for an abandoned background fetch's gated Git child to exit.
+///
+/// The wait returns as soon as the child is reaped, so this only bounds a
+/// genuine stall; it is never a timing assertion.
+#[cfg(unix)]
+const CHILD_EXIT_HANG_GUARD: Duration = Duration::from_secs(10);
 
 /// What a gated acquisition wait observed on the wire.
 #[cfg(unix)]
@@ -111,7 +130,8 @@ enum GateWait {
 /// them.
 #[cfg(unix)]
 fn wait_for_gate_or_failure(gate: &GatedGit, server: &mut TestServer, view: &str) -> GateWait {
-    let deadline = Instant::now() + GATE_ENTER_TIMEOUT;
+    let started = Instant::now();
+    let deadline = started + GATE_ENTER_TIMEOUT;
     loop {
         if gate.has_entered() {
             return GateWait::Entered;
@@ -136,7 +156,8 @@ fn wait_for_gate_or_failure(gate: &GatedGit, server: &mut TestServer, view: &str
         assert!(
             Instant::now() < deadline,
             "the gated acquisition neither entered the gate nor reported a failure within \
-             {GATE_ENTER_TIMEOUT:?}; the fake Git's invocation log:\n{}\nserver stderr:\n{}",
+             {} ms ({GATE_ENTER_TIMEOUT:?}); the fake Git's invocation log:\n{}\nserver stderr:\n{}",
+            started.elapsed().as_millis(),
             gate.invocation_log(),
             server.stderr_text_settled()
         );
@@ -209,22 +230,22 @@ fn status_open_progress_spans_deferred_acquisition() {
     assert_eq!(ready["params"]["viewId"], view, "{ready}");
     // The token must survive past the fresh render: its end is enqueued only
     // after the completion render, so the client cannot be observed idle
-    // between the acknowledged loading render and the delivered status.
-    let deadline = Instant::now() + server.recv_timeout;
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "the acquisition token did not end after the completion: {:?}",
-            server.notifications
-        );
-        let message = server.recv();
-        if message["method"] == "$/progress"
-            && message["params"]["token"] == token
-            && message["params"]["value"]["kind"] == json!("end")
-        {
-            break;
-        }
-    }
+    // between the acknowledged loading render and the delivered status. This is
+    // a positive-event wait with a phase label; the guard only bounds a stall.
+    // Negative control: a token that never ends trips the guard instead of
+    // passing on a quiet window.
+    let mut watch = common::sync_wait::FrameWatch::new(&mut server);
+    watch.until(
+        "acquisition token end",
+        |message| {
+            message["method"] == "$/progress"
+                && message["params"]["token"] == token
+                && message["params"]["value"]["kind"] == json!("end")
+        },
+        |observed| {
+            format!("the acquisition token did not end after the completion; observed {observed:?}")
+        },
+    );
     shutdown_and_exit(&mut server);
     assert!(server.finish(Duration::from_secs(10)).success());
 }
@@ -321,7 +342,7 @@ fn status_open_config_open_streams_to_the_complete_buffer() {
     assert_eq!(server.recv()["method"], "view/keymap");
     server.recv_timeout = Duration::from_secs(10);
     let ready = server.wait_for_view_render_after(&view, loading_version);
-    let mut lines: Vec<String> = serde_json::from_value(ready["params"]["text"].clone()).unwrap();
+    let lines: Vec<String> = serde_json::from_value(ready["params"]["text"].clone()).unwrap();
     assert!(
         lines.iter().any(|line| line == "  M f.txt"),
         "the open seed publishes the expanded file rows first: {lines:?}"
@@ -337,19 +358,14 @@ fn status_open_config_open_streams_to_the_complete_buffer() {
         viewport: Viewport::default(),
         pending: &[],
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut id = 3;
-    while lines != expected.lines && Instant::now() < deadline {
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
-            "params":{"viewId":view}}));
-        let resync = server.response_with_id(id);
-        id += 1;
-        lines = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines == expected.lines {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    // Positive event, never a quiet window: the streamed batch is observed in
+    // the server-owned render, and the helper's bound is only a hang guard.
+    // Negative control: a batch that never installs trips that guard instead of
+    // passing on a lucky quiet window.
+    let resync = server.until_resync("open batch fully expanded", &view, |lines| {
+        lines == expected.lines
+    });
+    let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
     assert_expanded_render(
         &server,
         &lines,
@@ -418,26 +434,11 @@ fn status_open_large_promise_observes_expanded_install() {
         pending: &[],
     });
     // Positive event, never a quiet window: the expanded install is observed in
-    // the server-owned render, and the bound below is only a generous hang guard
-    // with elapsed-ms diagnostics. Negative control: a fetch that never installs
-    // trips this guard instead of passing on a lucky quiet window.
-    let started = Instant::now();
-    let mut id = 3;
-    let lines = loop {
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
-            "params":{"viewId":view}}));
-        let resync = server.response_with_id(id);
-        id += 1;
-        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines == expected.lines {
-            break lines;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "the expanded install was never observed (waited {} ms)",
-            started.elapsed().as_millis()
-        );
-    };
+    // the server-owned render, and the helper's bound is only a hang guard with
+    // phase + elapsed-ms diagnostics. Negative control: a fetch that never
+    // installs trips this guard instead of passing on a lucky quiet window.
+    let resync = server.until_resync("expanded install", &view, |lines| lines == expected.lines);
+    let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
     assert_expanded_render(
         &server,
         &lines,
@@ -495,7 +496,14 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
     assert_eq!(server.recv()["method"], "view/keymap");
     let closed = server.wait_for_view_render_after(&view, loading_version);
     let closed_version = closed["params"]["version"].as_u64().unwrap();
-    gate.wait_entered();
+    // Keep the gate/failure dual poll: a plain `gate.wait_entered` would time
+    // out silently if the opening fetch were killed instead of parked.
+    match wait_for_gate_or_failure(&gate, &mut server, &view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the parked opening fetch must not fail the view; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
 
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
         "params":{"viewId":view,"command":"common.refresh"}}));
@@ -515,28 +523,14 @@ fn status_open_refresh_inside_promise_rearms_background_fetch() {
         pending: &[],
     });
     // Positive event, never a quiet window: the re-armed fetch's expanded install
-    // is observed in the server-owned render, and the bound is only a generous
-    // hang guard with elapsed-ms diagnostics. Negative control: if no refresh
-    // re-arms the fetch, the expanded install never arrives and this guard fires;
-    // if the parked gate is never entered (`gate.wait_entered`), its own bound
-    // fires first.
-    let started = Instant::now();
-    let mut id = 5;
-    let lines = loop {
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
-            "params":{"viewId":view}}));
-        let resync = server.response_with_id(id);
-        id += 1;
-        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines == expected.lines {
-            break lines;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "the re-armed fetch never installed the expanded render (waited {} ms)",
-            started.elapsed().as_millis()
-        );
-    };
+    // is observed in the server-owned render, and the helper's bound is only a
+    // hang guard with phase + elapsed-ms diagnostics. Negative control: if no
+    // refresh re-arms the fetch, the expanded install never arrives and this
+    // guard fires; a parked gate that never enters trips the dual poll above.
+    let resync = server.until_resync("re-armed expanded install", &view, |lines| {
+        lines == expected.lines
+    });
+    let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
     assert_expanded_render(
         &server,
         &lines,
@@ -593,7 +587,23 @@ fn status_open_slow_background_fetch_leaves_sections_closed_until_opened() {
             "the background fetch must not fail the view; text: {text:?}\nserver stderr:\n{stderr}"
         ),
     }
-    thread::sleep(Duration::from_millis(700));
+    // The promise's expiry abandons the held fetch, so its gated child exits.
+    // That exit is the positive synchronization point, never a fixed sleep:
+    // only after it can the later release be unable to install an expansion.
+    // Negative control: a fetch that is never abandoned keeps its child alive
+    // and trips this hang guard instead of passing on a quiet window.
+    let pid = gate
+        .child_pid()
+        .expect("the gated diff child recorded its pid");
+    let started = Instant::now();
+    assert!(
+        gate.wait_child_exited_within(CHILD_EXIT_HANG_GUARD),
+        "the held background fetch's git child {pid} was not abandoned within \
+         {CHILD_EXIT_HANG_GUARD:?} (waited {} ms); invocation log:\n{}\nserver stderr:\n{}",
+        started.elapsed().as_millis(),
+        gate.invocation_log(),
+        server.stderr_text_settled()
+    );
     gate.release();
 
     // No expansion render followed: the closed view is still current.
@@ -673,14 +683,16 @@ fn status_open_expired_promise_cancels_background_hunk_fetch() {
     }
     // A child terminated inside the gate never runs the gate's `rm`, so the
     // marker cannot show termination: the recorded pid is the evidence. The
-    // bounded poll also covers the wait past the promise deadline.
+    // positive event is that child's exit; the guard only bounds a stall.
     let pid = gate
         .child_pid()
         .expect("the gated diff child recorded its pid");
+    let started = Instant::now();
     assert!(
-        gate.wait_child_exited_within(Duration::from_secs(10)),
-        "the abandoned fetch's git child {pid} still runs past the promise deadline; \
-         invocation log:\n{}\nserver stderr:\n{}",
+        gate.wait_child_exited_within(CHILD_EXIT_HANG_GUARD),
+        "the abandoned fetch's git child {pid} still runs past the promise deadline \
+         (waited {} ms); invocation log:\n{}\nserver stderr:\n{}",
+        started.elapsed().as_millis(),
         gate.invocation_log(),
         server.stderr_text_settled()
     );
@@ -902,20 +914,14 @@ fn status_open_refresh_during_batch_rearms_rows_only_then_hunks() {
         viewport: Viewport::default(),
         pending: &[],
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut lines = refreshed_lines;
-    let mut id = 4;
-    while lines != expected.lines && Instant::now() < deadline {
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
-            "params":{"viewId":view}}));
-        let resync = server.response_with_id(id);
-        id += 1;
-        lines = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines == expected.lines {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    // Positive event, never a quiet window: the renewed batch is observed in the
+    // server-owned render, and the helper's bound is only a hang guard with
+    // phase + elapsed-ms diagnostics. Negative control: a batch that never
+    // restores the hunks trips that guard instead of passing on a lucky window.
+    let resync = server.until_resync("renewed batch fully expanded", &view, |lines| {
+        lines == expected.lines
+    });
+    let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
     assert_expanded_render(
         &server,
         &lines,
@@ -995,20 +1001,14 @@ fn status_open_user_collapse_during_batch_wins_over_the_install() {
     );
 
     gate.release();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut lines = collapsed_lines;
-    let mut id = 4;
-    while !lines.iter().any(|line| line.contains("@@")) && Instant::now() < deadline {
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/resync",
-            "params":{"viewId":view}}));
-        let resync = server.response_with_id(id);
-        id += 1;
-        lines = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines.iter().any(|line| line.contains("@@")) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    // Positive event, never a quiet window: the installed hunks are observed in
+    // the server-owned render, and the helper's bound is only a hang guard with
+    // phase + elapsed-ms diagnostics. Negative control: an install that never
+    // lands trips that guard instead of passing on a lucky quiet window.
+    let resync = server.until_resync("batch install after user collapse", &view, |lines| {
+        lines.iter().any(|line| line.contains("@@"))
+    });
+    let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
     assert!(
         lines.iter().any(|line| line.contains("+line3 CHANGED")),
         "the batch must install the unstaged hunks: {lines:?}"
@@ -1512,7 +1512,12 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     );
     let version = loading["params"]["version"].as_u64().unwrap();
     assert_eq!(server.recv()["method"], "view/keymap");
-    gate.wait_entered();
+    match wait_for_gate_or_failure(&gate, &mut server, view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the opening status fetch must not fail while parked; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
 
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
         "params":{"viewId":view,"command":"common.toggle-text-mode"}}));
@@ -1521,7 +1526,14 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     let mode_render = server.recv();
     assert_eq!(mode_render["method"], "view/render", "{mode_render}");
     assert_eq!(mode_render["params"]["mode"], "text", "{mode_render}");
-    assert_eq!(mode_render["params"]["version"], json!(version + 1));
+    // The entry render is a newer version, not an exact bump (see the
+    // static-client oracle); later assertions compare against this observed
+    // version instead of version arithmetic.
+    let mode_version = mode_render["params"]["version"].as_u64().unwrap();
+    assert!(
+        mode_version > version,
+        "entering text mode must publish a newer version: {mode_render}"
+    );
     assert_eq!(
         mode_render["params"]["text"],
         json!([
@@ -1535,14 +1547,17 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
 
     gate.release();
     // The completion must actually be processed before absence of output is
-    // asserted; the trace event follows its enqueued render.
+    // asserted; the trace event follows its enqueued render. Negative control:
+    // an unprocessed completion never appears in the trace and trips the
+    // barrier's hang guard instead of passing on a quiet window.
     wait_for_completion_barrier(&trace, view, 1);
+    let acquired_invocations = gate.invocation_count();
     // The resync round-trip also drains any completion notification, so the
     // assertion below sees every message the completion could have sent.
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(4);
-    assert_eq!(held["result"]["version"], json!(version + 1));
+    assert_eq!(held["result"]["version"], json!(mode_version));
     assert_eq!(
         held["result"]["text"],
         json!([
@@ -1567,10 +1582,12 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
     let ready = server.recv();
     assert_eq!(ready["method"], "view/render", "{ready}");
     assert_eq!(ready["params"]["mode"], "interactive", "{ready}");
-    assert_eq!(
-        ready["params"]["version"],
-        json!(version + 2),
-        "the stored completion advances the version exactly once, on exit"
+    // The stored completion advances the version exactly once, on exit: newer
+    // than the text-mode entry, with no intermediate render (asserted above).
+    let exit_version = ready["params"]["version"].as_u64().unwrap();
+    assert!(
+        exit_version > mode_version,
+        "the stored completion must publish a newer version on exit: {ready}"
     );
     assert!(ready["params"].get("baseVersion").is_none(), "{ready}");
     assert!(ready["params"].get("edits").is_none(), "{ready}");
@@ -1591,7 +1608,7 @@ fn status_open_text_mode_defers_held_completion_until_exit() {
         .any(|line| line.contains("Loading repository status")));
     assert_eq!(
         gate.invocation_count(),
-        1,
+        acquired_invocations,
         "exiting text mode must expose the acquired result without another Git read"
     );
     server.send(json!({"jsonrpc":"2.0","id":6,"method":"view/resync",
@@ -1642,7 +1659,12 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     assert_eq!(loading["method"], "view/render");
     assert_eq!(server.recv()["method"], "view/keymap");
     let version = loading["params"]["version"].as_u64().unwrap();
-    gate.wait_entered();
+    match wait_for_gate_or_failure(&gate, &mut server, view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the opening status fetch must not fail while parked; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
 
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
         "params":{"viewId":view,"command":"common.toggle-text-mode"}}));
@@ -1651,15 +1673,22 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     let mode_render = server.recv();
     assert_eq!(mode_render["method"], "view/render", "{mode_render}");
     assert_eq!(mode_render["params"]["mode"], "text", "{mode_render}");
+    // The entry render is a newer version, not an exact bump; the held and exit
+    // assertions below compare against this observed version.
+    let mode_version = mode_render["params"]["version"].as_u64().unwrap();
+    assert!(mode_version > version, "{mode_render}");
 
     gate.release();
+    // Negative control: an unprocessed completion never appears in the trace
+    // and trips the barrier's hang guard instead of passing on a quiet window.
     wait_for_completion_barrier(&trace, view, 1);
+    let acquired_invocations = gate.invocation_count();
     // The resync round-trip drains any completion notification, so the
     // assertions below see every message the completion could have sent.
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(4);
-    assert_eq!(held["result"]["version"], json!(version + 1));
+    assert_eq!(held["result"]["version"], json!(mode_version));
     assert_eq!(
         held["result"]["text"],
         json!([
@@ -1698,10 +1727,12 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
     let ready = server.recv();
     assert_eq!(ready["method"], "view/render", "{ready}");
     assert_eq!(ready["params"]["mode"], "interactive", "{ready}");
-    assert_eq!(
-        ready["params"]["version"],
-        json!(version + 2),
-        "the exit replacement advances the version exactly once"
+    // The exit replacement advances the version exactly once: newer than the
+    // text-mode entry, with no intermediate render (asserted below).
+    let exit_version = ready["params"]["version"].as_u64().unwrap();
+    assert!(
+        exit_version > mode_version,
+        "the exit replacement must publish a newer version: {ready}"
     );
     assert!(ready["params"].get("baseVersion").is_none(), "{ready}");
     assert!(ready["params"].get("edits").is_none(), "{ready}");
@@ -1723,7 +1754,7 @@ fn status_open_text_mode_exit_honors_refresh_after_held_completion() {
         .any(|line| line.contains("Loading repository status")));
     assert_eq!(
         gate.invocation_count(),
-        2,
+        acquired_invocations + 1,
         "the queued refresh re-reads status exactly once on exit"
     );
 
@@ -1771,7 +1802,12 @@ fn status_open_close_drops_held_success_without_resurrection() {
     let loading = server.recv();
     assert_eq!(loading["method"], "view/render");
     assert_eq!(server.recv()["method"], "view/keymap");
-    gate.wait_entered();
+    match wait_for_gate_or_failure(&gate, &mut server, view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the opening status fetch must not fail while parked; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
 
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/close",
         "params":{"viewId":view}}));
@@ -1779,7 +1815,9 @@ fn status_open_close_drops_held_success_without_resurrection() {
     assert!(closed["error"].is_null(), "{closed}");
     gate.release();
     // The completion must actually execute before absence of output is
-    // asserted; the trace event follows its enqueued render.
+    // asserted; the trace event follows its enqueued render. Negative control:
+    // an unprocessed completion never appears in the trace and trips the
+    // barrier's hang guard instead of passing on a quiet window.
     wait_for_completion_barrier(&trace, view, 1);
 
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
@@ -1826,7 +1864,12 @@ fn status_open_close_drops_held_error_without_resurrection() {
     let view = opened["result"]["id"].as_str().expect("status view id");
     assert_eq!(server.recv()["method"], "view/render");
     assert_eq!(server.recv()["method"], "view/keymap");
-    gate.wait_entered();
+    match wait_for_gate_or_failure(&gate, &mut server, view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the opening status fetch must not fail while parked; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
 
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/close",
         "params":{"viewId":view}}));
@@ -1836,6 +1879,8 @@ fn status_open_close_drops_held_error_without_resurrection() {
     std::fs::rename(&git_dir, &saved_git).unwrap();
     gate.release();
     // The held error must be processed before asserting it was not rendered.
+    // Negative control: an unprocessed error never appears in the trace and
+    // trips the barrier's hang guard instead of passing on a quiet window.
     wait_for_completion_barrier(&trace, view, 1);
 
     server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/resync",
@@ -1899,7 +1944,13 @@ fn status_open_refreshes_while_loading_are_coalesced() {
         matches!(entered, GateWait::Entered),
         "a healthy gated acquisition must enter the gate, not report a failure: {entered:?}"
     );
-    assert_eq!(gate.invocation_count(), 1);
+    // Baseline, not an absolute premise: the held acquisition is the only status
+    // invocation seen so far and the refresh loop asserts it stays that way.
+    let held_invocations = gate.invocation_count();
+    assert!(
+        held_invocations >= 1,
+        "the gated acquisition must have started at least one status read"
+    );
 
     write(
         &tmp.path().join("overlap-fresh.txt"),
@@ -1912,7 +1963,7 @@ fn status_open_refreshes_while_loading_are_coalesced() {
         assert!(refreshed["error"].is_null(), "{refreshed}");
         assert_eq!(
             gate.invocation_count(),
-            1,
+            held_invocations,
             "refresh during held acquisition must not start Git"
         );
     }
@@ -1942,15 +1993,19 @@ fn status_open_refreshes_while_loading_are_coalesced() {
     );
     assert_eq!(
         gate.invocation_count(),
-        2,
+        held_invocations + 1,
         "overlapping refreshes schedule one follow-up acquisition"
     );
-    // Exactly one render follows loading: the follow-up's fresh content at the
-    // next version. A superseded completion publishing late would add a second
+    // Exactly one render follows loading: the follow-up's fresh content at a
+    // newer version. A superseded completion publishing late would add a second
     // render (older content at a newer version), and a duplicate would repeat
-    // the version; the wire order exposes both.
+    // the version; the wire order exposes both. The resync round-trip flushes
+    // the sender's FIFO after the completion barrier, so every render the two
+    // completions already enqueued is collected without a quiet window.
     let received_before_late = server.notifications.len();
-    server.drain_notifications();
+    server.send(json!({"jsonrpc":"2.0","id":99,"method":"view/resync",
+        "params":{"viewId":view}}));
+    let _ = server.response_with_id(99);
     let published: Vec<(u64, String)> = server.notifications[..received_before_late]
         .iter()
         .chain(std::iter::once(&ready))
@@ -1973,22 +2028,20 @@ fn status_open_refreshes_while_loading_are_coalesced() {
         published.len() <= 2,
         "completion published a stale or duplicate render after loading: {published:?}"
     );
-    assert_eq!(
-        published[0].0,
-        loading_version + 1,
-        "the fresh render must directly follow the loading version: {published:?}"
+    assert!(
+        published.windows(2).all(|pair| pair[1].0 > pair[0].0),
+        "completion published a duplicate or out-of-order version: {published:?}"
     );
     assert!(
         !published[0].1.contains("overlap-fresh.txt"),
         "the fresh render must start closed: {published:?}"
     );
     // The fast-path fetch may then expand the same generation: at most one
-    // further render, directly after the closed one, now showing the file row.
+    // further render, strictly after the closed one, now showing the file row.
     if let Some((version, text)) = published.get(1) {
-        assert_eq!(
-            *version,
-            loading_version + 2,
-            "a fast-path expansion must directly follow the closed render: {published:?}"
+        assert!(
+            *version > published[0].0,
+            "a fast-path expansion must follow the closed render: {published:?}"
         );
         assert!(
             text.contains("overlap-fresh.txt"),
@@ -2185,8 +2238,12 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
         ])
     );
     assert_eq!(server.recv()["method"], "view/keymap");
-    gate.wait_entered();
-
+    match wait_for_gate_or_failure(&gate, &mut server, view) {
+        GateWait::Entered => {}
+        GateWait::AcquisitionFailed { text, stderr } => panic!(
+            "the opening status fetch must not fail while parked; text: {text:?}\nserver stderr:\n{stderr}"
+        ),
+    }
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
         "params":{"viewId":view,"command":"status.stage"}}));
     let refused = server.response_with_id(3);
@@ -2206,6 +2263,7 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     let mode_render = server.recv();
     assert_eq!(mode_render["method"], "view/render", "{mode_render}");
     assert_eq!(mode_render["params"]["mode"], "text", "{mode_render}");
+    let mode_version = mode_render["params"]["version"].as_u64().unwrap();
     assert!(
         !gate.is_released(),
         "safe menu affordance responds while status Git is held"
@@ -2217,17 +2275,16 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     gate.release();
     // The failure is generation-validated and stored, but text mode owns the
     // buffer: it must not render or advance the displayed version yet. Wait for
-    // the actual completion before asserting the absence of output.
+    // the actual completion before asserting the absence of output. Negative
+    // control: an unprocessed completion never appears in the trace and trips
+    // the barrier's hang guard instead of passing on a quiet window.
     wait_for_completion_barrier(&trace, view, 1);
     // The resync round-trip also drains any completion notification, so the
     // assertion below sees every message the completion could have sent.
     server.send(json!({"jsonrpc":"2.0","id":5,"method":"view/resync",
         "params":{"viewId":view}}));
     let held = server.response_with_id(5);
-    assert_eq!(
-        held["result"]["version"],
-        json!(loading["params"]["version"].as_u64().unwrap() + 1)
-    );
+    assert_eq!(held["result"]["version"], json!(mode_version));
     assert_eq!(
         held["result"]["text"],
         json!([

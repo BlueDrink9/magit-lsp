@@ -11,7 +11,7 @@ use magit_lsp::protocol::{Cursor, Effect, Selection};
 use magit_lsp::tree::NodeKind;
 use magit_lsp::view::ViewMode;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn message(effect: &Effect) -> &str {
     match effect {
@@ -517,27 +517,14 @@ fn static_clients_receive_mode_metadata_without_dynamic_keymaps() {
     let opened = server.response_with_id(2);
     let view_id = opened["result"]["id"].as_str().unwrap().to_string();
     // Positive event, never a quiet window: resync until the server-owned text
-    // carries the expanded hunk row the deferred fetch installs. The deadline is
-    // only a generous hang guard with elapsed-ms diagnostics. Negative control:
-    // if the deferred fetch never installs, this guard fires instead of a lucky
-    // quiet window passing the loop.
-    let started = Instant::now();
-    let mut version = loop {
-        server.send(
-            json!({"jsonrpc":"2.0","id":200,"method":"view/resync","params":{"viewId":view_id}}),
-        );
-        let resync = server.response_with_id(200);
-        let version = resync["result"]["version"].as_u64().unwrap();
-        let lines: Vec<String> = serde_json::from_value(resync["result"]["text"].clone()).unwrap();
-        if lines.iter().any(|line| line.contains("M f.txt")) {
-            break version;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "the deferred expanded render was never observed (waited {} ms)",
-            started.elapsed().as_millis()
-        );
-    };
+    // carries the expanded hunk row the deferred fetch installs. The helper's
+    // bound is only a hang guard with phase + elapsed-ms diagnostics. Negative
+    // control: if the deferred fetch never installs, that guard fires instead of
+    // a lucky quiet window passing the wait.
+    let resync = server.until_resync("deferred expanded install", &view_id, |lines| {
+        lines.iter().any(|line| line.contains("M f.txt"))
+    });
+    let mut version = resync["result"]["version"].as_u64().unwrap();
 
     for (id, method, params) in [
         (

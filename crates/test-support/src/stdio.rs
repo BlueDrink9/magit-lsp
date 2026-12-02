@@ -479,6 +479,59 @@ impl TestServer {
         }
     }
 
+    /// Hang guard for a positive-event full-view resync wait on a raw server.
+    ///
+    /// The wait returns the moment its predicate accepts, so this bounds only a
+    /// genuine stall on a loaded runner; it is never a timing assertion.
+    pub const RESYNC_HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// Wait for a `view/resync` response whose text lines satisfy `accept`.
+    ///
+    /// `label` names the phase in hang-guard diagnostics. Each iteration asks
+    /// the production resync endpoint for the whole rendered view and returns
+    /// the response as soon as `accept` holds over its decoded text lines, so
+    /// the wait is a positive event, never a quiet window. The
+    /// [`TestServer::RESYNC_HANG_GUARD`] bound is generous and its expiry
+    /// reports the phase, the last resync response and the elapsed milliseconds.
+    #[track_caller]
+    pub fn until_resync(
+        &mut self,
+        label: &str,
+        view_id: &str,
+        accept: impl Fn(&[String]) -> bool,
+    ) -> Value {
+        let started = Instant::now();
+        let deadline = started + Self::RESYNC_HANG_GUARD;
+        let mut id = 0i64;
+        loop {
+            self.await_step = Some(format!("view/resync for {label}"));
+            self.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "view/resync",
+                "params": {"viewId": view_id},
+            }));
+            let response = self.response_with_id(id);
+            id += 1;
+            let text = response["result"]["text"]
+                .as_array()
+                .unwrap_or_else(|| panic!("full {label} resync: {response}"));
+            let lines: Vec<String> = text
+                .iter()
+                .map(|line| line.as_str().unwrap_or_default().to_string())
+                .collect();
+            if accept(&lines) {
+                return response;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "view {view_id} still not {label} after {} ms\nlast resync: {response}\nserver stderr:\n{}",
+                started.elapsed().as_millis(),
+                self.stderr_text_settled(),
+            );
+        }
+    }
+
     /// Initialize with the requested client capabilities.
     pub fn initialize(&mut self, capabilities: Value) -> Value {
         let mut message = initialize_message();
