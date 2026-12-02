@@ -1,3 +1,4 @@
+use crate::errors::UserError;
 use crate::patch::{self, FileDiff, FileLayout, Hunk, Selection, SelectionOp};
 use crate::runner;
 use crate::{Error, Result};
@@ -460,6 +461,42 @@ impl Status {
 pub struct RebaseState {
     /// Whether Git has stopped for unresolved conflicts.
     pub conflicted: bool,
+}
+
+/// Outcome of one network-facing Git operation run through the shared seam.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkOutcome {
+    /// Git completed without leaving a conflicted result.
+    Clean,
+    /// Git refused the operation before it changed the worktree. The value
+    /// keeps the user-facing summary and hint of the existing error shape.
+    Refused(UserError),
+    /// Git stopped with conflicts the worktree must resolve; the state comes
+    /// from the existing rebase detector.
+    Conflicted(RebaseState),
+}
+
+/// Explain a refused network operation in the same shape as other Git errors.
+///
+/// A Git command failure keeps [`crate::errors::map_git_failure`]'s summary,
+/// detail and command. A boundary refusal is a plain error whose message is
+/// the summary. Refusals always gain a next-step hint because the caller has
+/// no other advice to offer.
+fn network_refusal(error: Error) -> UserError {
+    let mut user = match error.user_error() {
+        Some(user) => user,
+        None => UserError {
+            summary: error.message,
+            hint: None,
+            detail: None,
+            command: None,
+        },
+    };
+    if user.hint.is_none() {
+        user.hint =
+            Some("Check the remote name and URL with `git remote -v`, then try again.".to_string());
+    }
+    user
 }
 
 /// Filters and presentation options for a Git log query.
@@ -1615,6 +1652,39 @@ impl GitRepo {
     pub fn prune_remote(&self, name: &str) -> Result<()> {
         Self::reject_option_like("remote name", name)?;
         self.run(&["remote", "prune", "--", name]).map(|_| ())
+    }
+
+    /// Run one network-facing operation through the shared seam.
+    ///
+    /// `remote` is validated before `operation` runs, so option-like input is
+    /// a refusal instead of selecting a different Git operation. A Git command
+    /// failure is a refusal unless it left a conflicted rebase, in which case
+    /// [`NetworkOutcome::Conflicted`] carries the state from the existing
+    /// rebase detector. Any other error, including cancellation, propagates
+    /// unchanged so a caller never mistakes it for a refusal or applies a
+    /// partial result.
+    pub fn network_operation<F>(&self, remote: &str, operation: F) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        if let Err(error) = Self::reject_option_like("remote name", remote) {
+            return Ok(NetworkOutcome::Refused(network_refusal(error)));
+        }
+        if let Err(error) = operation() {
+            if error.git.is_none() {
+                return Err(error);
+            }
+            if let Some(state) = self.rebase_state()? {
+                if state.conflicted {
+                    return Ok(NetworkOutcome::Conflicted(state));
+                }
+            }
+            return Ok(NetworkOutcome::Refused(network_refusal(error)));
+        }
+        match self.rebase_state()? {
+            Some(state) if state.conflicted => Ok(NetworkOutcome::Conflicted(state)),
+            _ => Ok(NetworkOutcome::Clean),
+        }
     }
 
     /// Read the stored description of an existing local branch, or `None`
