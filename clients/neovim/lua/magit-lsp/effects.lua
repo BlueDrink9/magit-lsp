@@ -19,11 +19,17 @@ local LEVELS = {
 
 --- Show one message effect as a notification at its level.
 ---
+--- `info` messages are routine success chatter and stay silent; only `warn`
+--- and `error` notify. The detail is still recorded for `:MagitLspErrorDetail`.
+---
 --- Everything is flattened onto one line: a multi-line notification opens
 --- Neovim's hit-enter prompt, which blocks the RPC loop until a key arrives.
 ---@param effect table
 function M.notify(effect)
   M.last_error_detail = effect.detail
+  if effect.level == "info" then
+    return
+  end
   local text = effect.text or ""
   if effect.hint then
     text = text .. " - " .. effect.hint

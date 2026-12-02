@@ -869,6 +869,37 @@ T["server version warning only reports mismatch or missing metadata"] = function
   MiniTest.expect.equality(warnings[2]:find("server version missing", 1, true) ~= nil, true)
 end
 
+T["routine info messages are silent while warn and error still notify"] = function()
+  child.lua([[
+    NOTIFIES = {}
+    vim.notify = function(msg, level) table.insert(NOTIFIES, { msg = msg, level = level }) end
+    local view = require('magit-lsp.view')
+    local effects = require('magit-lsp.effects')
+    local original_notify = view.host.notify
+    view.host.notify = effects.notify
+    effects.last_error_detail = nil
+    view.apply_effects({
+      { type = 'message', level = 'info', text = 'Committing...' },
+      { type = 'message', level = 'info', text = 'Committed main' },
+    })
+    INFO_NOTIFIES = #NOTIFIES
+    view.apply_effects({
+      { type = 'message', level = 'warn', text = 'Careful' },
+      { type = 'message', level = 'error', text = 'Broke', detail = 'the detail' },
+    })
+    DETAIL = effects.last_error_detail
+    WARN_LEVEL = vim.log.levels.WARN
+    ERROR_LEVEL = vim.log.levels.ERROR
+    view.host.notify = original_notify
+  ]])
+  MiniTest.expect.equality(child.lua_get("INFO_NOTIFIES"), 0, "routine info is silent")
+  local notifies = child.lua_get("NOTIFIES")
+  MiniTest.expect.equality(#notifies, 2)
+  MiniTest.expect.equality(notifies[1].level, child.lua_get("WARN_LEVEL"))
+  MiniTest.expect.equality(notifies[2].level, child.lua_get("ERROR_LEVEL"))
+  MiniTest.expect.equality(child.lua_get("DETAIL"), "the detail")
+end
+
 T["declares exact bundled Neovim capabilities"] = function()
   local declaration =
     child.lua_get("require('magit-lsp.config').client_capabilities().experimental.magit")

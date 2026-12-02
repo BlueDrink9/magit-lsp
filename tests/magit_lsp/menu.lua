@@ -845,7 +845,7 @@ return function(T, child, setup_child)
     )
   end
 
-  T["a planned menu action notifies once and keeps the menu open"] = function()
+  T["a planned menu action stays silent and keeps the menu open"] = function()
     setup_child()
     local planned, state = find_planned_action()
     MiniTest.expect.equality(type(state), "table", "a menu with a planned action opened")
@@ -861,15 +861,8 @@ return function(T, child, setup_child)
       keys[#keys + 1] = key
     end
     child.type_keys(50, unpack(keys))
-    vim.wait(5000, function()
-      return child.lua_get("#NOTIFIES") > 0
-    end, 20)
-    MiniTest.expect.equality(child.lua_get("#NOTIFIES"), 1)
-    MiniTest.expect.equality(
-      child.lua_get("NOTIFIES[1].msg"),
-      "Not implemented yet: " .. planned.label .. " (roadmap " .. planned.roadmap .. ")"
-    )
-    MiniTest.expect.equality(child.lua_get("NOTIFIES[1].level"), vim.log.levels.INFO)
+    child.lua("vim.wait(800, function() return false end, 20)")
+    MiniTest.expect.equality(child.lua_get("#NOTIFIES"), 0, "planned-action info stays silent")
     MiniTest.expect.equality(menu_closed(state.id), false, "the menu stays open")
   end
 

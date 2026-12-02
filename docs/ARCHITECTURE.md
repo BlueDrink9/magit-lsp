@@ -163,7 +163,7 @@ and `prepare_prompt`, `execution` and `resume_prompt` in `src/session.rs`.
 
 | `type` | Fields | Client must |
 | --- | --- | --- |
-| `message` | `level: info/warn/error`, `text` (one line), `hint?`, `detail?` | Show a notification at that level; offer a way to open `detail` when present |
+| `message` | `level: info/warn/error`, `text` (one line), `hint?`, `detail?` | Notify for `warn`/`error` at that level (`info` stays silent); offer a way to open `detail` when present |
 | `pushView` | `descriptor` (id, kind, uri, title, placement, mode, scope, capture) | Create a window/buffer/panel per `placement`, show it, attach the LSP client, and remember the previous view so `popView` returns to it |
 | `popView` | `viewId` | Close that view and focus the previous one |
 | `focusView` | `viewId` | Focus it |
