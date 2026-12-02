@@ -2161,7 +2161,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T071 — annotated-tags.**
   - Done: 8cb4347
   - Verified: `make test-rust FILTER="--test commands --test git_backend --test editor_bridge"` @ 5a19490 → exit 0 (141 + 61 + 33 passed; log `build/test-logs/rust.AhKtdK`). A1/A2: `tag_create_annotate_records_supplied_message_at_selected_revision` and `tag_create_force_replaces_existing_tag_and_plain_duplicate_is_refused`; A3: `tag_create_refuses_selected_menu_arguments` now pairs `-a` with `-s`; A4: existing lightweight/no-argument tests unchanged. The T064 companion-close fallout `additional::a_cancel_creates_no_commit` failed deterministically at base 5a19490 (`/tmp/opencode/base-check`, log `rust.KBIExf`) because the `popView` frame preceded the error `view/effects`; the test-only fix scans received frames for the expected error message (`tests/editor_bridge/additional.rs:511`) without changing production code or weakening the assertion.
-- [ ] **T072 — stash-views.**
+- [x] **T072 — stash-views.**
+  - Done: dca6009
+  - Verified: `make test-rust FILTER="--test stash_view"` @ e148caf → exit 0 (4 passed). A1/A2/A3: `tests/stash_view.rs`; A4 check: `make test-rust FILTER="--test parity"` and `--test commands` @ e148caf → exit 0; `stash.list`/`stash.show` Implemented, `stash.apply`/`stash.pop`/`stash.drop`/`stash.branch` remain Planned R-6.5.
 - [ ] **T073 — stash-operations.**
   - Planning hint (2026-11-22): establish stable stash identity first (T072; `stash@{n}` indexing is forbidden). Research the existing reachable conflict/status/continue/abort path before sharing primitives; distinguish clean success, refusal and conflicted results, preserving bytes/state/cancellation. No production mechanism is prescribed here.
 
