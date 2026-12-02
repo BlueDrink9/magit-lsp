@@ -2117,7 +2117,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T060 — status-history-sections.**
   - **Done:** `c09848d` (Pushed = `upstream..baseline`, capped at 20, closed + render-lazy; Unpushed newest-20 open with lazy `More`; fold choices survive refresh; labeled fallbacks; VIEWS.md updated).
   - **Verified:** `make test-rust FILTER="--test status_render"` → ok.
-- [ ] **T061 — unpulled-and-headers.**
+- [x] **T061 — unpulled-and-headers.**
+  - **Done:** `bef32bd` (Unpulled mirrors Pushed — closed, lazy, capped at 20; `Tag:` header via first tag at HEAD through `ref_summary`; VIEWS.md updated).
+  - **Verified:** `make test-rust FILTER="--test status_render"` → ok (32 passed).
 - [ ] **T062 — commit-staged-diff.**
 - [ ] **T063 — commit-trailers-lint.**
 - [ ] **T064 — commit-edit-close.**
