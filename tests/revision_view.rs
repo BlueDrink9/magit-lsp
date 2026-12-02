@@ -7,7 +7,7 @@ use magit_lsp::config::Profile;
 use magit_lsp::git::GitRepo;
 use magit_lsp::protocol::{Cursor, Effect};
 use magit_lsp::revision_view::RevisionView;
-use magit_lsp::view::{View, ViewKind};
+use magit_lsp::view::{Placement, View, ViewKind};
 use serde_json::json;
 
 fn ctx() -> magit_lsp::view::Ctx<'static> {
@@ -230,6 +230,59 @@ fn revision_view_renders_cached_message_body_and_file_hunks() {
     assert!(
         !earlier_text.contains("revision body line"),
         "{earlier_text}"
+    );
+}
+
+#[test]
+fn an_unresolvable_oid_opens_a_readable_message_document() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .build();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    let opened = test.session_mut().open_with_args(
+        "bad-revision",
+        ViewKind::Other("revision".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        Some(&json!({ "oid": "no-such-revision" })),
+    );
+    assert!(
+        opened.is_ok(),
+        "an unresolvable oid must open a message document, not a protocol error: {:?}",
+        opened.err()
+    );
+    assert_eq!(
+        test.session().views().get("bad-revision").unwrap().kind(),
+        &ViewKind::Other("revision".to_string()),
+        "the failed open still names the requested view kind"
+    );
+    let text = test.text_of("bad-revision").join("\n");
+    assert!(
+        text.contains("no-such-revision") && text.contains("failed"),
+        "the readable Git failure is rendered in place: {text}"
+    );
+}
+
+#[test]
+fn a_revision_open_without_an_oid_is_still_rejected() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .build();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    let missing = test.session_mut().open_with_args(
+        "missing-oid",
+        ViewKind::Other("revision".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        None,
+    );
+    assert!(
+        missing.is_err(),
+        "a missing `oid` argument is still refused"
     );
 }
 

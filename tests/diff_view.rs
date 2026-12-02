@@ -191,6 +191,64 @@ fn diff_view_honours_the_operator_and_empty_ranges() {
 }
 
 #[test]
+fn an_unresolvable_endpoint_opens_a_readable_message_document() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .build();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    let opened = test.session_mut().open_with_args(
+        "bad-diff",
+        ViewKind::Other("diff".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+        Some(&serde_json::json!({ "from": "no-such-from", "to": "HEAD" })),
+    );
+    assert!(
+        opened.is_ok(),
+        "an unresolvable endpoint must open a message document, not a protocol error: {:?}",
+        opened.err()
+    );
+    assert_eq!(
+        test.session().views().get("bad-diff").unwrap().kind(),
+        &ViewKind::Other("diff".to_string()),
+        "the failed open still names the requested view kind"
+    );
+    let text = test.text_of("bad-diff").join("\n");
+    assert!(
+        text.contains("no-such-from") && text.contains("failed"),
+        "the readable Git failure is rendered in place: {text}"
+    );
+}
+
+#[test]
+fn a_diff_open_without_endpoints_is_still_rejected() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .build();
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+
+    for (id, args) in [
+        ("missing-from", serde_json::json!({ "to": "HEAD" })),
+        ("missing-to", serde_json::json!({ "from": "HEAD" })),
+    ] {
+        let missing = test.session_mut().open_with_args(
+            id,
+            ViewKind::Other("diff".to_string()),
+            Placement::Main,
+            WIDE_VIEWPORT,
+            Some(&args),
+        );
+        assert!(
+            missing.is_err(),
+            "{id}: a missing diff endpoint is still refused"
+        );
+    }
+}
+
+#[test]
 fn quitting_the_diff_view_returns_focus_to_the_log() {
     let (tmp, _repo) = RepoFixture::new()
         .commit("base", [("f.txt", "base\n")])

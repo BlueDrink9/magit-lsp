@@ -24,7 +24,7 @@ use crate::status_view::StatusView;
 use crate::tree::{Node, NodeKind, Tree};
 use crate::ui::PromptUi;
 use crate::view::{
-    Ctx, Placement, View, ViewDescriptor, ViewKind, ViewMode, Viewport, VisibilityCommand,
+    Ctx, Placement, Scope, View, ViewDescriptor, ViewKind, ViewMode, Viewport, VisibilityCommand,
 };
 use crate::{Error, Result};
 use serde_json::Value;
@@ -3278,20 +3278,33 @@ fn create_view(
                     )))
                 }
             };
-            Ok(Box::new(crate::diff_view::DiffView::new(
-                GitRepo::open(repo_path)?,
-                crate::diff_view::DiffRange {
-                    from: from.to_string(),
-                    to: to.to_string(),
-                    three_dot,
-                },
-            )?))
+            let range = crate::diff_view::DiffRange {
+                from: from.to_string(),
+                to: to.to_string(),
+                three_dot,
+            };
+            let title = format!("Diff {}", range.spec());
+            Ok(read_view_or_message(
+                kind,
+                title,
+                "diff",
+                crate::diff_view::DiffView::new(GitRepo::open(repo_path)?, range)
+                    .map(|view| Box::new(view) as Box<dyn View>),
+            ))
         }
-        ViewKind::Other(name) if name == "refs" => Ok(Box::new(crate::refs_view::RefsView::new(
-            GitRepo::open(repo_path)?,
-        )?)),
-        ViewKind::Other(name) if name == "reflog" => Ok(Box::new(
-            crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)?,
+        ViewKind::Other(name) if name == "refs" => Ok(read_view_or_message(
+            kind,
+            "Refs".to_string(),
+            "refs",
+            crate::refs_view::RefsView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
+        )),
+        ViewKind::Other(name) if name == "reflog" => Ok(read_view_or_message(
+            kind,
+            "Reflog".to_string(),
+            "refs",
+            crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
         )),
         ViewKind::Other(name) if name == "line-history" => {
             let path = args
@@ -3320,10 +3333,13 @@ fn create_view(
                 .and_then(|args| args.get("oid"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::new("The `revision` view requires an `oid` argument."))?;
-            Ok(Box::new(crate::revision_view::RevisionView::new(
-                GitRepo::open(repo_path)?,
-                oid,
-            )?))
+            Ok(read_view_or_message(
+                kind,
+                format!("Revision {oid}"),
+                "revision",
+                crate::revision_view::RevisionView::new(GitRepo::open(repo_path)?, oid)
+                    .map(|view| Box::new(view) as Box<dyn View>),
+            ))
         }
         ViewKind::Other(name) if name == "file-at-revision" => {
             let revision = args
@@ -3349,6 +3365,58 @@ fn create_view(
         ViewKind::Other(name) => Err(Error::new(format!(
             "The `{name}` view is not implemented yet."
         ))),
+    }
+}
+
+/// Keep a read view's Git factory failure as its rendered message.
+///
+/// Argument validation has already run, so a failure here is a bad revision,
+/// endpoint or repository read. Rendering it as the view's message matches
+/// [`crate::file_at_revision_view::FileAtRevisionView`] and keeps a mistyped
+/// revision from surfacing as a protocol error.
+fn read_view_or_message(
+    kind: &ViewKind,
+    title: String,
+    scope: &str,
+    view: Result<Box<dyn View>>,
+) -> Box<dyn View> {
+    match view {
+        Ok(view) => view,
+        Err(error) => Box::new(UnavailableView {
+            kind: kind.clone(),
+            title,
+            scope: Scope::new(scope),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// A read view whose Git factory failed, holding the failure as its message.
+struct UnavailableView {
+    kind: ViewKind,
+    title: String,
+    scope: Scope,
+    message: String,
+}
+
+impl View for UnavailableView {
+    fn kind(&self) -> ViewKind {
+        self.kind.clone()
+    }
+
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope.clone()
+    }
+
+    fn render(&mut self, _ctx: &Ctx<'_>) -> Tree {
+        let mut tree = crate::diff_view::empty_tree();
+        let id = format!("{}:message", self.kind.as_str());
+        crate::diff_view::push_line(&mut tree, &id, NodeKind::Message, &self.message);
+        tree
     }
 }
 
