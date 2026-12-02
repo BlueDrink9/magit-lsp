@@ -581,6 +581,9 @@ fn the_registry_lists_every_named_command_once() {
                         | "rebase.skip"
                         | "rebase.abort"
                         | "rebase.interactive"
+                        | "fetch.from-pushremote"
+                        | "fetch.from-upstream"
+                        | "fetch.all"
                 ) {
                     assert_eq!(registered.status, CommandStatus::Implemented);
                     continue;
@@ -1466,5 +1469,7 @@ mod absorb;
 mod additional;
 #[path = "commands/cases.rs"]
 mod cases;
+#[path = "commands/fetch.rs"]
+mod fetch;
 #[path = "commands/more.rs"]
 mod more;

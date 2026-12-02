@@ -1654,6 +1654,18 @@ impl GitRepo {
         self.run(&["remote", "prune", "--", name]).map(|_| ())
     }
 
+    /// Fetch from `remote`, applying `switches` such as `--prune` and
+    /// `--tags`. The caller runs this through [`Self::network_operation`],
+    /// which validates `remote` before the fetch starts and classifies a
+    /// refusal or conflicted result.
+    pub fn fetch(&self, remote: &str, switches: &[&str]) -> Result<()> {
+        let mut args = vec!["fetch"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        self.run(&args).map(|_| ())
+    }
+
     /// Run one network-facing operation through the shared seam.
     ///
     /// `remote` is validated before `operation` runs, so option-like input is
@@ -1826,7 +1838,7 @@ impl GitRepo {
     /// Read the branch's configured fetch remote (`branch.<name>.remote`), or
     /// `None` when unset. Git pushes to this remote when neither
     /// `branch.<name>.pushRemote` nor `remote.pushDefault` overrides it.
-    fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
+    pub fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
         self.branch_string_config(branch, "remote")
     }
     /// The remote Git would push `branch` to: explicit

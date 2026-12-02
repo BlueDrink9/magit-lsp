@@ -7,7 +7,7 @@
 use crate::dispatch;
 use crate::editor::{self, Reply};
 use crate::errors;
-use crate::git::{GitLogOptions, GitRepo, RebaseValue};
+use crate::git::{GitLogOptions, GitRepo, NetworkOutcome, RebaseValue};
 use crate::keymap::Keymap;
 use crate::log_view::CommitSelection;
 use crate::menu::Menu;
@@ -2195,6 +2195,9 @@ fn build() -> Registry {
         },
         menu("open.diff", "Open the diff menu", open_diff),
         menu("open.fetch", "Open the fetch menu", open_fetch),
+        command! { id: "fetch.from-pushremote", scope: Scope::MenuAction, doc: "Fetch from the current branch's push remote", status: CommandStatus::Implemented, run: fetch_from_pushremote, effects: &[] },
+        command! { id: "fetch.from-upstream", scope: Scope::MenuAction, doc: "Fetch from the current branch's upstream remote", status: CommandStatus::Implemented, run: fetch_from_upstream, effects: &[] },
+        command! { id: "fetch.all", scope: Scope::MenuAction, doc: "Fetch every configured remote", status: CommandStatus::Implemented, run: fetch_all, effects: &[] },
         menu("open.pull", "Open the pull menu", open_pull),
         menu("open.push", "Open the push menu", open_push),
         menu("open.merge", "Open the merge menu", open_merge),
@@ -2672,6 +2675,169 @@ fn report_git_result(
             level: MessageLevel::Warn,
             text: err.to_string(),
             hint: None,
+            detail: None,
+        }),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// Fetch from the current branch's upstream remote.
+fn fetch_from_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Fetching from upstream needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.branch_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    fetch_named_remote(ctx, &repo, &remote)
+}
+
+/// Fetch from the current branch's effective push remote.
+fn fetch_from_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Fetching from the push remote needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    fetch_named_remote(ctx, &repo, &remote)
+}
+
+/// Fetch one named remote through the network seam.
+fn fetch_named_remote(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    remote: &str,
+) -> Result<CommandOutcome> {
+    let Some(switches) = fetch_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = repo.network_operation(remote, || repo.fetch(remote, &switches))?;
+    report_network_outcome(ctx, outcome, format!("Fetched from {remote}"))
+}
+
+/// Fetch every configured remote, reporting the first refusal after all
+/// remotes have been attempted.
+fn fetch_all(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let remotes = repo.remote_names()?;
+    if remotes.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "No remotes are configured",
+        ));
+        return Ok(CommandOutcome::default());
+    }
+    let Some(switches) = fetch_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let mut refused = None;
+    for remote in &remotes {
+        match repo.network_operation(remote, || repo.fetch(remote, &switches))? {
+            NetworkOutcome::Clean => {}
+            NetworkOutcome::Refused(user) => {
+                refused.get_or_insert(user);
+            }
+            NetworkOutcome::Conflicted(state) => {
+                return report_network_outcome(
+                    ctx,
+                    NetworkOutcome::Conflicted(state),
+                    String::new(),
+                );
+            }
+        }
+    }
+    match refused {
+        Some(user) => report_network_outcome(ctx, NetworkOutcome::Refused(user), String::new()),
+        None => report_network_outcome(ctx, NetworkOutcome::Clean, "Fetched all remotes".into()),
+    }
+}
+
+/// Read the fetch menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn fetch_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<&'static str>>> {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected fetch switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-p" => "--prune",
+            "-t" => "--tags",
+            "-u" => "--unshallow",
+            "-F" => "--force",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("fetch does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch);
+    }
+    if !args.options.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "fetch does not support option values: {}",
+                args.options.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+        return Ok(None);
+    }
+    Ok(Some(switches))
+}
+
+/// Report a network outcome as a readable message: success refreshes quietly, a
+/// refusal keeps the seam's summary and hint, and a conflicted result points at
+/// the existing rebase continue/abort commands.
+fn report_network_outcome(
+    ctx: &mut CommandCtx<'_>,
+    outcome: NetworkOutcome,
+    success: String,
+) -> Result<CommandOutcome> {
+    match outcome {
+        NetworkOutcome::Clean => ctx.info(success),
+        NetworkOutcome::Refused(user) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: user.summary,
+            hint: user.hint,
+            detail: user.detail,
+        }),
+        NetworkOutcome::Conflicted(_) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "Fetch stopped with conflicts.".to_string(),
+            hint: Some(
+                "Resolve them, then continue with rebase.continue or stop with rebase.abort."
+                    .to_string(),
+            ),
             detail: None,
         }),
     }
