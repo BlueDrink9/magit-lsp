@@ -2189,7 +2189,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T078 — rebase-options.**
   - Done: `119424a`
   - Verified: `make test-rust FILTER="--test rebase_interactive --test rebase_todo"` @ 119424a → exit 0 (24 + 19 passed; new tests cover `--signoff` reaching the launched `git rebase` argv through the menu/base-pick/plan-edit/submit flow, refusal of `-p`/`-r`/`-A`/`=x` with the index, worktree and HEAD unchanged, and message-edit refusal plus conflict abort with flags captured).
-- [ ] **T079 — rebase-merges.**
+- [x] **T079 — rebase-merges.**
+  - Done: 0211433
 - [ ] **T080 — scripted-sequence-edit.**
   - Editing/synchronization review (2026-11-13): reuse the existing commit-message `EditRegistry`/`Draft` lifecycle for reword/squash message callbacks; do not infer a production native todo editor from `DraftKind::RebaseTodo`. VERIFIED at review base `1ccb038`: the helper announces `commit-message` (`src/editor.rs:1086-1102`), while paused/prepared todo editing owns a structured model (`src/rebase_todo_view.rs:15-35,80-94`) and explicit submit (`src/commands.rs:1193-1247`). Instant autosquash already admits message callbacks through scoped editor registration (`src/editor.rs:943-977,1271-1333`); verify reachability again before choosing an adapter.
   - Binding boundaries: keep prepared launch authority separate from paused-todo save authority; render generations separate from synchronized editor versions and Plain applyEdit response/echo identities; todo submit separate from commit-helper release. A todo must not inherit commit-style close-to-confirm or commit history. Reuse acknowledged run/URI/version confirmation and Abort when a managed message editor is involved, retaining unsaved text on failed or mismatched acknowledgement. Rich/Plain differences belong at delivery adapters, not duplicate domain validation or cancellation policy.
