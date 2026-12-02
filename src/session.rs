@@ -938,10 +938,28 @@ fn prompt_busy() -> InvokeResult {
 }
 
 fn loading_action_blocked(command: &str, ready: bool) -> bool {
-    !ready
-        && !matches!(
+    !ready && !loading_safe_action(command)
+}
+
+/// Commands that may run while the status view is still loading.
+///
+/// Refresh, text mode and close do not depend on the acquired state, and the
+/// state-free openers (dispatch and menu openers, the process log and the
+/// log-view openers) build only static state or read the repository
+/// themselves. Everything else needs the status state and is refused with the
+/// still-loading message.
+fn loading_safe_action(command: &str) -> bool {
+    matches!(
+        command,
+        "common.refresh" | "common.toggle-text-mode" | "common.close"
+    ) || command.starts_with("open.")
+        || matches!(
             command,
-            "common.refresh" | "common.toggle-text-mode" | "common.close"
+            "log.current"
+                | "log.local-branches"
+                | "log.all-branches"
+                | "log.all-references"
+                | "log.select-and-copy"
         )
 }
 
@@ -957,6 +975,18 @@ mod loading_action_tests {
         assert!(!loading_action_blocked("common.toggle-text-mode", false));
         assert!(!loading_action_blocked("common.close", false));
         assert!(!loading_action_blocked("file.stage", true));
+    }
+
+    #[test]
+    fn loading_allows_state_free_openers_only() {
+        assert!(!loading_action_blocked("open.dispatch", false));
+        assert!(!loading_action_blocked("open.commit", false));
+        assert!(!loading_action_blocked("open.process-log", false));
+        assert!(!loading_action_blocked("log.current", false));
+        assert!(!loading_action_blocked("log.select-and-copy", false));
+        assert!(loading_action_blocked("status.stage", false));
+        assert!(loading_action_blocked("log.load-more", false));
+        assert!(loading_action_blocked("select.inspect", false));
     }
 }
 

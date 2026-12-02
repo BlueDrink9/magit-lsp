@@ -2275,6 +2275,137 @@ fn status_open_failure_is_terminal_and_loading_actions_are_safe() {
     assert!(server.finish(Duration::from_secs(10)).success());
 }
 
+/// The id of the first view `response` pushes, asserting its wire kind.
+fn pushed_view_id(response: &Value, kind: &str) -> String {
+    let descriptor = response["result"]["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("effects array expected in {response}"))
+        .iter()
+        .find_map(|effect| (effect["type"] == "pushView").then(|| &effect["descriptor"]))
+        .unwrap_or_else(|| panic!("no pushed view in {response}"));
+    assert_eq!(descriptor["kind"], json!(kind), "{response}");
+    descriptor["id"].as_str().expect("view id").to_string()
+}
+
+/// Read frames until `view_id`'s initial render and keymap arrive, returning
+/// the render. Frames for other views (e.g. the keymap restored after a menu
+/// action pops back) are consumed in order without disturbing the wait.
+fn recv_opened(server: &mut TestServer, view_id: &str) -> Value {
+    let mut render = None;
+    let mut keymap = false;
+    loop {
+        let message = server.recv();
+        if message["params"]["viewId"] == json!(view_id) {
+            if message["method"] == "view/render" && render.is_none() {
+                render = Some(message.clone());
+            }
+            keymap |= message["method"] == "view/keymap";
+        }
+        if let (Some(render), true) = (&render, keymap) {
+            return render.clone();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn status_open_loading_dispatch_opens_state_free_openers() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let gate = GatedGit::arm("status");
+    let env = gate.child_env();
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut server = TestServer::spawn(&env);
+    server.initialize_rich(json!({}));
+    server.send(open_view_message(2, &repo_param(tmp.path())));
+    let opened = server.response_with_id(2);
+    let view = opened["result"]["id"]
+        .as_str()
+        .expect("status view id")
+        .to_string();
+    let loading = server.recv();
+    assert_eq!(loading["method"], "view/render", "{loading}");
+    assert!(
+        loading["params"]["text"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line == "Loading repository status…"),
+        "{loading}"
+    );
+    assert_eq!(server.recv()["method"], "view/keymap");
+    gate.wait_entered();
+
+    // `open.dispatch` (`?`) is the same key path: it must open the menu while
+    // the status acquisition is held instead of refusing with still-loading.
+    server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
+        "params":{"viewId":view,"command":"open.dispatch"}}));
+    let dispatch = server.response_with_id(3);
+    assert!(dispatch["error"].is_null(), "{dispatch}");
+    let dispatch_id = pushed_view_id(&dispatch, "menu.dispatch");
+    let dispatch_render = recv_opened(&mut server, &dispatch_id);
+    let dispatch_version = dispatch_render["params"]["version"].as_u64().unwrap();
+    assert!(
+        !gate.is_released(),
+        "dispatch opened while status Git is held"
+    );
+
+    // A state-dependent command run from the loading menu still refuses with
+    // the still-loading message (`s` is the dispatch's stage action).
+    server.send(json!({"jsonrpc":"2.0","id":4,"method":"view/key",
+        "params":{"viewId":dispatch_id,"version":dispatch_version,"key":"s",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let refused = server.response_with_id(4);
+    assert!(
+        refused["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["type"] == "message"
+                && effect["text"] == "Repository status is still loading"),
+        "{refused}"
+    );
+
+    // The refusal above popped the dispatch menu (the command runs against the
+    // status view), so reopen it and pick the state-free process log with `g $`
+    // (the default vim profile's chord).
+    server.send(json!({"jsonrpc":"2.0","id":5,"method":"view/invoke",
+        "params":{"viewId":view,"command":"open.dispatch"}}));
+    let reopened = server.response_with_id(5);
+    let reopened_id = pushed_view_id(&reopened, "menu.dispatch");
+    let reopened_render = recv_opened(&mut server, &reopened_id);
+    let reopened_version = reopened_render["params"]["version"].as_u64().unwrap();
+    server.send(json!({"jsonrpc":"2.0","id":6,"method":"view/key",
+        "params":{"viewId":reopened_id,"version":reopened_version,"key":"g",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let pending = server.response_with_id(6);
+    assert!(pending["error"].is_null(), "{pending}");
+    let pending_render = recv_opened(&mut server, &reopened_id);
+    let pending_version = pending_render["params"]["version"].as_u64().unwrap();
+    server.send(json!({"jsonrpc":"2.0","id":7,"method":"view/key",
+        "params":{"viewId":reopened_id,"version":pending_version,"key":"$",
+            "editorMode":"normal","cursor":{"line":0,"column":0}}}));
+    let log = server.response_with_id(7);
+    assert!(log["error"].is_null(), "{log}");
+    let log_id = pushed_view_id(&log, "process-log");
+    let log_render = recv_opened(&mut server, &log_id);
+    let lines: Vec<String> = serde_json::from_value(log_render["params"]["text"].clone()).unwrap();
+    assert!(lines[0].starts_with("Process log ("), "{lines:?}");
+    assert!(
+        !gate.is_released(),
+        "process log opened while status Git is held"
+    );
+
+    gate.release();
+    shutdown_and_exit(&mut server);
+    assert!(server.finish(Duration::from_secs(10)).success());
+}
+
 #[cfg(unix)]
 fn status_open_held_git(acknowledge: bool) {
     magit_lsp_test_support::cargo_server_binary!();
