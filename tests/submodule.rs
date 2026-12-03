@@ -6,8 +6,9 @@ use magit_lsp_test_support as common;
 use common::*;
 use magit_lsp::config::Profile;
 use magit_lsp::git::{GitRepo, NetworkOutcome};
-use magit_lsp::protocol::{Cursor, Effect, MessageLevel};
+use magit_lsp::protocol::{Cursor, Effect, MessageLevel, PromptValue, ViewInvokeParams};
 use magit_lsp::runner;
+use magit_lsp::session::{Execution, InvokeResult};
 use std::path::{Path, PathBuf};
 
 /// Create a small origin repository to add as a submodule.
@@ -73,6 +74,45 @@ fn superproject_state(fixture: &RepoFixture) -> (String, String) {
         fixture.git(&["rev-parse", "HEAD"]),
         fixture.git(&["status", "--porcelain=v2"]),
     )
+}
+
+/// Start `command` at `cursor` and answer each prompt in order, returning the
+/// final result. The first step must be a prompt, so the test proves that a
+/// destructive action asked before mutating.
+fn invoke_answering(
+    test: &mut TestSession,
+    command: &str,
+    cursor: Option<Cursor>,
+    answers: Vec<Option<PromptValue>>,
+) -> InvokeResult {
+    let started = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: command.to_string(),
+            version: Some(test.version()),
+            cursor,
+            selection: None,
+            args: None,
+        })
+        .expect("start invoke");
+    let Execution::Prompt(mut prompt) = started else {
+        panic!("{command} did not prompt: {started:?}");
+    };
+    let mut execution = Execution::Prompt(prompt.clone());
+    for answer in answers {
+        execution = test
+            .session
+            .resume_prompt(&prompt.prompt_id, answer)
+            .expect("resume prompt");
+        if let Execution::Prompt(ref next) = execution {
+            prompt = next.clone();
+        }
+    }
+    match execution {
+        Execution::Done(result) => result,
+        other => panic!("{command} did not finish after the prompts: {other:?}"),
+    }
 }
 
 #[test]
@@ -476,5 +516,249 @@ fn fetch_and_populate_forward_menu_switches_as_git_arguments() {
         superproject_state(&tmp),
         before,
         "fetch and populate must leave unrelated superproject state alone"
+    );
+}
+
+#[test]
+fn submodule_add_refuses_an_invalid_url_or_path_before_mutating() {
+    let origin_parent = tempfile::TempDir::new().expect("origin parent");
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", "base\n")])
+        .build();
+    let origin = origin_repo(origin_parent.path());
+    let origin = origin.to_str().expect("origin path").to_string();
+    let before = superproject_state(&tmp);
+
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    for (path, url) in [
+        ("--escape".to_string(), origin.clone()),
+        ("vendor/bad".to_string(), "--upload-pack".to_string()),
+    ] {
+        test.ui()
+            .reply_text(Some(path.clone()))
+            .reply_text(Some(url.clone()));
+        let result = test.invoke_ui("submodule.add");
+        let (text, hint) = result
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Message {
+                    level: MessageLevel::Warn,
+                    text,
+                    hint,
+                    ..
+                } => Some((text, hint)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("submodule.add must refuse {path:?}: {:?}", result.effects));
+        assert!(
+            text.contains("cannot begin with '-'"),
+            "{path:?} refusal summary: {text}"
+        );
+        assert!(hint.is_some(), "refusal carries a hint: {hint:?}");
+        assert!(
+            module_rows(&test).is_empty(),
+            "no module is registered after a refusal: {path:?}"
+        );
+        assert!(
+            !tmp.path().join(".gitmodules").exists(),
+            "a refusal must not write .gitmodules: {path:?}"
+        );
+        assert_eq!(
+            superproject_state(&tmp),
+            before,
+            "a refusal must leave the worktree state unchanged: {path:?}"
+        );
+    }
+}
+
+#[test]
+fn submodule_add_registers_the_module_and_refreshes_the_modules_section() {
+    let origin_parent = tempfile::TempDir::new().expect("origin parent");
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", "base\n")])
+        .build();
+    let origin = origin_repo(origin_parent.path());
+    let origin = origin.to_str().expect("origin path").to_string();
+    // An existing clone lets `git submodule add` register the module without a
+    // protected file-protocol fetch, which local-path URLs cannot use.
+    tmp.git(&["clone", "-q", &origin, "vendor/lib"]);
+
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    test.ui()
+        .reply_text(Some("vendor/lib".to_string()))
+        .reply_text(Some(origin.clone()));
+    let result = test.invoke_ui("submodule.add");
+
+    assert!(
+        message_texts(&result.effects).contains(&"Added submodule vendor/lib"),
+        "{:?}",
+        result.effects
+    );
+    assert!(
+        result.render.is_some(),
+        "a clean add refreshes the status view"
+    );
+    assert_eq!(
+        module_rows(&test),
+        vec![("vendor/lib".to_string(), "clean".to_string())],
+        "the refreshed Modules section lists the new module"
+    );
+    assert!(
+        tmp.path().join(".gitmodules").is_file(),
+        "the registration is written to .gitmodules"
+    );
+    assert_eq!(
+        tmp.git(&["config", "--get", "submodule.vendor/lib.url"]),
+        format!("{origin}\n"),
+        "the URL is recorded for the new module"
+    );
+}
+
+#[test]
+fn submodule_unpopulate_prompts_and_cancellation_preserves_the_worktree() {
+    let origin_parent = tempfile::TempDir::new().expect("origin parent");
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", "base\n")])
+        .build();
+    let origin = origin_repo(origin_parent.path());
+    add_submodule(&tmp, &origin, "vendor/lib");
+    let worktree = tmp.path().join("vendor/lib");
+    let before = superproject_state(&tmp);
+
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let cursor = module_row(&test, "vendor/lib");
+
+    let cancelled = invoke_answering(
+        &mut test,
+        "submodule.unpopulate",
+        Some(cursor),
+        vec![Some(PromptValue::Bool(false))],
+    );
+    assert!(
+        message_texts(&cancelled.effects)
+            .iter()
+            .any(|message| message.contains("cancelled")),
+        "cancellation is reported: {:?}",
+        cancelled.effects
+    );
+    assert!(
+        worktree.join(".git").exists() || worktree.is_dir(),
+        "cancelled unpopulate keeps the module worktree"
+    );
+    assert_eq!(
+        module_rows(&test),
+        vec![("vendor/lib".to_string(), "clean".to_string())],
+        "cancelled unpopulate keeps the module row"
+    );
+    assert_eq!(
+        superproject_state(&tmp),
+        before,
+        "cancelled unpopulate leaves the superproject unchanged"
+    );
+
+    let confirmed = invoke_answering(
+        &mut test,
+        "submodule.unpopulate",
+        Some(cursor),
+        vec![Some(PromptValue::Bool(true))],
+    );
+    assert!(
+        message_texts(&confirmed.effects).contains(&"Unpopulated submodule vendor/lib"),
+        "{:?}",
+        confirmed.effects
+    );
+    assert!(
+        confirmed.render.is_some(),
+        "a confirmed unpopulate refreshes the status view"
+    );
+    assert_eq!(
+        module_rows(&test),
+        vec![("vendor/lib".to_string(), "uninitialized".to_string())],
+        "the refreshed Modules section reports the module as uninitialized"
+    );
+    assert!(
+        !worktree.join("lib.txt").exists(),
+        "the confirmed unpopulate removes the module's files"
+    );
+}
+
+#[test]
+fn submodule_remove_prompts_and_cancellation_preserves_the_worktree() {
+    let origin_parent = tempfile::TempDir::new().expect("origin parent");
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", "base\n")])
+        .build();
+    let origin = origin_repo(origin_parent.path());
+    add_submodule(&tmp, &origin, "vendor/lib");
+    let worktree = tmp.path().join("vendor/lib");
+    let before = superproject_state(&tmp);
+
+    let (mut test, _) = TestSession::open_status_at(&tmp, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let cursor = module_row(&test, "vendor/lib");
+
+    let cancelled = invoke_answering(
+        &mut test,
+        "submodule.remove",
+        Some(cursor),
+        vec![Some(PromptValue::Bool(false))],
+    );
+    assert!(
+        message_texts(&cancelled.effects)
+            .iter()
+            .any(|message| message.contains("cancelled")),
+        "cancellation is reported: {:?}",
+        cancelled.effects
+    );
+    assert!(
+        worktree.is_dir(),
+        "cancelled removal keeps the module worktree"
+    );
+    assert_eq!(
+        module_rows(&test),
+        vec![("vendor/lib".to_string(), "clean".to_string())],
+        "cancelled removal keeps the module row"
+    );
+    assert_eq!(
+        superproject_state(&tmp),
+        before,
+        "cancelled removal leaves the superproject unchanged"
+    );
+
+    let confirmed = invoke_answering(
+        &mut test,
+        "submodule.remove",
+        Some(cursor),
+        vec![Some(PromptValue::Bool(true))],
+    );
+    assert!(
+        message_texts(&confirmed.effects).contains(&"Removed submodule vendor/lib"),
+        "{:?}",
+        confirmed.effects
+    );
+    assert!(
+        confirmed.render.is_some(),
+        "a confirmed removal refreshes the status view"
+    );
+    assert!(
+        module_rows(&test).is_empty(),
+        "the refreshed Modules section drops the removed module: {:?}",
+        module_rows(&test)
+    );
+    assert!(
+        !worktree.exists(),
+        "the confirmed removal deletes the module worktree"
+    );
+    assert!(
+        !tmp.path().join(".gitmodules").is_file()
+            || std::fs::read_to_string(tmp.path().join(".gitmodules"))
+                .expect(".gitmodules")
+                .trim()
+                .is_empty(),
+        "the removed module is gone from .gitmodules"
     );
 }

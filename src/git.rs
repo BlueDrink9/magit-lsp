@@ -1532,6 +1532,86 @@ impl GitRepo {
         )
     }
 
+    /// Add the repository at `url` as a submodule at `path`, forwarding
+    /// `switches` such as `--force` as Git arguments.
+    ///
+    /// `url` and `path` are validated before `git submodule add` starts, so an
+    /// option-like or escaping value is a readable refusal instead of a
+    /// different Git operation. A Git failure, such as an unreachable URL or an
+    /// occupied path, is a refusal carrying a hint.
+    pub fn submodule_add(
+        &self,
+        url: &str,
+        path: &str,
+        switches: &[&str],
+    ) -> Result<NetworkOutcome> {
+        if let Err(error) = Self::validate_submodule_url(url) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the submodule URL, then try again.",
+            )));
+        }
+        if let Err(error) = Self::validate_submodule_path(path) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the submodule path, then try again.",
+            )));
+        }
+        self.classify_operation(
+            || {
+                let mut args = vec!["submodule", "add"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", url, path]);
+                self.run(&args).map(|_| ())
+            },
+            "Check the submodule URL and path, then try again.",
+        )
+    }
+
+    /// Register the configured submodule at `path` in `.git/config` through
+    /// `git submodule init`.
+    ///
+    /// The path is validated at the boundary so an option-like value cannot
+    /// select a different Git operation.
+    pub fn submodule_register(&self, path: &str) -> Result<()> {
+        Self::validate_submodule_path(path)?;
+        self.run(&["submodule", "init", "--", path]).map(|_| ())
+    }
+
+    /// Deinitialize the submodule at `path`, removing its worktree through
+    /// `git submodule deinit`; `force` discards local modifications.
+    ///
+    /// The path is validated before the deinit starts; a Git failure is a
+    /// refusal unless it left a paused conflict.
+    pub fn submodule_unpopulate(&self, path: &str, force: bool) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "deinit"];
+                if force {
+                    args.push("--force");
+                }
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Remove the submodule at `path` from the worktree, index and `.gitmodules`
+    /// through `git rm`.
+    ///
+    /// The removal is forced once the caller has confirmed or selected `--force`;
+    /// the path is validated first, and a Git failure is a refusal unless it
+    /// left a paused conflict.
+    pub fn submodule_remove(&self, path: &str) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || self.run(&["rm", "--force", "--", path]).map(|_| ()),
+        )
+    }
+
     /// Run one path-targeted submodule operation through the shared conflict seam.
     ///
     /// `path` is validated before `operation` runs, so option-like, absolute or
@@ -1552,6 +1632,15 @@ impl GitRepo {
             )));
         }
         self.classify_operation(operation, refusal_hint)
+    }
+
+    /// Validate a submodule URL at the boundary: non-empty and not option-like.
+    fn validate_submodule_url(url: &str) -> Result<()> {
+        Self::reject_option_like("submodule URL", url)?;
+        if url.trim().is_empty() {
+            return Err(Error::new("invalid submodule URL: enter a non-empty URL"));
+        }
+        Ok(())
     }
 
     /// Validate a submodule path at the boundary: non-empty, relative, without

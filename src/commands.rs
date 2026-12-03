@@ -580,6 +580,30 @@ pub enum PromptAction {
     ResetKeep,
     /// Run the answered whitespace-separated git arguments in the repository root.
     RunCommand,
+    /// Ask for the path of a new submodule, then its URL.
+    SubmoduleAdd {
+        /// Git switches resolved from the submodule menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Add the submodule at the answered path from this URL.
+    SubmoduleAddUrl {
+        /// The repository-relative path answered at the previous prompt.
+        path: String,
+        /// Git switches resolved from the submodule menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Confirm removing the submodule at point from the worktree and index.
+    SubmoduleRemoveConfirm {
+        /// The repository-relative path of the module under the cursor.
+        path: String,
+    },
+    /// Confirm deinitializing the submodule at point, keeping its configuration.
+    SubmoduleUnpopulateConfirm {
+        /// The repository-relative path of the module under the cursor.
+        path: String,
+        /// Whether the menu selected `--force`; a prompt only opens without it.
+        force: bool,
+    },
 }
 
 /// Notes operation selected before asking for its explicit commit target.
@@ -1723,6 +1747,44 @@ pub fn resume_prompt(
                 format!("Reset to {label} (hard)"),
             )
         }
+        PromptAction::SubmoduleAdd { switches } => {
+            let Some(path) = prompt_text(answer) else {
+                ctx.info("Submodule add cancelled");
+                return Ok(CommandOutcome::default());
+            };
+            Ok(CommandOutcome {
+                prompt: Some((
+                    branch_name_prompt(&format!("URL for submodule {path}"), "", "URL"),
+                    PromptAction::SubmoduleAddUrl { path, switches },
+                )),
+                ..Default::default()
+            })
+        }
+        PromptAction::SubmoduleAddUrl { path, switches } => {
+            let Some(url) = prompt_text(answer) else {
+                ctx.info("Submodule add cancelled");
+                return Ok(CommandOutcome::default());
+            };
+            let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_add(&url, &path, &switches)?;
+            report_merge_outcome(ctx, outcome, format!("Added submodule {path}"))
+        }
+        PromptAction::SubmoduleRemoveConfirm { path } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                ctx.info(format!("Removal of submodule {path} cancelled"));
+                return Ok(CommandOutcome::default());
+            }
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_remove(&path)?;
+            report_merge_outcome(ctx, outcome, format!("Removed submodule {path}"))
+        }
+        PromptAction::SubmoduleUnpopulateConfirm { path, force } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                ctx.info(format!("Unpopulating submodule {path} cancelled"));
+                return Ok(CommandOutcome::default());
+            }
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_unpopulate(&path, force)?;
+            report_merge_outcome(ctx, outcome, format!("Unpopulated submodule {path}"))
+        }
     }
 }
 
@@ -2393,6 +2455,10 @@ fn build() -> Registry {
         command! { id: "submodule.update", scope: Scope::MenuAction, doc: "Update a submodule to its recorded commit", status: CommandStatus::Implemented, run: submodule_update, effects: &[] },
         command! { id: "submodule.synchronize", scope: Scope::MenuAction, doc: "Synchronize a submodule's URL", status: CommandStatus::Implemented, run: submodule_synchronize, effects: &[] },
         command! { id: "submodule.fetch", scope: Scope::MenuAction, doc: "Fetch every populated submodule", status: CommandStatus::Implemented, run: submodule_fetch, effects: &[] },
+        command! { id: "submodule.add", scope: Scope::MenuAction, doc: "Add a submodule", status: CommandStatus::Implemented, run: submodule_add, effects: &[] },
+        command! { id: "submodule.register", scope: Scope::MenuAction, doc: "Register a configured submodule", status: CommandStatus::Implemented, run: submodule_register, effects: &[] },
+        command! { id: "submodule.unpopulate", scope: Scope::MenuAction, doc: "Deinitialize a submodule", status: CommandStatus::Implemented, run: submodule_unpopulate, effects: &[] },
+        command! { id: "submodule.remove", scope: Scope::MenuAction, doc: "Remove a submodule", status: CommandStatus::Implemented, run: submodule_remove, effects: &[] },
         menu("open.worktree", "Open the worktree menu", open_worktree),
         menu("open.ignore", "Open the ignore menu", open_ignore),
         menu("open.notes", "Open the Notes menu", open_notes),
@@ -5456,6 +5522,12 @@ const SUBMODULE_UPDATE_SWITCHES: &[(&'static str, &'static str)] = &[
 /// The only submodule menu switch `git submodule sync` and `foreach` accept.
 const SUBMODULE_RECURSIVE_SWITCHES: &[(&'static str, &'static str)] = &[("-r", "--recursive")];
 
+/// Submodule menu switches `git submodule add` accepts, mapped to Git flags.
+const SUBMODULE_ADD_SWITCHES: &[(&'static str, &'static str)] = &[("-f", "--force")];
+
+/// The destructive submodule actions' `--force` switch.
+const SUBMODULE_FORCE_SWITCHES: &[(&'static str, &'static str)] = &[("-f", "--force")];
+
 /// Update the module at point to the commit the superproject records.
 fn submodule_update(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     let Some(path) = submodule_at_point(ctx) else {
@@ -5504,6 +5576,84 @@ fn submodule_fetch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     };
     let outcome = GitRepo::open(ctx.repo_path)?.submodule_fetch(&switches)?;
     report_merge_outcome(ctx, outcome, "Fetched modules".to_string())
+}
+
+/// Add a new submodule, asking for its path and URL before mutating anything.
+fn submodule_add(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = submodule_switches(ctx, "submodule.add", SUBMODULE_ADD_SWITCHES)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let switches = switches.into_iter().map(str::to_string).collect();
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Submodule path", "", "Path"),
+            PromptAction::SubmoduleAdd { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Register the configured module at point in `.git/config`.
+fn submodule_register(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(_switches) = submodule_switches(ctx, "submodule.register", &[])? else {
+        return Ok(CommandOutcome::default());
+    };
+    let result = GitRepo::open(ctx.repo_path)?.submodule_register(&path);
+    report_git_result(ctx, result, format!("Registered submodule {path}"))
+}
+
+/// Deinitialize the module at point after confirmation or `--force`.
+fn submodule_unpopulate(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.unpopulate", SUBMODULE_FORCE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let force = switches.contains(&"--force");
+    if force {
+        let outcome = GitRepo::open(ctx.repo_path)?.submodule_unpopulate(&path, true)?;
+        return report_merge_outcome(ctx, outcome, format!("Unpopulated submodule {path}"));
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            head_commit_prompt(
+                &format!("Unpopulate submodule '{path}'?"),
+                Some("This removes the submodule worktree but keeps its configuration."),
+            ),
+            PromptAction::SubmoduleUnpopulateConfirm { path, force },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Remove the module at point after confirmation or `--force`.
+fn submodule_remove(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.remove", SUBMODULE_FORCE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    if switches.contains(&"--force") {
+        let outcome = GitRepo::open(ctx.repo_path)?.submodule_remove(&path)?;
+        return report_merge_outcome(ctx, outcome, format!("Removed submodule {path}"));
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            head_commit_prompt(
+                &format!("Remove submodule '{path}'?"),
+                Some("This deletes the submodule worktree, its index entry and its .gitmodules section."),
+            ),
+            PromptAction::SubmoduleRemoveConfirm { path },
+        )),
+        ..Default::default()
+    })
 }
 
 /// The repository-relative path of the module row under the cursor, resolved
