@@ -25,7 +25,7 @@ pub enum Resolution {
     None,
 }
 
-/// Resolve a document using explicit path, workspace roots, then document ancestry.
+/// Resolve a document using explicit path, document ancestry, then workspace roots.
 pub fn resolve(
     explicit: Option<&Path>,
     workspaces: &[PathBuf],
@@ -38,6 +38,11 @@ pub fn resolve(
             .map(repository)
             .map_or(Resolution::None, Resolution::Resolved);
     }
+    if let Some(path) = document {
+        if let Some(repo) = GitRepo::discover(path).ok().flatten().map(repository) {
+            return Resolution::Resolved(repo);
+        }
+    }
     let workspace_candidates = unique(
         workspaces
             .iter()
@@ -48,11 +53,6 @@ pub fn resolve(
     }
     if workspace_candidates.len() > 1 {
         return Resolution::Choose(workspace_candidates);
-    }
-    if let Some(path) = document {
-        if let Some(repo) = GitRepo::discover(path).ok().flatten().map(repository) {
-            return Resolution::Resolved(repo);
-        }
     }
     Resolution::None
 }

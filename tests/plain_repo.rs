@@ -80,6 +80,35 @@ fn resolves_none_workspace_document_nested_alias_and_linked_worktree_without_gue
 }
 
 #[test]
+fn document_ancestry_wins_over_workspace_and_falls_back_to_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    repo(&a);
+    repo(&b);
+
+    // A1: a buffer inside repo B attaches to B even when the workspace root is repo A.
+    assert!(matches!(
+        resolve(None, std::slice::from_ref(&a), Some(&b.join("document.txt"))),
+        Resolution::Resolved(repo) if magit_lsp::path::same_object(&repo.root, &b).unwrap()
+    ));
+
+    // A2: a buffer inside one of several workspace repos resolves to that repo, not `Choose`.
+    assert!(matches!(
+        resolve(None, &[a.clone(), b.clone()], Some(&b.join("document.txt"))),
+        Resolution::Resolved(repo) if magit_lsp::path::same_object(&repo.root, &b).unwrap()
+    ));
+
+    // A3: a buffer outside every repo still falls back to the single workspace repo.
+    let plain = temp.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    assert!(matches!(
+        resolve(None, std::slice::from_ref(&a), Some(&plain.join("document.txt"))),
+        Resolution::Resolved(repo) if magit_lsp::path::same_object(&repo.root, &a).unwrap()
+    ));
+}
+
+#[test]
 fn real_binary_accepts_workspace_file_uri_and_preserves_explicit_rich_open() {
     magit_lsp_test_support::cargo_server_binary!();
     let temp = tempfile::tempdir().unwrap();
