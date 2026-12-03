@@ -2216,7 +2216,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Done: `f1b4322`
   - Verified: `make test-rust FILTER="--test patch_apply"` @ f1b4322 → exit 0 (4 passed); `make test-rust FILTER="--test parity"` → ok; `make registry-docs-generate` flipped both `patch.apply-plain` rows (generated commit `5602585`).
   - Planning hint (2026-11-22): inspect the existing safe-apply path before deciding whether `--check` refusal suffices or a persistent conflicted workflow requires T074 (no T074 hard dependency is currently verified). Research the reachable conflict/status/continue/abort path before sharing primitives; distinguish apply clean success from refusal and conflicted result, preserving bytes/state/cancellation. No production mechanism is prescribed here.
-- [ ] **T086 — am-state.**
+- [x] **T086 — am-state.**
+  - Done: ffe7a60
+  - Verified: A3 temporary clean-marker test in `tests/rebase_state.rs` via `make test-rust FILTER="--test rebase_state"` @ 04b08c6 → `Am { conflicted: false }`, `rebase_state()` None; temporary test removed before commit.
 - [ ] **T087 — bisect-state.**
 - [ ] **T088 — multi-repo-identity.**
 - [ ] **T089 — worktree-operations.**
