@@ -517,6 +517,13 @@ pub struct AmState {
     pub conflicted: bool,
 }
 
+/// Git workflow state relevant to an active `git bisect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BisectState {
+    /// Whether the worktree has unresolved conflicts.
+    pub conflicted: bool,
+}
+
 /// The paused Git operation that owns the worktree and its conflict state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictState {
@@ -1168,6 +1175,37 @@ impl GitRepo {
     fn am_in_progress(&self) -> bool {
         let apply_dir = self.git_dir.join("rebase-apply");
         apply_dir.is_dir() && !apply_dir.join("rebasing").exists()
+    }
+
+    /// Detect an active `git bisect` workflow in this worktree.
+    ///
+    /// Bisect is a persistent workflow mode rather than a paused operation:
+    /// it leaves `BISECT_LOG` in the Git directory until `git bisect reset`.
+    pub fn bisect_state(&self) -> Result<Option<BisectState>> {
+        if !self.bisect_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(BisectState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active `git bisect` workflow from a render-time status listing.
+    ///
+    /// The marker is inspected on disk; the conflict flag comes from the parsed
+    /// porcelain records so one listing serves the detector.
+    pub fn bisect_state_from_status(&self, status: &Status) -> Result<Option<BisectState>> {
+        if !self.bisect_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(BisectState {
+            conflicted: status.has_conflicts(),
+        }))
+    }
+
+    /// Whether a `git bisect` workflow currently owns this worktree.
+    fn bisect_in_progress(&self) -> bool {
+        self.git_dir.join("BISECT_LOG").exists()
     }
 
     /// The paused rebase, merge, cherry-pick, revert or `git am` apply that

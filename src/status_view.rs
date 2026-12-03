@@ -4,8 +4,8 @@
 //! only replace buffer lines and never compose the view themselves.
 
 use crate::git::{
-    AmState, CherryPickState, ConflictState, FileEntry, GitRepo, MergeState, RebaseState,
-    RenameOrigins, RevertState, StashEntry, Status, StatusCommit,
+    AmState, BisectState, CherryPickState, ConflictState, FileEntry, GitRepo, MergeState,
+    RebaseState, RenameOrigins, RevertState, StashEntry, Status, StatusCommit,
 };
 use crate::patch::Hunk;
 use crate::tree::{
@@ -123,6 +123,7 @@ enum StatusState {
     Ready {
         status: Status,
         paused: Option<ConflictState>,
+        bisect: Option<BisectState>,
     },
 }
 
@@ -131,6 +132,7 @@ pub struct FreshStatus {
     generation: u64,
     status: Status,
     paused: Option<ConflictState>,
+    bisect: Option<BisectState>,
     /// Rename origins for this status read, scanned once per side.
     renames: RenameMaps,
 }
@@ -308,6 +310,7 @@ impl StatusView {
         );
         let rebase_started = std::time::Instant::now();
         let paused = repo.paused_state_from_status(&status)?;
+        let bisect = repo.bisect_state_from_status(&status)?;
         crate::runner::trace_current(
             "phase_rebase_state",
             serde_json::json!({ "duration_ms": rebase_started.elapsed().as_secs_f64() * 1000.0 }),
@@ -316,6 +319,7 @@ impl StatusView {
             generation,
             status,
             paused,
+            bisect,
             renames: RenameMaps::default(),
         })
     }
@@ -328,6 +332,7 @@ impl StatusView {
         self.state = StatusState::Ready {
             status: fresh.status,
             paused: fresh.paused,
+            bisect: fresh.bisect,
         };
         // Each install starts a new snapshot: drop hunks loaded for the old
         // Git state so the next render reloads them from the current one.
@@ -499,7 +504,12 @@ impl StatusView {
                 .push(Node::new("status:error", NodeKind::Message, message, 0));
             return tree;
         }
-        let StatusState::Ready { status, paused } = &self.state else {
+        let StatusState::Ready {
+            status,
+            paused,
+            bisect,
+        } = &self.state
+        else {
             let branch = match &self.state {
                 StatusState::Loading { branch } => branch.clone(),
                 _ => None,
@@ -581,6 +591,7 @@ impl StatusView {
             },
         );
         add_paused(&mut tree, *paused);
+        add_bisect(&mut tree, *bisect);
         tree
     }
 
@@ -1295,6 +1306,30 @@ fn add_paused(tree: &mut Tree, paused: Option<ConflictState>) {
     tree.line_nodes.push(LineNode::new(id, NodeKind::Section));
     let mut section = Node::new(id, NodeKind::Section, label, line);
     section.section = Some(label.to_lowercase());
+    tree.nodes.push(section);
+}
+
+/// Add the section for an active `git bisect` workflow.
+///
+/// Bisect is a persistent workflow mode rather than a paused operation, so it
+/// renders its own section beside the paused owner instead of through
+/// `add_paused`.
+fn add_bisect(tree: &mut Tree, bisect: Option<BisectState>) {
+    let Some(bisect) = bisect else {
+        return;
+    };
+    let id = "section:bisect";
+    let label = "Bisecting";
+    let line = tree.lines.len();
+    let text = if bisect.conflicted {
+        format!("{label} (conflicted)")
+    } else {
+        format!("{label} (active)")
+    };
+    tree.lines.push(text);
+    tree.line_nodes.push(LineNode::new(id, NodeKind::Section));
+    let mut section = Node::new(id, NodeKind::Section, label, line);
+    section.section = Some("bisect".to_string());
     tree.nodes.push(section);
 }
 

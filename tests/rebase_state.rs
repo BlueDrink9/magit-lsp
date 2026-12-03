@@ -4,7 +4,8 @@ use common::{git, write};
 use common::{message_texts, RepoFixture, TestSession, WIDE_VIEWPORT};
 use magit_lsp::config::Profile;
 use magit_lsp::git::{
-    AmState, CherryPickState, ConflictState, GitRepo, MergeState, RebaseState, RevertState,
+    AmState, BisectState, CherryPickState, ConflictState, GitRepo, MergeState, RebaseState,
+    RevertState,
 };
 use tempfile::TempDir;
 
@@ -264,6 +265,78 @@ fn status_view_surfaces_paused_sequencer_owner_with_conflict_flag() {
     git(am_dir.path(), &["am", "--abort"]);
     am_test.refresh();
     assert!(am_test.tree().node("section:am").is_none());
+}
+
+#[test]
+fn bisect_state_tracks_active_workflow_without_touching_paused_state() {
+    let dir = repo();
+    write(&dir.path().join("file"), "second\n");
+    git(dir.path(), &["commit", "-am", "second"]);
+    write(&dir.path().join("file"), "third\n");
+    git(dir.path(), &["commit", "-am", "third"]);
+    let root = git(dir.path(), &["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_owned();
+    let repo = GitRepo::open(dir.path()).unwrap();
+    assert_eq!(repo.bisect_state().unwrap(), None);
+
+    git(dir.path(), &["bisect", "start"]);
+    git(dir.path(), &["bisect", "bad", "HEAD"]);
+    git(dir.path(), &["bisect", "good", &root]);
+    assert_eq!(
+        repo.bisect_state().unwrap(),
+        Some(BisectState { conflicted: false })
+    );
+    let status = repo.status_listing().unwrap();
+    assert_eq!(
+        repo.bisect_state_from_status(&status).unwrap(),
+        Some(BisectState { conflicted: false })
+    );
+    assert_eq!(repo.paused_state().unwrap(), None);
+    assert_eq!(repo.paused_state_from_status(&status).unwrap(), None);
+
+    git(dir.path(), &["bisect", "reset"]);
+    assert_eq!(repo.bisect_state().unwrap(), None);
+}
+
+#[test]
+fn status_view_surfaces_bisect_section_until_reset() {
+    let dir = repo();
+    write(&dir.path().join("file"), "second\n");
+    git(dir.path(), &["commit", "-am", "second"]);
+    write(&dir.path().join("file"), "third\n");
+    git(dir.path(), &["commit", "-am", "third"]);
+    let root = git(dir.path(), &["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_owned();
+    let mut test = TestSession::new(dir.path().to_string_lossy(), Profile::Standard);
+    test.open_status_view(WIDE_VIEWPORT);
+    assert!(test.tree().node("section:bisect").is_none());
+
+    git(dir.path(), &["bisect", "start"]);
+    git(dir.path(), &["bisect", "bad", "HEAD"]);
+    git(dir.path(), &["bisect", "good", &root]);
+    test.refresh();
+    {
+        let tree = test.tree();
+        let section = tree.node("section:bisect").expect("bisect section");
+        assert_eq!(section.kind, magit_lsp::tree::NodeKind::Section);
+        assert_eq!(section.section.as_deref(), Some("bisect"));
+        assert!(
+            tree.lines[section.start_line].contains("Bisecting"),
+            "bisect section label missing: {}",
+            tree.lines[section.start_line]
+        );
+        assert!(
+            !tree.lines[section.start_line].contains("(conflicted)"),
+            "clean bisect flagged as conflicted: {}",
+            tree.lines[section.start_line]
+        );
+    }
+
+    git(dir.path(), &["bisect", "reset"]);
+    test.refresh();
+    assert!(test.tree().node("section:bisect").is_none());
 }
 
 #[test]
