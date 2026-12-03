@@ -2388,6 +2388,7 @@ fn build() -> Registry {
         menu("open.bisect", "Open the bisect menu", open_bisect),
         menu("open.remote", "Open the remote menu", open_remote),
         menu("open.submodule", "Open the submodule menu", open_submodule),
+        command! { id: "submodule.list", scope: Scope::MenuAction, doc: "List modules", status: CommandStatus::Implemented, run: submodule_list, effects: &[] },
         menu("open.worktree", "Open the worktree menu", open_worktree),
         menu("open.ignore", "Open the ignore menu", open_ignore),
         menu("open.notes", "Open the Notes menu", open_notes),
@@ -5415,6 +5416,24 @@ menu_opener!(open_stash, "stash");
 fn stash_list(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     Ok(CommandOutcome {
         open_view: Some((ViewKind::Other("stash".to_string()), Placement::Main)),
+        ..Default::default()
+    })
+}
+
+/// Refresh the status view so its structured Modules section lists the modules.
+///
+/// The read here distinguishes an empty repository, which reports a message
+/// instead of refreshing to an unchanged status, from a populated one whose
+/// module rows are the structured result.
+fn submodule_list(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let modules = GitRepo::open(ctx.repo_path)?.submodule_list()?;
+    if modules.is_empty() {
+        ctx.info("No submodules");
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        cursor_nodes: vec!["section:modules".to_string()],
         ..Default::default()
     })
 }

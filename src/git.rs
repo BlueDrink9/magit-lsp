@@ -979,6 +979,44 @@ pub struct WorktreeInfo {
     pub locked: Option<String>,
 }
 
+/// The working-tree state `git submodule status` reports for one module.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmoduleState {
+    /// Checked out at the commit recorded in the superproject.
+    Clean,
+    /// Checked out at a different commit than the superproject records.
+    Modified,
+    /// Not checked out; the module directory is empty or absent.
+    Uninitialized,
+    /// Git reports unresolved merge conflicts in the module.
+    Conflicted,
+}
+
+impl SubmoduleState {
+    /// The stable label the status view and list reader display.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Modified => "modified",
+            Self::Uninitialized => "uninitialized",
+            Self::Conflicted => "conflicted",
+        }
+    }
+}
+
+/// One record from `git submodule status`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SubmoduleEntry {
+    /// Repository-relative path of the module, as Git reports it.
+    pub path: String,
+    /// Working-tree state of the module.
+    pub state: SubmoduleState,
+    /// The commit `git submodule status` reports for the module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
 /// A Git repository handle, cheap to clone once discovery resolved its identities.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
@@ -1400,6 +1438,36 @@ impl GitRepo {
     pub fn list_worktrees(&self) -> Result<Vec<WorktreeInfo>> {
         let output = self.run(&["worktree", "list", "--porcelain"])?;
         Ok(parse_worktree_porcelain(&output))
+    }
+
+    /// Every configured submodule and its working-tree state.
+    ///
+    /// Reads `git submodule status` only: it initializes and updates nothing,
+    /// and takes no index lock, so a display read cannot mutate the repository.
+    pub fn submodule_list(&self) -> Result<Vec<SubmoduleEntry>> {
+        let output = self.run(&["--no-optional-locks", "submodule", "status"])?;
+        Ok(parse_submodule_status(&output))
+    }
+
+    /// One configured submodule's state, identified by its repository-relative path.
+    ///
+    /// The path is validated at the boundary before it selects a record, so a
+    /// caller can never turn the lookup into a different Git operation.
+    pub fn submodule_status(&self, path: &str) -> Result<Option<SubmoduleEntry>> {
+        Self::reject_option_like("submodule path", path)?;
+        let candidate = Path::new(path);
+        if path.is_empty()
+            || candidate.is_absolute()
+            || candidate
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(Error::new(format!("invalid submodule path: {path}")));
+        }
+        Ok(self
+            .submodule_list()?
+            .into_iter()
+            .find(|entry| entry.path == path))
     }
 
     /// Create branch `new` at `startpoint` without switching to it.
@@ -4719,6 +4787,41 @@ fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeInfo> {
     }
     entries.extend(current);
     entries
+}
+
+/// Parse `git submodule status` into one record per line.
+///
+/// The first column is the state marker (` `, `+`, `-` or `U`), immediately
+/// followed by the reported commit, a space and the module path. Git appends
+/// ` (<describe>)` to the path when it can describe the commit; that suffix is
+/// stripped, and the path itself may contain spaces.
+fn parse_submodule_status(output: &str) -> Vec<SubmoduleEntry> {
+    output.lines().filter_map(parse_submodule_line).collect()
+}
+
+/// Parse one `git submodule status` line, skipping a malformed record.
+fn parse_submodule_line(line: &str) -> Option<SubmoduleEntry> {
+    let mut chars = line.chars();
+    let state = match chars.next()? {
+        ' ' => SubmoduleState::Clean,
+        '+' => SubmoduleState::Modified,
+        '-' => SubmoduleState::Uninitialized,
+        'U' => SubmoduleState::Conflicted,
+        _ => return None,
+    };
+    let (head, tail) = chars.as_str().split_once(' ')?;
+    let path = match tail.rfind(" (") {
+        Some(open) if tail.ends_with(')') => &tail[..open],
+        _ => tail,
+    };
+    if head.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(SubmoduleEntry {
+        path: path.to_string(),
+        state,
+        head: Some(head.to_string()),
+    })
 }
 
 /// Unescape Git's C-style quoted path, leaving an unquoted value untouched.
