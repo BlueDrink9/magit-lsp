@@ -340,7 +340,10 @@ impl Session {
     }
 
     /// Build the pick request for a ref or remote menu option.
-    fn option_pick(
+    ///
+    /// Ref items keep their short name as `id` and `label` and are grouped by
+    /// the namespace of their full ref name; remote names stay ungrouped.
+    pub fn option_pick(
         &self,
         key: &str,
         label: &str,
@@ -348,20 +351,29 @@ impl Session {
         reader: Reader,
     ) -> Result<ViewPickParams> {
         let repo = GitRepo::open(&self.repo_path)?;
-        let names = match reader {
-            Reader::Remote => repo.remote_names()?,
-            _ => repo.ref_names()?,
+        let items = if matches!(reader, Reader::Remote) {
+            repo.remote_names()?
+                .into_iter()
+                .map(|name| PickItem {
+                    id: name.clone(),
+                    label: name,
+                    description: None,
+                    detail: None,
+                    group: None,
+                })
+                .collect()
+        } else {
+            repo.ref_details()?
+                .into_iter()
+                .map(|entry| PickItem {
+                    id: entry.name.clone(),
+                    label: entry.name,
+                    description: None,
+                    detail: None,
+                    group: Some(ref_group(&entry.full_name)),
+                })
+                .collect()
         };
-        let items = names
-            .into_iter()
-            .map(|name| PickItem {
-                id: name.clone(),
-                label: name,
-                description: None,
-                detail: None,
-                group: None,
-            })
-            .collect();
         Ok(ViewPickParams {
             pick_id: String::new(),
             purpose: format!("option:{key}"),
@@ -861,4 +873,10 @@ impl Session {
         self.publish();
         Ok(Execution::Prompt(request))
     }
+}
+
+/// The namespace label of a full ref name, e.g. `refs/heads/main` → `heads`.
+fn ref_group(full_name: &str) -> String {
+    let rest = full_name.strip_prefix("refs/").unwrap_or(full_name);
+    rest.split('/').next().unwrap_or(rest).to_string()
 }
