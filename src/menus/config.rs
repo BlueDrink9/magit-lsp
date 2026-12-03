@@ -1,17 +1,32 @@
 //! The configuration menu (git config identity and repository defaults).
 
 use super::*;
+use crate::config::Config;
 use crate::git::{ConfigScope, GitRepo};
 use crate::menu::{Item, Menu};
 
-/// Base labels of the settings rows, keyed by menu key. [`annotate`] rebuilds
-/// each label from these so annotating twice never stacks.
+/// Base labels of the Git settings rows, keyed by menu key. [`annotate`]
+/// rebuilds each label from these so annotating twice never stacks.
 fn base_label(key: &str) -> Option<&'static str> {
     match key {
         "n" => Some("Set user.name"),
         "e" => Some("Set user.email"),
         "r" => Some("Set pull.rebase"),
         "p" => Some("Set push.default"),
+        _ => None,
+    }
+}
+
+/// Base labels of the Server rows, keyed by menu key.
+fn server_base_label(key: &str) -> Option<&'static str> {
+    match key {
+        "P" => Some("Set profile"),
+        "c" => Some("Set diff.context"),
+        "v" => Some("Set sections.default_visibility"),
+        "k" => Some("Set status.key_hints"),
+        "m" => Some("Set plain.max_section_lines"),
+        "t" => Some("Set actions.title_style"),
+        "i" => Some("Set pick.max_items"),
         _ => None,
     }
 }
@@ -31,7 +46,7 @@ fn show(explicit: Result<Option<String>, crate::Error>) -> String {
 /// never presented as this repository's setting.
 pub fn annotate(menu: &mut Menu, repo: &GitRepo) {
     for group in &mut menu.groups {
-        if group.title != "Settings" {
+        if group.title != "Git settings" {
             continue;
         }
         for item in &mut group.items {
@@ -81,8 +96,41 @@ pub fn annotate(menu: &mut Menu, repo: &GitRepo) {
     }
 }
 
-/// The configuration menu with Git's configuration scopes and the settings
-/// this view can write.
+/// Render the Server rows with the effective value from the resolved
+/// configuration. This is the value the running server applies, including the
+/// user file, initialization options and a trusted repository file.
+pub fn annotate_server(menu: &mut Menu, config: &Config) {
+    for group in &mut menu.groups {
+        if group.title != "Server" {
+            continue;
+        }
+        for item in &mut group.items {
+            let Item::Action { key, label, .. } = item else {
+                continue;
+            };
+            let Some(base) = server_base_label(key) else {
+                continue;
+            };
+            let setting = match key.as_str() {
+                "P" => "profile",
+                "c" => "diff.context",
+                "v" => "sections.default_visibility",
+                "k" => "status.key_hints",
+                "m" => "plain.max_section_lines",
+                "t" => "actions.title_style",
+                "i" => "pick.max_items",
+                _ => continue,
+            };
+            let Some(value) = crate::config::server_effective_value(config, setting) else {
+                continue;
+            };
+            *label = format!("{base} ({value})");
+        }
+    }
+}
+
+/// The configuration menu with Git's configuration scopes, the Git settings
+/// this view can write, and the server settings it persists to the user config.
 pub fn definition() -> MenuDef {
     MenuDef {
         id: "config",
@@ -99,12 +147,60 @@ pub fn definition() -> MenuDef {
                 ],
             ),
             group(
-                "Settings",
+                "Git settings",
                 vec![
                     action("n", "config.set-user-name", "Set user.name", "-", ""),
                     action("e", "config.set-user-email", "Set user.email", "-", ""),
                     action("r", "config.set-pull-rebase", "Set pull.rebase", "-", ""),
                     action("p", "config.set-push-default", "Set push.default", "-", ""),
+                ],
+            ),
+            group(
+                "Server",
+                vec![
+                    action("P", "config.set-server-profile", "Set profile", "-", ""),
+                    action(
+                        "c",
+                        "config.set-server-diff-context",
+                        "Set diff.context",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "v",
+                        "config.set-server-section-visibility",
+                        "Set sections.default_visibility",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "k",
+                        "config.set-server-key-hints",
+                        "Set status.key_hints",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "m",
+                        "config.set-server-plain-max-lines",
+                        "Set plain.max_section_lines",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "t",
+                        "config.set-server-title-style",
+                        "Set actions.title_style",
+                        "-",
+                        "",
+                    ),
+                    action(
+                        "i",
+                        "config.set-server-pick-max-items",
+                        "Set pick.max_items",
+                        "-",
+                        "",
+                    ),
                 ],
             ),
         ],

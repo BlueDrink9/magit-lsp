@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use toml_edit::{Array, Document, InlineTable, Item, Table, Value as TomlValue};
+use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Table, Value as TomlValue};
 
 /// Environment variable naming the config file when no flag is given.
 pub const CONFIG_ENV: &str = "MAGIT_LSP_CONFIG";
@@ -158,6 +158,15 @@ pub enum StatusOpen {
 }
 
 impl StatusOpen {
+    /// The value as written in config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Open => "open",
+            Self::Collapsed => "collapsed",
+        }
+    }
+
     /// Parse a `sections.default_visibility` value.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -640,6 +649,172 @@ pub fn default_config_path() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
         Some(base.join("magit-lsp").join("config.toml"))
     }
+}
+
+/// The allowlisted user-config settings the config menu can write.
+///
+/// Only keys with a live reader are writable; a key that is parsed but not
+/// applied stays out of this list.
+pub const SERVER_SETTINGS: &[&str] = &[
+    "profile",
+    "diff.context",
+    "sections.default_visibility",
+    "status.key_hints",
+    "plain.max_section_lines",
+    "actions.title_style",
+    "pick.max_items",
+];
+
+/// The effective value of one allowlisted server setting, `unset` for an
+/// absent optional number, or `None` for a setting outside the allowlist.
+pub fn server_effective_value(config: &Config, setting: &str) -> Option<String> {
+    match setting {
+        "profile" => Some(config.profile.as_str().to_owned()),
+        "diff.context" => Some(config.diff.context.to_string()),
+        "sections.default_visibility" => Some(config.status_open().as_str().to_owned()),
+        "status.key_hints" => Some(config.status.key_hints.to_string()),
+        "plain.max_section_lines" => Some(config.plain.max_section_lines.to_string()),
+        "actions.title_style" => Some(config.actions.title_style.as_str().to_owned()),
+        "pick.max_items" => Some(
+            config
+                .pick
+                .max_items
+                .map_or_else(|| "unset".to_string(), |value| value.to_string()),
+        ),
+        _ => None,
+    }
+}
+
+/// Write one allowlisted server setting to the resolved user config file.
+///
+/// `value` is the typed value text; `None` removes the key. The value is
+/// validated with the same parser the loader uses before the file is touched,
+/// and the document is edited with `toml_edit` so comments and unrelated
+/// settings survive. Missing parent directories are created.
+pub fn write_user_option(
+    path: &Path,
+    setting: &str,
+    value: Option<&str>,
+) -> Result<(), ConfigError> {
+    let mut document = match std::fs::read_to_string(path) {
+        Ok(source) => Document::<String>::parse(source)
+            .map_err(|error| ConfigError::new(error.to_string()).at_file(path))?
+            .into_mut(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DocumentMut::new(),
+        Err(error) => return Err(ConfigError::new(error.to_string()).at_file(path)),
+    };
+    let parts: Vec<&str> = setting.split('.').collect();
+    match value {
+        Some(value) => {
+            let item = server_value_item(setting, value)?;
+            set_dotted(document.as_table_mut(), &parts, item)?;
+        }
+        None => {
+            if !SERVER_SETTINGS.contains(&setting) {
+                return Err(ConfigError::new(format!(
+                    "unknown server setting `{setting}`"
+                )));
+            }
+            remove_dotted(document.as_table_mut(), &parts);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| ConfigError::new(error.to_string()).at_file(path))?;
+    }
+    std::fs::write(path, document.to_string())
+        .map_err(|error| ConfigError::new(error.to_string()).at_file(path))
+}
+
+/// Validate and convert one typed server setting value into its TOML item.
+fn server_value_item(setting: &str, raw: &str) -> Result<Item, ConfigError> {
+    let item = match setting {
+        "profile" => Item::Value(TomlValue::from(
+            Profile::parse(raw).map_err(ConfigError::new)?.as_str(),
+        )),
+        "diff.context" => Item::Value(TomlValue::from(i64::from(
+            raw.parse::<u32>()
+                .map_err(|_| ConfigError::new("`diff.context` must be a non-negative integer"))?,
+        ))),
+        "sections.default_visibility" => Item::Value(TomlValue::from(
+            StatusOpen::parse(raw)
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        "`sections.default_visibility` must be `auto`, `open` or `collapsed`",
+                    )
+                })?
+                .as_str(),
+        )),
+        "status.key_hints" => {
+            Item::Value(TomlValue::from(parse_toml_bool(raw).ok_or_else(|| {
+                ConfigError::new("`status.key_hints` must be a boolean")
+            })?))
+        }
+        "plain.max_section_lines" => {
+            let value = raw.parse::<u32>().map_err(|_| {
+                ConfigError::new("`plain.max_section_lines` must be a positive integer")
+            })?;
+            if value == 0 {
+                return Err(ConfigError::new(
+                    "`plain.max_section_lines` must be a positive integer",
+                ));
+            }
+            Item::Value(TomlValue::from(i64::from(value)))
+        }
+        "actions.title_style" => Item::Value(TomlValue::from(
+            TitleStyle::parse(raw).map_err(ConfigError::new)?.as_str(),
+        )),
+        "pick.max_items" => Item::Value(TomlValue::from(i64::from(
+            raw.parse::<u32>()
+                .map_err(|_| ConfigError::new("`pick.max_items` must be a non-negative integer"))?,
+        ))),
+        _ => {
+            return Err(ConfigError::new(format!(
+                "unknown server setting `{setting}`"
+            )))
+        }
+    };
+    Ok(item)
+}
+
+fn parse_toml_bool(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn set_dotted(table: &mut Table, parts: &[&str], item: Item) -> Result<(), ConfigError> {
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(());
+    };
+    if rest.is_empty() {
+        table.insert(first, item);
+        return Ok(());
+    }
+    if !table.contains_key(first) {
+        table.insert(first, Item::Table(Table::new()));
+    }
+    let Some(next) = table.get_mut(first).and_then(Item::as_table_mut) else {
+        return Err(ConfigError::new(format!(
+            "`{first}` must be a table to set this setting"
+        )));
+    };
+    set_dotted(next, rest, item)
+}
+
+fn remove_dotted(table: &mut Table, parts: &[&str]) -> bool {
+    let Some((first, rest)) = parts.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        return table.remove(first).is_some();
+    }
+    table
+        .get_mut(first)
+        .and_then(Item::as_table_mut)
+        .is_some_and(|next| remove_dotted(next, rest))
 }
 
 #[derive(Debug, Default)]

@@ -309,10 +309,29 @@ or `-f` without a path, reports a message and writes nothing.
 | `r` | Set `pull.rebase`: prompt for `true`, `false`, `merges`, `interactive`, or `unset` |
 | `p` | Set `push.default`: prompt for `nothing`, `current`, `upstream`, `simple`, `matching`, or `unset` |
 
-The Settings rows show the repository-local explicit value, `unset` when
+The Git settings rows show the repository-local explicit value, `unset` when
 absent, or `unreadable` when Git fails to read it. Writes go to the chosen
 scope only; a global write leaves the repository-local key unset. Clearing
 uses `git config --unset-all` in that scope.
+
+The separate Server group writes server settings to the resolved user config
+file (never `.git/config` and never a repository `.magit-lsp.toml`). Each row
+shows the effective value the running server applies; type a new value, or
+`unset` to remove the key and fall back to the default.
+
+| Keys | Supported action |
+| --- | --- |
+| `P` | Set `profile`: `standard` or `vim` |
+| `c` | Set `diff.context`: a non-negative integer |
+| `v` | Set `sections.default_visibility`: `auto`, `open`, or `collapsed` |
+| `k` | Set `status.key_hints`: `true` or `false` |
+| `m` | Set `plain.max_section_lines`: a positive integer |
+| `t` | Set `actions.title_style`: `plain`, `mnemonic`, `path`, or `mnemonicPath` |
+| `i` | Set `pick.max_items`: a non-negative integer |
+
+An invalid value reports a message and writes nothing. A successful write
+reloads the configuration and re-renders the menu with the new effective
+values.
 
 ### 5.5 Commit-message scope
 

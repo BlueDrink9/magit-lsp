@@ -6,9 +6,11 @@ use magit_lsp_test_support as common;
 
 use common::*;
 use magit_lsp::commands::{registry, CommandStatus, Scope};
-use magit_lsp::config::Profile;
+use magit_lsp::config::{ConfigService, LoadOptions, Profile};
 use magit_lsp::menu::{Item, Menu, MenuStatus};
 use magit_lsp::view::{Placement, ViewDescriptor, ViewKind, Viewport};
+use std::sync::Arc;
+use tempfile::TempDir;
 
 fn actions(menu: &Menu) -> Vec<&Item> {
     menu.groups
@@ -396,6 +398,13 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
         ("e", "config.set-user-email"),
         ("r", "config.set-pull-rebase"),
         ("p", "config.set-push-default"),
+        ("P", "config.set-server-profile"),
+        ("c", "config.set-server-diff-context"),
+        ("v", "config.set-server-section-visibility"),
+        ("k", "config.set-server-key-hints"),
+        ("m", "config.set-server-plain-max-lines"),
+        ("t", "config.set-server-title-style"),
+        ("i", "config.set-server-pick-max-items"),
     ] {
         reference.push(AuditAction {
             menu: "config".to_string(),
@@ -1097,6 +1106,7 @@ fn collapsed_rebase_menu_expands_and_selects_arguments() {
 
 #[test]
 fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
+    let config_dir = TempDir::new().unwrap();
     for profile in [Profile::Standard, Profile::Vim] {
         let (tmp, _repo) = RepoFixture::new()
             .commit("init", [("f.txt", TEN_LINES)])
@@ -1105,7 +1115,26 @@ fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
         tmp.git(&["config", "--local", "user.email", "ada@example.com"]);
         tmp.git(&["config", "--local", "pull.rebase", "merges"]);
         tmp.git(&["config", "--local", "push.default", "current"]);
+        let config_path = config_dir
+            .path()
+            .join(format!("config-{}.toml", profile.as_str()));
+        std::fs::write(
+            &config_path,
+            format!(
+                "profile = \"{}\"\n[diff]\ncontext = 7\n[sections]\ndefault_visibility = \"collapsed\"\n[status]\nkey_hints = false\n[plain]\nmax_section_lines = 120\n[actions]\ntitle_style = \"path\"\n[pick]\nmax_items = 9\n",
+                profile.as_str()
+            ),
+        )
+        .unwrap();
+        let service = Arc::new(
+            ConfigService::load(LoadOptions {
+                config_path: Some(config_path),
+                ..Default::default()
+            })
+            .expect("load the user config under test"),
+        );
         let (mut test, _initial) = TestSession::open_status(&tmp, profile);
+        test.session_mut().set_config_service(service);
         test.ack();
 
         let outcome = test.press("e");
@@ -1131,6 +1160,21 @@ fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
             Some(Item::Switch { on: false, .. })
         ));
         assert!(matches!(menu.item("=f"), Some(Item::Option { .. })));
+        let titles: Vec<&str> = menu
+            .groups
+            .iter()
+            .map(|group| group.title.as_str())
+            .collect();
+        assert!(
+            titles.contains(&"Git settings"),
+            "{}: the Git group is named Git settings: {titles:?}",
+            profile.as_str()
+        );
+        assert!(
+            titles.contains(&"Server"),
+            "{}: the Server group is separate: {titles:?}",
+            profile.as_str()
+        );
         for (key, label) in [
             ("n", "Set user.name (Ada Lovelace)"),
             ("e", "Set user.email (ada@example.com)"),
@@ -1138,6 +1182,21 @@ fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
             ("p", "Set push.default (current)"),
         ] {
             let item = menu.item(key).expect("settings row");
+            assert_eq!(item.label(), label, "{}: {key}", profile.as_str());
+        }
+        for (key, label) in [
+            ("P", format!("Set profile ({})", profile.as_str())),
+            ("c", "Set diff.context (7)".to_string()),
+            (
+                "v",
+                "Set sections.default_visibility (collapsed)".to_string(),
+            ),
+            ("k", "Set status.key_hints (false)".to_string()),
+            ("m", "Set plain.max_section_lines (120)".to_string()),
+            ("t", "Set actions.title_style (path)".to_string()),
+            ("i", "Set pick.max_items (9)".to_string()),
+        ] {
+            let item = menu.item(key).expect("server row");
             assert_eq!(item.label(), label, "{}: {key}", profile.as_str());
         }
     }

@@ -24,7 +24,7 @@ use lsp_types::Position;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 thread_local! {
     /// Set while `view/key` asks the commit command to skip its slow preflight.
@@ -489,6 +489,8 @@ pub enum PromptAction {
         setting: String,
         scope: crate::git::ConfigScope,
     },
+    /// Apply one allowlisted server setting to the resolved user config file.
+    ServerConfigValue { setting: String },
     /// Create a tag with the answered name.
     TagCreate {
         /// The tag menu's `-a` selection.
@@ -1360,6 +1362,45 @@ pub fn resume_prompt(
                 ..Default::default()
             })
         }
+        PromptAction::ServerConfigValue { setting } => {
+            let PromptValue::Text(answer) = answer else {
+                return Err(crate::Error::new("Expected a configuration value"));
+            };
+            let value = answer.trim();
+            let clear = value.eq_ignore_ascii_case("unset");
+            let path = ctx
+                .config
+                .as_ref()
+                .and_then(|service| service.resolved_config_path())
+                .or_else(|| crate::config::resolve_config_path(None));
+            let Some(path) = path else {
+                ctx.info("No user configuration file path is available");
+                return Ok(CommandOutcome::default());
+            };
+            match crate::config::write_user_option(&path, &setting, (!clear).then_some(value)) {
+                Ok(()) => {
+                    if let Some(service) = &ctx.config {
+                        let outcome = service.reload(true);
+                        if let Some(error) = outcome.errors.first() {
+                            ctx.extend(vec![Effect::message(
+                                MessageLevel::Error,
+                                format!("Configuration reload failed: {error}"),
+                            )]);
+                            return Ok(CommandOutcome::default());
+                        }
+                    }
+                    ctx.info(format!("Set {setting} (user config)"));
+                    open_config(ctx)
+                }
+                Err(error) => {
+                    ctx.extend(vec![Effect::message(
+                        MessageLevel::Error,
+                        format!("Configuration not written: {error}"),
+                    )]);
+                    Ok(CommandOutcome::default())
+                }
+            }
+        }
         PromptAction::IgnoreRuleKind { scope, path } => {
             let PromptValue::Choice(answer) = answer else {
                 return Err(crate::Error::new("Choose a literal path or custom pattern"));
@@ -1876,6 +1917,9 @@ pub struct CommandCtx<'a> {
     pub diff_context: u32,
     /// Ask the user a question; `NullUi` when no interactive client is attached.
     pub ui: &'a dyn crate::ui::PromptUi,
+    /// The session's configuration service, when one is attached, so the config
+    /// menu can read effective values and persist server settings.
+    pub config: Option<Arc<crate::config::ConfigService>>,
     effects: Vec<Effect>,
 }
 
@@ -1892,6 +1936,7 @@ impl<'a> CommandCtx<'a> {
         diff_context: u32,
         ui: &'a dyn crate::ui::PromptUi,
     ) -> Self {
+        let config = view.server_config.clone();
         Self {
             view,
             repo_path,
@@ -1902,6 +1947,7 @@ impl<'a> CommandCtx<'a> {
             key,
             diff_context,
             ui,
+            config,
             effects: Vec::new(),
         }
     }
@@ -2465,6 +2511,13 @@ fn build() -> Registry {
         command! { id: "config.set-user-email", scope: Scope::MenuAction, doc: "Set the user.email configuration value", status: CommandStatus::Implemented, run: config_set_user_email, effects: &[] },
         command! { id: "config.set-pull-rebase", scope: Scope::MenuAction, doc: "Set the pull.rebase configuration value", status: CommandStatus::Implemented, run: config_set_pull_rebase, effects: &[] },
         command! { id: "config.set-push-default", scope: Scope::MenuAction, doc: "Set the push.default configuration value", status: CommandStatus::Implemented, run: config_set_push_default, effects: &[] },
+        command! { id: "config.set-server-profile", scope: Scope::MenuAction, doc: "Set the profile in the user config", status: CommandStatus::Implemented, run: config_set_server_profile, effects: &[] },
+        command! { id: "config.set-server-diff-context", scope: Scope::MenuAction, doc: "Set diff.context in the user config", status: CommandStatus::Implemented, run: config_set_server_diff_context, effects: &[] },
+        command! { id: "config.set-server-section-visibility", scope: Scope::MenuAction, doc: "Set sections.default_visibility in the user config", status: CommandStatus::Implemented, run: config_set_server_section_visibility, effects: &[] },
+        command! { id: "config.set-server-key-hints", scope: Scope::MenuAction, doc: "Set status.key_hints in the user config", status: CommandStatus::Implemented, run: config_set_server_key_hints, effects: &[] },
+        command! { id: "config.set-server-plain-max-lines", scope: Scope::MenuAction, doc: "Set plain.max_section_lines in the user config", status: CommandStatus::Implemented, run: config_set_server_plain_max_lines, effects: &[] },
+        command! { id: "config.set-server-title-style", scope: Scope::MenuAction, doc: "Set actions.title_style in the user config", status: CommandStatus::Implemented, run: config_set_server_title_style, effects: &[] },
+        command! { id: "config.set-server-pick-max-items", scope: Scope::MenuAction, doc: "Set pick.max_items in the user config", status: CommandStatus::Implemented, run: config_set_server_pick_max_items, effects: &[] },
         menu("open.log", "Open the log menu", open_log),
         command! {
             id: "log.current",
@@ -5718,12 +5771,98 @@ fn config_set_push_default(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     config_set(ctx, "push.default")
 }
 
-/// Open the config menu with its settings rows annotated.
+/// Start a server-option write: preview the effective value and ask for the new
+/// value (or `unset`).
+fn config_set_server(ctx: &mut CommandCtx<'_>, setting: &str) -> Result<CommandOutcome> {
+    let config = match &ctx.config {
+        Some(service) => Some(service.config()),
+        None => crate::config::load_config(&crate::config::LoadOptions {
+            repo_path: Some(PathBuf::from(ctx.repo_path)),
+            ..Default::default()
+        })
+        .ok()
+        .map(Arc::new),
+    };
+    let Some(config) = config else {
+        ctx.info("Server configuration is unavailable");
+        return Ok(CommandOutcome::default());
+    };
+    let Some(current) = crate::config::server_effective_value(&config, setting) else {
+        return Err(crate::Error::new("Invalid server configuration selection"));
+    };
+    let mut prompt = branch_name_prompt(
+        &format!("Set {setting} (server; current: {current}) — type unset to clear"),
+        &current,
+        "Value or unset",
+    );
+    prompt.detail = Some(current);
+    Ok(CommandOutcome {
+        prompt: Some((
+            prompt,
+            PromptAction::ServerConfigValue {
+                setting: setting.to_string(),
+            },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Set the profile through the config menu.
+fn config_set_server_profile(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "profile")
+}
+
+/// Set `diff.context` through the config menu.
+fn config_set_server_diff_context(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "diff.context")
+}
+
+/// Set `sections.default_visibility` through the config menu.
+fn config_set_server_section_visibility(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "sections.default_visibility")
+}
+
+/// Set `status.key_hints` through the config menu.
+fn config_set_server_key_hints(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "status.key_hints")
+}
+
+/// Set `plain.max_section_lines` through the config menu.
+fn config_set_server_plain_max_lines(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "plain.max_section_lines")
+}
+
+/// Set `actions.title_style` through the config menu.
+fn config_set_server_title_style(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "actions.title_style")
+}
+
+/// Set `pick.max_items` through the config menu.
+fn config_set_server_pick_max_items(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set_server(ctx, "pick.max_items")
+}
+
+/// Open the config menu with its Git settings and Server rows annotated.
 fn open_config(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     let mut menu = crate::menus::by_name("config", ctx.keymaps)
         .ok_or_else(|| crate::Error::new("The `config` menu is not implemented yet."))?;
     if let Ok(repo) = GitRepo::open(ctx.repo_path) {
         crate::menus::config::annotate(&mut menu, &repo);
+    }
+    let config = ctx
+        .config
+        .as_ref()
+        .map(|service| service.config())
+        .or_else(|| {
+            crate::config::load_config(&crate::config::LoadOptions {
+                repo_path: Some(PathBuf::from(ctx.repo_path)),
+                ..Default::default()
+            })
+            .ok()
+            .map(Arc::new)
+        });
+    if let Some(config) = config {
+        crate::menus::config::annotate_server(&mut menu, &config);
     }
     Ok(CommandOutcome {
         open_menu: Some(menu),

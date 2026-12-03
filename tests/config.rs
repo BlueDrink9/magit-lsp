@@ -923,12 +923,14 @@ fn hot_reload_picks_up_changes_and_keeps_the_previous_config_on_error() {
 // client uses: menu arguments select the scope, then a prompt supplies the
 // value. These tests drive `Session::invoke_ui` so prompts are answered.
 mod config_menu_actions {
-    use magit_lsp::config::Profile;
+    use magit_lsp::config::{ConfigService, LoadOptions, Profile};
     use magit_lsp::git::{ConfigScope, GitRepo};
     use magit_lsp::protocol::ViewInvokeParams;
     use magit_lsp::session::InvokeResult;
     use magit_lsp_test_support::{message_texts, RepoFixture, TestSession, TEN_LINES};
     use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tempfile::TempDir;
 
     fn fixture() -> RepoFixture {
         RepoFixture::new()
@@ -1083,6 +1085,110 @@ mod config_menu_actions {
         assert!(
             label.contains("unreadable"),
             "an invalid stored value renders unreadable: {label}"
+        );
+    }
+
+    #[test]
+    fn server_profile_write_persists_to_user_config_reloads_and_reannotates() {
+        let dir = TempDir::new().unwrap();
+        let user = dir.path().join("config.toml");
+        std::fs::write(&user, "profile = \"vim\"\n").unwrap();
+        let service = Arc::new(
+            ConfigService::load(LoadOptions {
+                config_path: Some(user.clone()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.session_mut().set_config_service(service.clone());
+        test.ack();
+
+        test.ui.reply_text(Some("standard".to_string()));
+        let result = invoke_setting(&mut test, "config.set-server-profile", json!({}));
+        assert!(
+            message_texts(&result.effects)
+                .iter()
+                .any(|text| text.contains("Set profile (user config)")),
+            "the write reports success: {:?}",
+            result.effects
+        );
+        assert_eq!(
+            service.config().profile,
+            Profile::Standard,
+            "the service reloaded the effective profile"
+        );
+        let written = std::fs::read_to_string(&user).unwrap();
+        assert!(
+            written.contains("profile = \"standard\""),
+            "the user config holds the new profile: {written}"
+        );
+        assert!(
+            !local_config(&fixture).contains("profile"),
+            "a server write never touches repository Git config"
+        );
+        let (render, _keymap) = result.opened.first().expect("the config menu reopens");
+        let menu = test.menu(&render.view_id).expect("config menu model");
+        assert_eq!(
+            menu.item("P").expect("profile row").label(),
+            "Set profile (standard)"
+        );
+    }
+
+    #[test]
+    fn server_scalar_write_validates_before_writing_and_reannotates() {
+        let dir = TempDir::new().unwrap();
+        let user = dir.path().join("config.toml");
+        std::fs::write(&user, "[diff]\ncontext = 3\n").unwrap();
+        let service = Arc::new(
+            ConfigService::load(LoadOptions {
+                config_path: Some(user.clone()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.session_mut().set_config_service(service.clone());
+        test.ack();
+
+        let before = std::fs::read_to_string(&user).unwrap();
+        test.ui.reply_text(Some("not-a-number".to_string()));
+        let invalid = invoke_setting(&mut test, "config.set-server-diff-context", json!({}));
+        assert!(
+            !message_texts(&invalid.effects).is_empty(),
+            "an invalid value reports a message: {:?}",
+            invalid.effects
+        );
+        assert_eq!(
+            std::fs::read_to_string(&user).unwrap(),
+            before,
+            "an invalid value writes nothing"
+        );
+        assert_eq!(service.config().diff.context, 3);
+
+        test.ui.reply_text(Some("9".to_string()));
+        let valid = invoke_setting(&mut test, "config.set-server-diff-context", json!({}));
+        assert!(
+            message_texts(&valid.effects)
+                .iter()
+                .any(|text| text.contains("Set diff.context (user config)")),
+            "the scalar write reports success: {:?}",
+            valid.effects
+        );
+        assert!(
+            std::fs::read_to_string(&user)
+                .unwrap()
+                .contains("context = 9"),
+            "the user config holds the new scalar"
+        );
+        assert_eq!(service.config().diff.context, 9);
+        let (render, _keymap) = valid.opened.first().expect("the config menu reopens");
+        let menu = test.menu(&render.view_id).expect("config menu model");
+        assert_eq!(
+            menu.item("c").expect("diff.context row").label(),
+            "Set diff.context (9)"
         );
     }
 }

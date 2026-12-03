@@ -50,6 +50,14 @@ Configuration is hot reloaded when a loaded file changes or the client sends
 `workspace/didChangeConfiguration`. A broken edit keeps the previous config and
 shows one message naming the file and line.
 
+The config menu (`e` from status) can also write allowlisted server options to
+this resolved user config file: `profile`, `diff.context`,
+`sections.default_visibility`, `status.key_hints`, `plain.max_section_lines`,
+`actions.title_style`, and `pick.max_items`. It validates each value with the
+same parser the loader uses, never writes `.git/config` or a repository
+`.magit-lsp.toml`, and reloads so the menu shows the new effective value. See
+[KEYMAPS.md §5.4.7](KEYMAPS.md#547-config-menu-supported-subset).
+
 Default bindings for both profiles are in [KEYMAPS.md](KEYMAPS.md).
 
 ## Logging

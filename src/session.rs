@@ -305,6 +305,8 @@ pub struct OpenView {
     open_promise_start: Option<std::time::Instant>,
     /// The configured open-promise window this view re-arms refreshes against.
     open_promise: std::time::Duration,
+    /// The repository's configuration service, when the server attached one.
+    pub(crate) server_config: Option<Arc<crate::config::ConfigService>>,
 }
 
 #[derive(Clone)]
@@ -755,6 +757,7 @@ fn initialize_open_view(
         pending_timed_fetch: None,
         open_promise_start: None,
         open_promise: crate::status_view::OPEN_PROMISE,
+        server_config: None,
     };
     (descriptor, render, open_view)
 }
@@ -845,6 +848,8 @@ pub struct Session {
     draft_companions: BTreeMap<String, String>,
     /// The configured open-promise window newly opened views inherit.
     open_promise: std::time::Duration,
+    /// The repository's configuration service, when a server attached one.
+    server_config: Option<Arc<crate::config::ConfigService>>,
 }
 
 struct PendingPrompt {
@@ -1294,6 +1299,7 @@ impl Session {
             draft_owner: None,
             draft_companions: BTreeMap::new(),
             open_promise: crate::status_view::OPEN_PROMISE,
+            server_config: None,
         }
     }
 
@@ -1377,6 +1383,18 @@ impl Session {
     /// request the new size.
     pub fn set_diff_context(&mut self, context: u32) {
         self.diff_context = context;
+    }
+
+    /// Attach the repository's configuration service to this session.
+    ///
+    /// The config menu reads effective server values from it and writes through
+    /// its resolved user path. Open views receive the same handle so a command
+    /// dispatched against them can reload the configuration.
+    pub fn set_config_service(&mut self, config: Arc<crate::config::ConfigService>) {
+        self.server_config = Some(config.clone());
+        for view in self.views.iter_mut() {
+            view.server_config = Some(config.clone());
+        }
     }
 
     /// The complete keymap to push for `view_id`, if the scope resolves.
@@ -1605,6 +1623,7 @@ impl Session {
         );
         open_view.published = self.published.clone();
         open_view.open_promise = self.open_promise;
+        open_view.server_config = self.server_config.clone();
         self.views.push(open_view);
         self.publish();
         Ok((descriptor, render))
@@ -3067,6 +3086,7 @@ impl Session {
         );
         open_view.published = self.published.clone();
         open_view.open_promise = self.open_promise;
+        open_view.server_config = self.server_config.clone();
         self.views.push(open_view);
         Ok((descriptor, render))
     }
