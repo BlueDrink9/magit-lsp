@@ -667,6 +667,15 @@ fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
             let result = serde_json::to_value(SemanticTokensResult::Tokens(tokens))?;
             Ok(Dispatched::value(result))
         }
+        LineTintsRequest::METHOD => {
+            let p: LineTintsParams = from_params(params)?;
+            let uri = p.text_document.uri.as_str();
+            if shared.is_text_uri(uri) {
+                return Ok(Dispatched::value(Value::Null));
+            }
+            let tints = tree_for_positional_request(shared, uri).map(|tree| tree.line_tints());
+            Ok(Dispatched::value(serde_json::to_value(tints)?))
+        }
         other => Err(Error::new(format!("unknown method: {other}"))),
     }
 }

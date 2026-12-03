@@ -2318,6 +2318,7 @@ fn is_request_method(method: &str) -> bool {
             | "textDocument/inlayHint"
             | "textDocument/foldingRange"
             | "textDocument/semanticTokens/full"
+            | LineTintsRequest::METHOD
             | ViewOpenRequest::METHOD
             | ViewCloseRequest::METHOD
             | ViewInvokeRequest::METHOD

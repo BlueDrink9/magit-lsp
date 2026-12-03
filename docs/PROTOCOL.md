@@ -16,9 +16,17 @@ Initialize selects Plain when `capabilities.experimental.magit` is absent. A dec
 | `view/invoke` | `{viewId, version?, command, args?, cursor?, selection?}` | `{effects: [...]}` |
 | `view/rendered` (notification) | `{viewId, version}` | — |
 | `view/resync` | `{viewId}` | full render |
+| `magit/lineTints` | `{textDocument: {uri}}` | `[{line, kind}]`, `kind` being `"added"` or `"removed"`, or `null` |
 | `view/resize` (notification) | `{viewId, cols, rows}` | — |
 | `view/setMode` | `{viewId, mode: "interactive"/"text"}` | `{effects}` |
 | `view/promptRespond` | `{promptId, cancelled, value?}` | — |
+
+`magit/lineTints` is the whole-line tint channel: it resolves its document like
+the standard positional reads below and returns one `{line, kind}` entry for
+each rendered line the server tree marks as an added (`+`) or removed (`-`)
+diff line. Context, header and other lines have no entry. The server derives
+each entry from the tree's added/removed diff tokens, never from the rendered
+text, so an empty array means a view with no diff lines.
 
 Standard positional reads (`documentSymbol`, `definition`, `documentLink`,
 `foldingRange`, semantic tokens) resolve against the last acknowledged tree, or

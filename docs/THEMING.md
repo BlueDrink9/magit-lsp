@@ -33,6 +33,15 @@ suggestion in the non-standard `legend.tokenTypeGroups`, so a client needs no
 token table of its own. Tokens style the text they cover; they do not paint
 whole lines.
 
+Whole-line colour is a separate, opt-in client channel. The server answers
+`magit/lineTints` with one `{line, kind}` entry per rendered line its tree marks
+as an added (`+`) or removed (`-`) diff line, where `kind` is `"added"` or
+`"removed"`; context, header and other lines never appear. The entries derive
+from the tree's added/removed diff tokens, not from the rendered text. The
+foreground token roles above and their wire encoding are unchanged, so a client
+may paint the tinted lines with a background of its choice (Part 2's client
+option) while the token links keep colouring the text.
+
 ## Neovim
 
 The client defines every token type as an `@lsp.type.<role>.magit-lsp`

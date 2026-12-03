@@ -152,6 +152,22 @@ impl lsp_types::request::Request for ViewResyncRequest {
     const METHOD: &'static str = "view/resync";
 }
 
+/// `magit/lineTints`: whole-line diff tints for a view document.
+pub enum LineTintsRequest {}
+impl lsp_types::request::Request for LineTintsRequest {
+    type Params = LineTintsParams;
+    type Result = Option<Vec<crate::tree::LineTint>>;
+    const METHOD: &'static str = "magit/lineTints";
+}
+
+/// Params of `magit/lineTints`: the view document whose tints are wanted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineTintsParams {
+    /// The view document, addressed like the standard positional reads.
+    pub text_document: lsp_types::TextDocumentIdentifier,
+}
+
 /// Internal confirmation source after the server has validated dispatch input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
