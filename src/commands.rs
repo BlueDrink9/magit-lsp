@@ -23,6 +23,7 @@ use crate::Result;
 use lsp_types::Position;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The registry group a command belongs to.
@@ -393,6 +394,8 @@ pub enum PromptAction {
     Revision,
     /// Merge the answered branch or revision into the current branch.
     MergePlain,
+    /// Apply the plain patch file at the answered path.
+    PatchApplyPlain,
     /// New branch flow: the answered starting point, then the name.
     BranchCreateStart,
     /// Second half of a create: create at this validated startpoint.
@@ -778,6 +781,20 @@ pub fn resume_prompt(
             })
         }
         PromptAction::MergePlain => merge_plain_answered(ctx, answer),
+        PromptAction::PatchApplyPlain => {
+            let Some(path) = prompt_text(answer) else {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a patch file to apply",
+                ));
+                return Ok(CommandOutcome {
+                    refresh: true,
+                    ..Default::default()
+                });
+            };
+            let repo = GitRepo::open(ctx.repo_path)?;
+            apply_plain_patch(ctx, &repo, &path)
+        }
         PromptAction::RunCommand => {
             let PromptValue::Text(text) = answer else {
                 return Err(crate::Error::new("Expected git arguments"));
@@ -2175,6 +2192,14 @@ fn build() -> Registry {
             "R-8.2",
         ),
         command! {
+            id: "patch.apply-plain",
+            scope: Scope::MenuAction,
+            doc: "Apply a plain patch file",
+            status: CommandStatus::Implemented,
+            run: patch_apply_plain,
+            effects: &[],
+        },
+        command! {
             id: "open.dispatch",
             scope: Scope::Common,
             doc: "Show the dispatch menu",
@@ -2847,6 +2872,115 @@ fn merge_plain_answered(ctx: &mut CommandCtx<'_>, answer: PromptValue) -> Result
             repo.merge(&target)
         })?;
     report_merge_outcome(ctx, outcome, format!("Merged {target}"))
+}
+
+/// Apply the plain patch file named at the prompt.
+fn patch_apply_plain(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Apply plain patch", "", "Patch file"),
+            PromptAction::PatchApplyPlain,
+        )),
+        ..Default::default()
+    })
+}
+
+/// Resolve a prompt-supplied patch path to a readable file inside the repository.
+///
+/// Option-like and out-of-repo paths are refused here, before Git sees them.
+fn resolve_patch_path(root: &Path, input: &str) -> std::result::Result<PathBuf, &'static str> {
+    if input.starts_with('-') {
+        return Err("the path must not start with '-'");
+    }
+    let candidate = if Path::new(input).is_absolute() {
+        PathBuf::from(input)
+    } else {
+        root.join(input)
+    };
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|_| "the patch file is missing or unreadable")?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| "the repository root is unreadable")?;
+    if !canonical.starts_with(&root) {
+        return Err("the patch file is outside the repository");
+    }
+    if !canonical.is_file() {
+        return Err("the patch path is not a file");
+    }
+    std::fs::File::open(&canonical).map_err(|_| "the patch file is unreadable")?;
+    Ok(canonical)
+}
+
+/// Build the warning for a patch Git refused.
+fn patch_refusal(patch: &str, err: &crate::Error) -> Effect {
+    match err.user_error() {
+        Some(user) => Effect::Message {
+            level: MessageLevel::Warn,
+            text: format!("Cannot apply patch {patch}: {}", user.summary),
+            hint: user.hint,
+            detail: user.detail,
+        },
+        None => Effect::Message {
+            level: MessageLevel::Warn,
+            text: format!("Cannot apply patch {patch}: {err}"),
+            hint: None,
+            detail: None,
+        },
+    }
+}
+
+/// `--check` the patch, then apply it; a refusal never mutates the worktree.
+fn apply_plain_patch(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    input: &str,
+) -> Result<CommandOutcome> {
+    let path = match resolve_patch_path(repo.root(), input) {
+        Ok(path) => path,
+        Err(reason) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: format!("Cannot apply patch {input}: {reason}"),
+                hint: None,
+                detail: None,
+            });
+            return Ok(CommandOutcome {
+                refresh: true,
+                ..Default::default()
+            });
+        }
+    };
+    let display = path.display().to_string();
+    let file = path.to_string_lossy();
+    if let Err(err) = repo.run_command(&["apply", "--check", "--", file.as_ref()]) {
+        if err.git.is_none() {
+            return Err(err);
+        }
+        ctx.effects.push(patch_refusal(&display, &err));
+        return Ok(CommandOutcome {
+            refresh: true,
+            ..Default::default()
+        });
+    }
+    match repo.run_command(&["apply", "--", file.as_ref()]) {
+        Ok(_) => ctx.info(format!("Applied patch {display}")),
+        Err(err) if err.git.is_some() && repo.has_unmerged_paths().unwrap_or(false) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: errors::CONFLICT_SUMMARY.to_string(),
+                hint: Some(errors::CONFLICT_HINT.to_string()),
+                detail: None,
+            });
+        }
+        Err(err) if err.git.is_some() => ctx.effects.push(patch_refusal(&display, &err)),
+        Err(err) => return Err(err),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
 }
 
 /// Abort the merge in progress, refusing when no merge owns the worktree.

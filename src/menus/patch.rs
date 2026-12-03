@@ -56,7 +56,7 @@ pub fn apply_definition() -> MenuDef {
                         "patch.apply-plain",
                         "plain patch",
                         "magit-patch-apply",
-                        "R-8.2",
+                        "",
                     ),
                 ],
             ),
@@ -86,7 +86,7 @@ pub fn create_definition() -> MenuDef {
                     "patch.apply-plain",
                     "Apply plain patch",
                     "magit-patch-apply",
-                    "R-8.2",
+                    "",
                 ),
                 action(
                     "s",
