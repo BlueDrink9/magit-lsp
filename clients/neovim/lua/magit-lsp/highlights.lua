@@ -30,6 +30,18 @@ M.MODIFIER_LINKS = {
   bold = "Bold",
 }
 
+--- Whole-line tint groups, keyed by `magit/lineTints` kind.
+---
+--- A tint paints a whole line, so unlike the tokens and modifiers these groups
+--- must carry the theme's diff *background*. They link to the native diff
+--- faces with `default = true`, so a colour scheme or user definition wins and
+--- no `fg`/`bg` literal is ever set here.
+---@type table<string, { group: string, link: string }>
+M.TINT_LINKS = {
+  added = { group = "MagitLspTintAdded", link = "DiffAdded" },
+  removed = { group = "MagitLspTintRemoved", link = "DiffDelete" },
+}
+
 --- The legend of the most recently initialized client, kept for `:colorscheme`.
 ---@type table|nil
 M.legend = nil
@@ -58,6 +70,11 @@ function M.define()
   for modifier, link in pairs(M.MODIFIER_LINKS) do
     local group = string.format("@lsp.mod.%s.%s", modifier, ft)
     vim.api.nvim_set_hl(0, group, { link = link, default = true })
+  end
+  -- Whole-line tint faces are not filetype groups: an extmark's
+  -- `line_hl_group` names them directly.
+  for _, tint in pairs(M.TINT_LINKS) do
+    vim.api.nvim_set_hl(0, tint.group, { link = tint.link, default = true })
   end
 end
 

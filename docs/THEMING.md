@@ -39,8 +39,8 @@ as an added (`+`) or removed (`-`) diff line, where `kind` is `"added"` or
 `"removed"`; context, header and other lines never appear. The entries derive
 from the tree's added/removed diff tokens, not from the rendered text. The
 foreground token roles above and their wire encoding are unchanged, so a client
-may paint the tinted lines with a background of its choice (Part 2's client
-option) while the token links keep colouring the text.
+may paint the tinted lines with a background of its choice (the Neovim client's
+opt-in `line_tints` option) while the token links keep colouring the text.
 
 ## Neovim
 
@@ -57,6 +57,29 @@ Define overrides with `default = true` and a `link` to the group your scheme
 already colours. Do not set `fg`/`bg` directly: a concrete colour ignores the
 colour scheme and breaks when it changes. The client re-creates its links on
 `:colorscheme`, and `default = true` leaves your definitions intact.
+
+### Whole-line tints
+
+`setup({ line_tints = true })` opts into the server's full-line diff tint; it is
+off by default. When enabled, the client asks for `magit/lineTints` after each
+acknowledged render, clears its previous tint extmarks and paints one whole-line
+highlight per returned line. Context and header lines stay uncoloured, and a
+render never leaves a stale tint behind. The foreground token links above are
+untouched: the tint only adds a background.
+
+The tint groups link the native diff faces with `default = true`:
+
+| Kind | Neovim group | Links to |
+| --- | --- | --- |
+| `added` | `MagitLspTintAdded` | `DiffAdded` |
+| `removed` | `MagitLspTintRemoved` | `DiffDelete` |
+
+Define a group of the same name to override it; the client re-applies its
+`default = true` links on `:colorscheme`, so your definition still wins.
+
+```lua
+vim.api.nvim_set_hl(0, "MagitLspTintAdded", { link = "MyAddedTint" })
+```
 
 ### Modifiers
 

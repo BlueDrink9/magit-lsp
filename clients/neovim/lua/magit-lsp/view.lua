@@ -7,11 +7,15 @@
 --- and explicitly own document synchronization and close intent.
 
 local buffer = require("magit-lsp.buffer")
+local highlights = require("magit-lsp.highlights")
 local keymap = require("magit-lsp.keymap")
 local hooks = require("magit-lsp.hooks")
 local requests = require("magit-lsp.requests")
 
 local M = {}
+
+--- Extmarks for whole-line diff tints; cleared before every repaint.
+local tint_ns = vim.api.nvim_create_namespace("magit-lsp-line-tints")
 
 --- Open views by composite client/view key. Managed drafts share the table.
 ---@type table<string, table>
@@ -262,6 +266,10 @@ end
 ---@param view table
 local refresh_tokens
 
+--- Ask the server for whole-line diff tints once `view` is acknowledged.
+---@param view table
+local refresh_tints
+
 --- Send the acknowledgements held for `client_id`, dropping closed views.
 --- A render whose tokens were refreshed while its acknowledgement was held fires
 --- that one deferred refresh now, after the server knows the version.
@@ -286,6 +294,10 @@ function M.flush_acks(client_id)
         view.token_refresh_pending = nil
         refresh_tokens(view)
       end
+      if view.tint_refresh_pending then
+        view.tint_refresh_pending = nil
+        refresh_tints(view)
+      end
     end
   end
 end
@@ -308,6 +320,59 @@ refresh_tokens = function(view)
     if buf and vim.api.nvim_buf_is_valid(buf) then
       vim.lsp.semantic_tokens.force_refresh(buf)
     end
+  end)
+end
+
+--- Paint the server's whole-line tints for one rendered `version`.
+---
+--- Clearing first keeps a render that removed or moved a diff line from
+--- leaving a stale tint behind. An answer for a version the client has already
+--- replaced is dropped; that newer render made its own request, which paints.
+---@param view table
+---@param version integer|nil the rendered version the request was made for
+---@param tints any `magit/lineTints` result
+local function paint_tints(view, version, tints)
+  local buf = view.buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) or M.views[view.key] ~= view then
+    return
+  end
+  if view.version ~= version then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(buf, tint_ns, 0, -1)
+  for _, tint in ipairs(tints or {}) do
+    local spec = highlights.TINT_LINKS[tint.kind]
+    local line = tonumber(tint.line)
+    if spec and line and line >= 0 then
+      pcall(vim.api.nvim_buf_set_extmark, buf, tint_ns, line, 0, {
+        line_hl_group = spec.group,
+      })
+    end
+  end
+end
+
+--- Request whole-line diff tints for the acknowledged render of `view`.
+--- Like the token refresh, a request for a render whose acknowledgement is
+--- held is deferred to `flush_acks`, because the server answers from its last
+--- acknowledged tree.
+---@param view table
+refresh_tints = function(view)
+  local buf = view.buf
+  if not M.host.line_tints then
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_clear_namespace(buf, tint_ns, 0, -1)
+    end
+    return
+  end
+  if M.pending_ack[view.key] then
+    view.tint_refresh_pending = true
+    return
+  end
+  local version = view.version
+  M.request(buf, view.client_id, "magit/lineTints", {
+    textDocument = { uri = M.uri(view) },
+  }, function(tints)
+    paint_tints(view, version, tints)
   end)
 end
 
@@ -421,6 +486,7 @@ function M.apply_render(params, client_id)
     placement.fit(view)
   end
   refresh_tokens(view)
+  refresh_tints(view)
 end
 
 --- Apply renders held while `key`'s resync was outstanding.

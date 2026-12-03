@@ -341,7 +341,8 @@ end
 --- Opening is asynchronous: the status view appears when the server answers
 --- `view/open`, and the render and keymap that follow it are applied as they
 --- arrive. `setup()` itself never waits.
----@param opts table|nil { root_dir?, cmd?, profile?, status?, fold_keys?, menu? }
+---@param opts table|nil { root_dir?, cmd?, profile?, status?, fold_keys?, menu?,
+---  line_tints? } `line_tints` opts into whole-line diff background tints
 ---@return table|nil descriptor, any err the descriptor of an already-open status view
 function M.setup(opts)
   opts = opts or {}
@@ -362,6 +363,9 @@ function M.setup(opts)
   end
 
   configure()
+  -- Whole-line tints are a client-only presentational option, default off, and
+  -- set on every `setup()` so a later call without it disables them again.
+  view.configure({ line_tints = opts.line_tints == true })
   menu.setup(opts.menu)
   options.status.placement = placement_name((opts.status or {}).placement)
 

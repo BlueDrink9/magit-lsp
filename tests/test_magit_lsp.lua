@@ -336,6 +336,52 @@ local function setup_child(opts)
           return vim.uv.now() - since >= 50
         end)
       end,
+      --- Whole-line tint extmarks on the status buffer, with the group and the
+      --- rendered text of each tinted row.
+      ---@return table[]
+      tint_state = function()
+        local ns = vim.api.nvim_get_namespaces()['magit-lsp-line-tints']
+        local out = {}
+        if not ns then
+          return out
+        end
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(STATUS.buf, ns, 0, -1, { details = true })) do
+          out[#out + 1] = {
+            line = mark[2],
+            group = mark[4] and mark[4].line_hl_group or nil,
+            text = vim.api.nvim_buf_get_lines(STATUS.buf, mark[2], mark[2] + 1, false)[1],
+          }
+        end
+        return out
+      end,
+      --- The server's own tint entries for the status document.
+      ---@return table[]|nil
+      server_tints = function()
+        local client = vim.lsp.get_client_by_id(STATUS.client_id)
+        local done, result
+        client:request('magit/lineTints', { textDocument = { uri = STATUS.uri } }, function(err, value)
+          result = err and nil or value
+          done = true
+        end, STATUS.buf)
+        vim.wait(5000, function()
+          return done
+        end, 10)
+        return result
+      end,
+      --- Link targets of the tint groups and of the foreground token roles.
+      ---@return table<string, string|nil>
+      tint_links = function()
+        local out = {}
+        for _, name in ipairs({
+          'MagitLspTintAdded',
+          'MagitLspTintRemoved',
+          '@lsp.type.added.magit-lsp',
+          '@lsp.type.removed.magit-lsp',
+        }) do
+          out[name] = vim.api.nvim_get_hl(0, { name = name, link = true }).link
+        end
+        return out
+      end,
     }
   ]])
 end
@@ -1417,6 +1463,95 @@ T["tokens are refreshed after a mutation"] = function()
     true,
     "the returned staged token carries the staged attribute"
   )
+end
+
+T["line tints stay off by default"] = function()
+  setup_child()
+  open_section("Unstaged changes (1)")
+  open_body("  M f.txt")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_idle()"),
+    true,
+    "the expanded render settles"
+  )
+  MiniTest.expect.equality(child.lua_get("HELPERS.tint_state()"), {}, "no tint extmarks by default")
+end
+
+T["line tints paint added and removed status lines when enabled"] = function()
+  setup_child({ line_tints = true })
+  open_section("Unstaged changes (1)")
+  open_body("  M f.txt")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_for(function() return #HELPERS.tint_state() > 0 end)"),
+    true,
+    "tint extmarks are painted"
+  )
+
+  local marks = child.lua_get("HELPERS.tint_state()")
+  local server = child.lua_get("HELPERS.server_tints()")
+  MiniTest.expect.equality(type(server), "table", "the server publishes tints")
+  local want = {}
+  for _, tint in ipairs(server) do
+    want[tint.line] = tint.kind
+  end
+  MiniTest.expect.equality(#marks, #server, "one extmark per server tint line")
+
+  local kinds = {}
+  for _, mark in ipairs(marks) do
+    local kind = want[mark.line]
+    MiniTest.expect.equality(
+      type(kind),
+      "string",
+      "every extmark sits on a server tint line: " .. tostring(mark.line)
+    )
+    MiniTest.expect.equality(
+      mark.group,
+      kind == "added" and "MagitLspTintAdded" or "MagitLspTintRemoved",
+      "the tint group matches kind on line " .. tostring(mark.line)
+    )
+    local marker = kind == "added" and "+" or "-"
+    local stripped = (mark.text or ""):gsub("^%s+", "")
+    MiniTest.expect.equality(
+      stripped:sub(1, 1),
+      marker,
+      "the tinted row is a diff row: " .. tostring(mark.text)
+    )
+    kinds[kind] = true
+  end
+  MiniTest.expect.equality(kinds.added, true, "an added line is tinted")
+  MiniTest.expect.equality(kinds.removed, true, "a removed line is tinted")
+
+  -- The tint groups carry the theme's diff background; the foreground token
+  -- roles keep their own links.
+  local links = child.lua_get("HELPERS.tint_links()")
+  MiniTest.expect.equality(links.MagitLspTintAdded, "DiffAdded", "added tint links to DiffAdded")
+  MiniTest.expect.equality(
+    links.MagitLspTintRemoved,
+    "DiffDelete",
+    "removed tint links to DiffDelete"
+  )
+  MiniTest.expect.equality(
+    links["@lsp.type.added.magit-lsp"],
+    "Added",
+    "added token link unchanged"
+  )
+  MiniTest.expect.equality(
+    links["@lsp.type.removed.magit-lsp"],
+    "Removed",
+    "removed token link unchanged"
+  )
+
+  -- Collapsing the section removes the diff rows; the repaint must leave no
+  -- tint from the previous render behind.
+  local line = child.lua_get(string.format("HELPERS.line_of(%q)", "Unstaged changes (1)"))
+  child.lua(string.format("vim.api.nvim_win_set_cursor(0, {%d, 0})", line))
+  child.type_keys(50, "<Tab>")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_idle()"),
+    true,
+    "the collapse render settles"
+  )
+  MiniTest.expect.equality(child.lua_get("HELPERS.tint_state()"), {}, "stale tints are cleared")
 end
 
 T["tokens are not requested for an unacknowledged render"] = function()
