@@ -468,6 +468,8 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 - [ ] **PLAIN-DRAFT-PUBLICATION-LOCK — Fix the pre-existing plain_draft publication-window/session-lock deadlock.** The gate-parked watcher burst holds the session lock while the commit outcome waits for it: `git commit` and `git log -1 --format=%B` complete, then the server goes silent and the harness times out at `tests/plain_draft.rs:121` waiting for the response to `common.confirm` (executeCommand id 301). Repro evidence: fails identically in a clean worktree at `416fc76` without the T076 implementation (worktree run) and in the main tree (logs `build/test-logs/rust.c67PMy`, `build/test-logs/rust.Iaxyds`). test: full `make test-rust` green with both `plain_draft` publication-window tests passing.
 
+- [ ] **PLAIN-KEYS-PUSHPROMPT-SWEEP — Make push.to-pushremote prompt before mutation.** `make test-rust FILTER="--test plain_keys_policy"` fails `session_dispatch_sweep_cancels_destructive_first_prompt_without_mutation` (tests/plain_keys_policy.rs:212): `push.to-pushremote did not prompt before mutation`. Reproduced at T084 HEAD and at base with open.run still planned, so pre-existing and unrelated to T084 (log build/test-logs/rust.sDF3Ro). test: `make test-rust FILTER="--test plain_keys_policy"` green with the sweep passing.
+
 ## Audit findings and work order (2026-11-18)
 
 This file alone owns checkbox states and Done evidence. [TASKS_PART_SEVEN.md](./TASKS_PART_SEVEN.md) owns detailed numbered scopes/dependencies, not duplicate completion status. Current contracts live in maintained architecture/protocol references, not historical attempt logs.
