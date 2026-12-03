@@ -962,6 +962,23 @@ pub(crate) struct RebaseTodoSnapshot {
 /// The unified-diff context size used when configuration does not set one.
 pub const DEFAULT_DIFF_CONTEXT: u32 = 3;
 
+/// One entry from `git worktree list --porcelain`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeInfo {
+    /// Absolute path of the worktree.
+    pub path: PathBuf,
+    /// The commit HEAD points at, when the record reports one.
+    pub head: Option<String>,
+    /// The checked-out branch without its `refs/heads/` prefix, or `None`
+    /// when HEAD is detached or the entry is bare.
+    pub branch: Option<String>,
+    /// Whether this record is a bare repository.
+    pub bare: bool,
+    /// The lock reason, `Some("")` when locked without one, or `None` when
+    /// the worktree is not locked.
+    pub locked: Option<String>,
+}
+
 /// A Git repository handle, cheap to clone once discovery resolved its identities.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
@@ -1372,6 +1389,17 @@ impl GitRepo {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect())
+    }
+
+    /// Every worktree attached to this repository, main worktree first.
+    ///
+    /// Parses `git worktree list --porcelain`. A path is the rest of the
+    /// `worktree` line (Git does not split it on spaces) and a C-quoted path
+    /// is unescaped. Bare and detached records legitimately omit `branch`,
+    /// and `locked` may have no reason.
+    pub fn list_worktrees(&self) -> Result<Vec<WorktreeInfo>> {
+        let output = self.run(&["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktree_porcelain(&output))
     }
 
     /// Create branch `new` at `startpoint` without switching to it.
@@ -4636,6 +4664,111 @@ fn is_missing_config_clear(error: &crate::Error) -> bool {
         .is_some_and(|failure| failure.exit_code == 5)
 }
 
+/// Parse `git worktree list --porcelain` into one record per blank-line-
+/// separated block.
+fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeInfo> {
+    let mut entries = Vec::new();
+    let mut current: Option<WorktreeInfo> = None;
+    for line in output.lines() {
+        if line.is_empty() {
+            entries.extend(current.take());
+            continue;
+        }
+        let (key, value) = match line.split_once(' ') {
+            Some((key, value)) => (key, Some(value)),
+            None => (line, None),
+        };
+        match key {
+            "worktree" => {
+                entries.extend(current.take());
+                current = Some(WorktreeInfo {
+                    path: PathBuf::from(unescape_c_quoted(value.unwrap_or(""))),
+                    head: None,
+                    branch: None,
+                    bare: false,
+                    locked: None,
+                });
+            }
+            "HEAD" => {
+                if let Some(info) = current.as_mut() {
+                    info.head = value.map(str::to_owned);
+                }
+            }
+            "branch" => {
+                if let Some(info) = current.as_mut() {
+                    info.branch = value.map(|refname| {
+                        refname
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(refname)
+                            .to_owned()
+                    });
+                }
+            }
+            "bare" => {
+                if let Some(info) = current.as_mut() {
+                    info.bare = true;
+                }
+            }
+            "locked" => {
+                if let Some(info) = current.as_mut() {
+                    info.locked = Some(value.unwrap_or("").to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    entries.extend(current);
+    entries
+}
+
+/// Unescape Git's C-style quoted path, leaving an unquoted value untouched.
+///
+/// Git quotes a porcelain path only when it contains characters that need it;
+/// a plain path, including one with spaces, is returned verbatim.
+fn unescape_c_quoted(value: &str) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return value.to_owned();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match chars.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(b'a') => bytes.push(0x07),
+            Some(b'b') => bytes.push(0x08),
+            Some(b'f') => bytes.push(0x0c),
+            Some(b'v') => bytes.push(0x0b),
+            Some(b'\\') => bytes.push(b'\\'),
+            Some(b'"') => bytes.push(b'"'),
+            Some(digit @ b'0'..=b'7') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    match chars.clone().next() {
+                        Some(next @ b'0'..=b'7') => {
+                            value = value * 8 + u32::from(next - b'0');
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                bytes.push(value as u8);
+            }
+            Some(other) => {
+                bytes.push(b'\\');
+                bytes.push(other);
+            }
+            None => bytes.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 // Diagnostics have their own cancellation deadline, never consume mutation
 // intent, and use the same sole-Child owner as every other Git invocation.
 // The 500ms probe budget is followed by the owner's bounded TERM/KILL/reap.
@@ -5152,6 +5285,54 @@ mod tests {
         header_repo()
             .parse_status(raw, "/repo".to_string(), &[".magit".to_owned()])
             .expect("parse")
+    }
+
+    #[test]
+    fn worktree_porcelain_parses_bare_detached_locked_and_quoted_paths() {
+        let entries = parse_worktree_porcelain(
+            "worktree /repo\n\
+             HEAD 1111\n\
+             branch refs/heads/main\n\
+             \n\
+             worktree /repo/linked worktree\n\
+             HEAD 2222\n\
+             detached\n\
+             \n\
+             worktree /repo/locked\n\
+             HEAD 3333\n\
+             branch refs/heads/topic/nested\n\
+             locked fix the build\n\
+             \n\
+             worktree /repo/locked-without-reason\n\
+             HEAD 4444\n\
+             branch refs/heads/other\n\
+             locked\n\
+             \n\
+             worktree \"/repo/with space/na\\303\\257ve\"\n\
+             HEAD 5555\n\
+             branch refs/heads/unicode\n\
+             \n\
+             worktree /bare.git\n\
+             bare\n",
+        );
+        assert_eq!(entries.len(), 6);
+        assert_eq!(entries[0].path, PathBuf::from("/repo"));
+        assert_eq!(entries[0].branch.as_deref(), Some("main"));
+        assert!(!entries[0].bare);
+        assert_eq!(entries[1].path, PathBuf::from("/repo/linked worktree"));
+        assert_eq!(entries[1].branch, None);
+        assert_eq!(entries[1].head.as_deref(), Some("2222"));
+        assert_eq!(entries[2].branch.as_deref(), Some("topic/nested"));
+        assert_eq!(entries[2].locked.as_deref(), Some("fix the build"));
+        assert_eq!(entries[3].locked.as_deref(), Some(""));
+        assert_eq!(
+            entries[4].path,
+            PathBuf::from("/repo/with space/na\u{00ef}ve")
+        );
+        assert_eq!(entries[5].path, PathBuf::from("/bare.git"));
+        assert!(entries[5].bare);
+        assert_eq!(entries[5].head, None);
+        assert_eq!(entries[5].branch, None);
     }
 
     #[test]
