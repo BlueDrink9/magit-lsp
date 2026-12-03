@@ -3628,12 +3628,14 @@ def run_self_tests():
             expect_check(f'promotion missing {gate} outcome for {target}',
                          check_native_promotion_evidence, 'native-linux-experimental',
                          missing, expected=f'{gate} outcome for {target} must be success')
-            unsuccessful = {**promotion_proof, 'outcomes': {
-                key: dict(value) for key, value in promotion_proof['outcomes'].items()}}
-            unsuccessful['outcomes'][gate][target] = 'failure'
-            expect_check(f'promotion failed {gate} outcome for {target}',
-                         check_native_promotion_evidence, 'native-linux-experimental',
-                         unsuccessful, expected=f'{gate} outcome for {target} must be success')
+            for state in ('failure', 'skipped'):
+                unsuccessful = {**promotion_proof, 'outcomes': {
+                    key: dict(value) for key, value in promotion_proof['outcomes'].items()}}
+                unsuccessful['outcomes'][gate][target] = state
+                expect_check(f'promotion {state} {gate} outcome for {target}',
+                             check_native_promotion_evidence, 'native-linux-experimental',
+                             unsuccessful,
+                             expected=f'{gate} outcome for {target} must be success')
     validate_run_metadata(run_metadata_fixture(), SELF_TEST_REPOSITORY, SELF_TEST_SHA)
     for label, document, expected in (
         ('wrong repository', run_metadata_fixture(repository={'full_name': 'other/repo'}),
