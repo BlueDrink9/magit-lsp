@@ -154,7 +154,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `notes.remove` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `open.bisect` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.branch` | status | Implemented | — | — | Available | Available | Available | — |
-| `open.cherries` | status | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
+| `open.cherries` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.cherry-pick` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.commit` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.diff` | status | Implemented | — | — | Available | Available | Available | — |
@@ -174,7 +174,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `open.remote` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.reset` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.revert` | status | Implemented | — | — | Available | Available | Available | — |
-| `open.run` | status | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `open.run` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.stash` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.submodule` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.tag` | status | Implemented | — | — | Available | Available | Available | — |
