@@ -2230,7 +2230,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Done: b230af0
 - [x] **T092 — any-buffer-dispatch.**
   - Done: 80315ed
-- [ ] **T093 — section-layout-policy.**
+- [x] **T093 — section-layout-policy.**
+  - Done: 8c72f0e
 - [ ] **T094 — full-line-tint.**
 - [ ] **T095 — profiling-budgets.**
 - [ ] **T096 — incremental-render.**
