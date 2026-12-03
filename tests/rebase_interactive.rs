@@ -169,6 +169,18 @@ fn merged_repo() -> (TempDir, GitRepo, String) {
     (dir, repo, base)
 }
 
+/// Poll a detached worker's repository result until `condition` holds.
+fn wait_for_repository(condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the detached rebase worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 fn state(dir: &std::path::Path) -> (String, String, Vec<u8>, Vec<u8>, String, String, bool) {
     (
         git(dir, &["rev-parse", "HEAD"]),
@@ -296,17 +308,11 @@ fn prepared_message_actions_refuse_before_launch_without_mutation() {
         let chosen = plan.entries()[1].oid.clone();
         plan.set_action(&chosen, action).unwrap();
         let entries = plan.entries().to_vec();
-        assert!(plan
-            .validate_launch(&repo)
-            .unwrap_err()
-            .to_string()
-            .contains("prepared rebase message editing is not supported yet"));
+        plan.validate_launch(&repo).unwrap();
         let error = plan
-            .launch_outcome(&repo, server_binary().as_path())
+            .launch_outcome(&repo, server_binary().as_path(), &[])
             .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("prepared rebase message editing is not supported yet"));
+        assert!(error.to_string().contains("managed commit-message editor"));
         assert_eq!(plan.entries(), entries);
         assert_eq!(state(dir.path()), baseline);
     }
@@ -980,6 +986,9 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
             .any(|effect| effect["type"] == "focusView" && effect["viewId"] == status),
         "{submitted}"
     );
+    wait_for_repository(|| {
+        tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]) == "one\ntwo\n"
+    });
     assert_eq!(
         tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]),
         "one\ntwo\n"
@@ -1071,6 +1080,23 @@ fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
             .all(|effect| effect["type"] != "message"),
         "launch reported an error: {submitted}"
     );
+    let rebase_merges_ran = |events: &str| {
+        events.lines().any(|line| {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                return false;
+            };
+            event["event"] == "start"
+                && event["argv"].as_array().is_some_and(|argv| {
+                    argv.iter().any(|arg| arg == "rebase")
+                        && argv.iter().any(|arg| arg == "--rebase-merges")
+                })
+        })
+    };
+    wait_for_repository(|| {
+        std::fs::read_to_string(&trace)
+            .map(|events| rebase_merges_ran(&events))
+            .unwrap_or(false)
+    });
     assert_eq!(
         git(
             tmp.path(),
@@ -1084,14 +1110,7 @@ fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
 
     let events = std::fs::read_to_string(&trace).unwrap();
     assert!(
-        events.lines().any(|line| {
-            let event: Value = serde_json::from_str(line).unwrap();
-            event["event"] == "start"
-                && event["argv"].as_array().is_some_and(|argv| {
-                    argv.iter().any(|arg| arg == "rebase")
-                        && argv.iter().any(|arg| arg == "--rebase-merges")
-                })
-        }),
+        rebase_merges_ran(&events),
         "--rebase-merges never reached git rebase: {events}"
     );
 }
@@ -1107,12 +1126,11 @@ fn prepared_flags_keep_message_edit_refusal_and_conflict_abort_routing() {
     let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
     let chosen = plan.entries()[1].oid.clone();
     plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    plan.validate_launch(&repo).unwrap();
     let error = plan
-        .launch_outcome(&repo, server_binary().as_path())
+        .launch_outcome(&repo, server_binary().as_path(), &[])
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("prepared rebase message editing is not supported yet"));
+    assert!(error.to_string().contains("managed commit-message editor"));
     assert_eq!(state(dir.path()), baseline);
 
     // A conflicted launch still pauses for the existing abort path.
@@ -1189,4 +1207,150 @@ fn unsafe_rebase_menu_flags_warn_and_leave_the_repository_untouched() {
         "the exec option did not warn naming --exec: {texts:?}"
     );
     assert_eq!(state(dir.path()), before, "--exec touched the repository");
+}
+
+/// The exact prepared entries as `(action, oid, subject)` tuples.
+fn intended(plan: &PreparedRebase) -> Vec<(TodoAction, String, String)> {
+    plan.entries()
+        .iter()
+        .map(|entry| (entry.action, entry.oid.clone(), entry.subject.clone()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_reword_edits_through_registered_message_bridge_and_cancel_restores_state() {
+    magit_lsp_test_support::cargo_server_binary!();
+    use magit_lsp::editor::{registry, start_listener, Reply};
+    use magit_lsp::protocol::{DraftFinishReason, Effect};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    let (effects_tx, effects_rx) = mpsc::channel();
+    let socket = start_listener(
+        Arc::new(move |effects| {
+            let _ = effects_tx.send(effects);
+        }),
+        Arc::new(|_| None),
+    )
+    .expect("editor bridge listener");
+
+    // A confirmed reword message reaches Git through a registered scope draft.
+    let (dir, first_repo, base) = repo();
+    let mut plan = PreparedRebase::prepare(&first_repo, &base, &[]).unwrap();
+    let chosen = plan.entries()[1].oid.clone();
+    plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    let intended_entries = intended(&plan);
+    let operation = magit_lsp::git::RepositoryOperation::PreparedRebase(Box::new(plan.clone()));
+    let owner = "prepared-reword-confirm";
+    let scope = Arc::new(
+        registry()
+            .scope(dir.path().to_str().unwrap(), owner)
+            .unwrap(),
+    );
+    let worker_scope = scope.clone();
+    let repo_path = dir.path().to_string_lossy().into_owned();
+    let worker = std::thread::spawn(move || {
+        magit_lsp::editor::execute_operation_scoped(
+            &repo_path,
+            "",
+            socket,
+            &operation,
+            &server_binary(),
+            Some(&worker_scope),
+        )
+        .unwrap()
+    });
+    let effects = effects_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let (run, uri) = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::EditDocument { run_id, uri, .. } => Some((run_id, uri)),
+            _ => None,
+        })
+        .expect("prepared reword message edit");
+    registry()
+        .apply(owner, &run, &uri, |draft, context| {
+            let text = draft.live().unwrap().text().to_string();
+            draft.did_open(context, 1, text.as_bytes())?;
+            draft.did_change(context, 2, b"rewritten subject\n")?;
+            // Stale versions and rejected acknowledgements keep the live text.
+            assert!(draft.did_change(context, 2, b"stale\n").is_err());
+            assert!(draft
+                .finish(context, 1, DraftFinishReason::Confirm)
+                .is_err());
+            assert_eq!(draft.live().unwrap().text(), "rewritten subject\n");
+            // Detached transport retains the same text and ownership.
+            draft.did_close(context)?;
+            assert_eq!(draft.live().unwrap().text(), "rewritten subject\n");
+            draft.did_open(context, 2, b"rewritten subject\n")?;
+            draft.finish(context, 2, DraftFinishReason::Confirm)?;
+            Ok(())
+        })
+        .unwrap();
+    match worker.join().unwrap() {
+        magit_lsp::git::RepositoryOperationOutcome::PreparedRebase(Ok(())) => {}
+        outcome => panic!("unexpected prepared reword outcome: {outcome:?}"),
+    }
+    assert_eq!(intended(&plan), intended_entries, "plan entries changed");
+    assert_eq!(
+        git(
+            dir.path(),
+            &["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]
+        ),
+        "one\nrewritten subject\nthree\n"
+    );
+    assert_eq!(git(dir.path(), &["show", "HEAD~1:file"]), "two\n");
+    drop(scope);
+
+    // Cancelling the correlated draft leaves the intended plan intact, and the
+    // paused rebase aborts back to the captured repository state.
+    let (dir, second_repo, base) = repo();
+    let mut plan = PreparedRebase::prepare(&second_repo, &base, &[]).unwrap();
+    let chosen = plan.entries()[1].oid.clone();
+    plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    let intended_entries = intended(&plan);
+    let baseline = state(dir.path());
+    let operation = magit_lsp::git::RepositoryOperation::PreparedRebase(Box::new(plan.clone()));
+    let owner = "prepared-reword-cancel";
+    let scope = Arc::new(
+        registry()
+            .scope(dir.path().to_str().unwrap(), owner)
+            .unwrap(),
+    );
+    let worker_scope = scope.clone();
+    let repo_path = dir.path().to_string_lossy().into_owned();
+    let worker = std::thread::spawn(move || {
+        magit_lsp::editor::execute_operation_scoped(
+            &repo_path,
+            "",
+            socket,
+            &operation,
+            &server_binary(),
+            Some(&worker_scope),
+        )
+        .unwrap()
+    });
+    let effects = effects_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let run = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::EditDocument { run_id, .. } => Some(run_id),
+            _ => None,
+        })
+        .expect("prepared reword cancel edit");
+    assert!(
+        registry().resolve(&run, Reply::Abort),
+        "the correlated draft abort resolved the run"
+    );
+    match worker.join().unwrap() {
+        magit_lsp::git::RepositoryOperationOutcome::PreparedRebase(Err(_)) => {}
+        outcome => panic!("unexpected cancelled prepared reword outcome: {outcome:?}"),
+    }
+    assert_eq!(intended(&plan), intended_entries, "cancelled plan changed");
+    if second_repo.rebase_state().unwrap().is_some() {
+        second_repo.rebase_abort().unwrap();
+    }
+    assert_eq!(state(dir.path()), baseline);
+    assert_eq!(second_repo.rebase_state().unwrap(), None);
 }

@@ -2620,12 +2620,20 @@ fn rebase_todo_move_before(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 }
 
 fn rebase_todo_submit(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
-    match ctx
+    let view = ctx
         .view
         .rebase_todo_mut()
-        .ok_or_else(|| crate::Error::new("rebase todo view unavailable"))?
-        .submit()
-    {
+        .ok_or_else(|| crate::Error::new("rebase todo view unavailable"))?;
+    if let Some(plan) = view.prepared_plan() {
+        return Ok(CommandOutcome {
+            pop: true,
+            commit: Some(crate::git::RepositoryOperation::PreparedRebase(Box::new(
+                plan,
+            ))),
+            ..Default::default()
+        });
+    }
+    match view.submit(&[]) {
         Ok(crate::rebase_todo_view::SubmitOutcome::Saved) => Ok(CommandOutcome {
             pop: true,
             ..Default::default()
@@ -3256,9 +3264,8 @@ fn rebase_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
     let args = menu_args(ctx, "rebase")?;
     let mut switches = Vec::new();
     for key in args.switches {
-        // Preserve-merges was removed upstream, autosquash and interactive
-        // contradict the prepared plan, and message editing is not supported
-        // yet (T080).
+        // Preserve-merges was removed upstream, and autosquash and interactive
+        // contradict the prepared plan.
         if let Some(long) = match key.as_str() {
             "-p" => Some("--preserve-merges"),
             "-A" => Some("--autosquash"),

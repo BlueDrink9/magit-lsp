@@ -1428,7 +1428,8 @@ fn spawn_repository_operation(
                 companion,
             )
         }
-        crate::git::RepositoryOperation::InstantRebase(_) => {
+        crate::git::RepositoryOperation::InstantRebase(_)
+        | crate::git::RepositoryOperation::PreparedRebase(_) => {
             let config = shared.config.for_repository(std::path::Path::new(&repo));
             let admit_configs = shared.edit_configs.clone();
             let release_configs = shared.edit_configs.clone();
@@ -1582,6 +1583,24 @@ fn spawn_repository_operation(
                             }
                             (MessageLevel::Info, format!("Instant autosquash completed; marker {marker} autosquashed"))
                         }
+                    };
+                    messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
+                }
+                Ok(crate::git::RepositoryOperationOutcome::PreparedRebase(result)) => {
+                    if !shared.closing.load(Ordering::SeqCst) {
+                        match refresh_pending_views(&shared, &repo) {
+                            Ok(renders) => for render in renders {
+                                if let Some(message) = deliver_render(&shared, render) {
+                                    messages.push(message);
+                                }
+                            },
+                            Err(refresh_error) => report_pending_refresh_error(&shared, refresh_error),
+                        }
+                    }
+                    messages.extend(flush_deferred_renders(&shared, &repo));
+                    let (level, text) = match result {
+                        Ok(()) => (MessageLevel::Info, "Rebase completed".to_string()),
+                        Err(error) => (MessageLevel::Warn, format!("Rebase failed: {error}")),
                     };
                     messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
                 }

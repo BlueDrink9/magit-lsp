@@ -209,15 +209,26 @@ impl RebaseTodoView {
         }
     }
 
+    /// The exact prepared plan, when this view owns one, for deferred launch.
+    pub fn prepared_plan(&self) -> Option<PreparedRebase> {
+        match &self.owner {
+            TodoOwner::Prepared(_, plan) => Some(plan.clone()),
+            TodoOwner::Paused(_, _) => None,
+        }
+    }
+
     /// Submit a paused todo by saving it, or launch a prepared initial rebase.
-    pub fn submit(&self) -> Result<SubmitOutcome> {
+    ///
+    /// `editor_env` is the registered commit-message environment Git needs for
+    /// prepared `reword`/`squash` entries; a paused todo ignores it.
+    pub fn submit(&self, editor_env: &[(&str, &str)]) -> Result<SubmitOutcome> {
         match &self.owner {
             TodoOwner::Paused(repo, todo) => {
                 todo.save(repo)?;
                 Ok(SubmitOutcome::Saved)
             }
             TodoOwner::Prepared(repo, plan) => {
-                match plan.launch_outcome(repo, &std::env::current_exe()?)? {
+                match plan.launch_outcome(repo, &std::env::current_exe()?, editor_env)? {
                     crate::rebase_plan::LaunchOutcome::Started(result) => {
                         Ok(SubmitOutcome::Started(result))
                     }

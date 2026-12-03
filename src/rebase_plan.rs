@@ -5,7 +5,7 @@ use crate::rebase_todo::{RebaseTodo, TodoAction};
 use crate::{Error, Result};
 
 /// An initial rebase plan, bound to the exact clean repository state it captured.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedRebase {
     base: String,
     head: String,
@@ -174,15 +174,6 @@ impl PreparedRebase {
 
     /// Recheck launch inputs without changing the edited plan or repository.
     pub fn validate_launch(&self, repo: &GitRepo) -> Result<()> {
-        if self
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.action, TodoAction::Reword | TodoAction::Squash))
-        {
-            return Err(Error::new(
-                "prepared rebase message editing is not supported yet (reword and squash)",
-            ));
-        }
         if matches!(
             self.entries.first().map(|entry| entry.action),
             Some(TodoAction::Squash | TodoAction::Fixup)
@@ -293,18 +284,33 @@ impl PreparedRebase {
 
     /// Revalidate captured repository state, then launch this exact edited plan.
     pub fn launch(&self, repo: &GitRepo, executable: &std::path::Path) -> Result<()> {
-        match self.launch_outcome(repo, executable)? {
+        match self.launch_outcome(repo, executable, &[])? {
             LaunchOutcome::Started(result) => result,
         }
     }
 
     /// Revalidate, then distinguish a preflight refusal from a started Git operation.
+    ///
+    /// `editor_env` carries the registered commit-message editor variables Git
+    /// needs for `reword`/`squash`; without a managed `GIT_EDITOR` those actions
+    /// stay refused rather than falling back to an ambient terminal editor.
     pub fn launch_outcome(
         &self,
         repo: &GitRepo,
         executable: &std::path::Path,
+        editor_env: &[(&str, &str)],
     ) -> Result<LaunchOutcome> {
         self.validate_launch(repo)?;
+        if self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.action, TodoAction::Reword | TodoAction::Squash))
+            && !editor_env.iter().any(|(key, _)| *key == "GIT_EDITOR")
+        {
+            return Err(Error::new(
+                "prepared rebase message editing requires the managed commit-message editor",
+            ));
+        }
         let mut todo = String::new();
         if self.merges {
             todo.push_str("label onto\n");
@@ -364,7 +370,7 @@ impl PreparedRebase {
                 Some(todo.as_bytes()),
                 crate::rebase_sequence_editor::SequenceEditorPolicy::PreparedReplacement,
                 executable,
-                &[],
+                editor_env,
                 &self.arguments,
             ),
         ))

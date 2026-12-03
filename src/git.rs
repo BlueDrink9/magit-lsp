@@ -680,6 +680,8 @@ pub enum RepositoryOperation {
     Commit(CommitOperation),
     /// Create a typed marker and run Git's autosquash rebase.
     InstantRebase(crate::instant_rebase::InstantRebaseAuthority),
+    /// Launch an edited prepared initial rebase through the registered editor bridge.
+    PreparedRebase(Box<crate::rebase_plan::PreparedRebase>),
 }
 
 /// Result from executing a deferred repository operation.
@@ -689,6 +691,8 @@ pub enum RepositoryOperationOutcome {
     Commit(CommitOutcome),
     /// Instant autosquash phase result.
     InstantRebase(crate::instant_rebase::InstantRebaseOutcome),
+    /// Prepared initial rebase start result; a started Git failure is `Err`.
+    PreparedRebase(Result<()>),
 }
 
 /// Typed commit action selected from the commit menu.

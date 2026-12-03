@@ -113,6 +113,75 @@ fn helper_draft_kind_checks_exact_target_and_todo_requires_explicit_intent() {
     assert_eq!(cancel.abort(context).unwrap(), Reply::Abort);
 }
 
+/// The commit-message lifecycle a prepared `reword`/`squash` uses: stale
+/// versions, rejected acknowledgements and lost transport each retain the
+/// editable text and this run's ownership.
+#[cfg(unix)]
+#[test]
+fn prepared_message_draft_retains_text_and_ownership_across_stale_rejected_and_transport_failure() {
+    use magit_lsp::editor::draft::{Draft, DraftContext};
+    use magit_lsp::editor::{DraftKind, Reply, COMMIT_MESSAGE_KIND};
+    use magit_lsp::protocol::DraftFinishReason;
+
+    let dir = TempDir::new().unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(dir.path())
+        .status()
+        .unwrap()
+        .success());
+    let message = dir.path().join(".git/COMMIT_EDITMSG");
+    std::fs::write(&message, "original\n").unwrap();
+    let repo = magit_lsp::git::GitRepo::open(dir.path()).unwrap();
+
+    let mut draft = Draft::for_kind(&repo, "owner", DraftKind::CommitMessage).unwrap();
+    let run = draft.run_id().to_owned();
+    let uri = draft.uri().to_owned();
+    let repository = draft.repository().to_path_buf();
+    let context = || DraftContext {
+        owner: "owner",
+        run_id: &run,
+        uri: &uri,
+        repository: &repository,
+    };
+    let token = draft.helper_token().to_owned();
+    draft
+        .accept_helper(context(), &token, COMMIT_MESSAGE_KIND, &message)
+        .unwrap();
+    draft.did_open(context(), 1, b"original\n").unwrap();
+    draft.did_change(context(), 2, b"edited message\n").unwrap();
+
+    // A stale version is refused and keeps the accepted text.
+    assert!(draft.did_change(context(), 2, b"stale\n").is_err());
+    assert_eq!(draft.live().unwrap().text(), "edited message\n");
+    assert_eq!(draft.live().unwrap().version(), 2);
+
+    // A rejected acknowledgement does not release or reset the run.
+    assert!(draft
+        .finish(context(), 1, DraftFinishReason::Confirm)
+        .is_err());
+    assert!(!draft.is_terminal());
+    assert_eq!(draft.live().unwrap().text(), "edited message\n");
+
+    // Lost transport detaches but retains text and ownership; reattaching at
+    // the exact live identity then confirms the same message.
+    draft.did_close(context()).unwrap();
+    assert_eq!(draft.live().unwrap().text(), "edited message\n");
+    assert!(!draft.is_terminal());
+    assert!(draft.did_change(context(), 3, b"detached\n").is_err());
+    draft.did_open(context(), 2, b"edited message\n").unwrap();
+    assert_eq!(
+        draft
+            .finish(context(), 2, DraftFinishReason::Confirm)
+            .unwrap(),
+        Reply::Ok
+    );
+    assert_eq!(
+        std::fs::read_to_string(&message).unwrap(),
+        "edited message\n"
+    );
+}
+
 /// The answer the askpass tests type when Git asks for a secret.
 const ASKPASS_ANSWER: &str = "s3cret";
 /// The question Git asks in the askpass tests.

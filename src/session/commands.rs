@@ -428,6 +428,7 @@ impl Session {
                 return Ok(InvokeResult {
                     effects,
                     keymap: self.keymap_notice(&pending.caller_id),
+                    commit: outcome.commit,
                     ..InvokeResult::empty()
                 });
             }
@@ -435,6 +436,7 @@ impl Session {
             let mut all = effects;
             all.extend(result.effects);
             result.effects = all;
+            result.commit = outcome.commit;
             return Ok(result);
         }
 

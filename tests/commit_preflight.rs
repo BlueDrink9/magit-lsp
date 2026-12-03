@@ -90,6 +90,7 @@ fn commit_operation(outcome: InvokeResult) -> Option<CommitOperation> {
     outcome.commit.map(|operation| match operation {
         RepositoryOperation::Commit(operation) => operation,
         RepositoryOperation::InstantRebase(_) => panic!("unexpected instant rebase operation"),
+        RepositoryOperation::PreparedRebase(_) => panic!("unexpected prepared rebase operation"),
     })
 }
 

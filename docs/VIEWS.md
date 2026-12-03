@@ -52,7 +52,7 @@ ref rows target the revision view. See [log menu keys](./KEYMAPS.md#541-log-menu
 
 The paused merge-backend todo editor rejects `update-ref` commands; repositories using `rebase.updateRefs=true` cannot use it. A prepared initial todo is removed after execution starts, including when `edit` pauses Git or replay conflicts; the caller remains usable for refresh, conflict resolution and explicit `rebase.continue` or abort. A started execution failure reports its readable Git effect without restoring the prepared editor or automatically aborting the real operation.
 
-Prepared initial todos may display `reword` and `squash`, but launch rejects those actions: prepared message editing is not supported yet.
+Prepared initial todos may display `reword` and `squash`; launching them threads the registered commit-message editor so Git's replay callbacks open the same managed draft lifecycle as an ordinary commit message. Without that managed editor the launch stays refused rather than falling back to an ambient terminal editor.
 
 Instant fixup/squash preparation supports only a non-root target in the linear
 ancestry of `HEAD`, with staged changes and no tracked unstaged changes,
