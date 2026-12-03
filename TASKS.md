@@ -2221,7 +2221,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Verified: A3 temporary clean-marker test in `tests/rebase_state.rs` via `make test-rust FILTER="--test rebase_state"` @ 04b08c6 → `Am { conflicted: false }`, `rebase_state()` None; temporary test removed before commit.
 - [x] **T087 — bisect-state.**
   - Done: 1001bef
-- [ ] **T088 — multi-repo-identity.**
+- [x] **T088 — multi-repo-identity.**
+  - Done: a76b239
 - [ ] **T089 — worktree-operations.**
 - [ ] **T090 — submodule-workflows.**
 - [ ] **T091 — buffer-repo-context.**
