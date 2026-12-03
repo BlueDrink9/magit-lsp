@@ -2201,7 +2201,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T081 — picker-integrations.**
   - Done: `9525de9` (grouped pick separators; impl `6c94f1f` groups ref pick items by namespace)
   - Verified: `make test-rust FILTER="--test prompts --test plain_core"` exit 0; `make vscode-test` exit 0.
-- [ ] **T082 — blame-view.**
+- [x] **T082 — blame-view.**
+  - **Done:** `efeb197` (read-only `Other("blame")` view opened via `view/open` with `{path}` and optional `{revision}`: `GitRepo::blame` parses `git blame --porcelain` into one annotated row per line with short hash, author, date and summary; commit-node rows so Enter reuses the T049 revision path; unblameable targets render a message row, never an error; reuses the `refs` keymap scope. VIEWS/PROTOCOL updated; blame menu actions stay Planned R-8.1).
+  - **Verified:** `make test-rust FILTER="--test blame_view"` @ `4f804c0` → ok (4 passed).
 - [ ] **T083 — blame-inline.**
 - [ ] **T084 — run-command.**
 - [ ] **T085 — patch-workflows.**
