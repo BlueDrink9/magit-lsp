@@ -23,7 +23,9 @@ fixtures, with no Cargo metadata or package, so it is usable in a tools-only
 shell. ``--validate-publication-binding BUNDLE`` is the strict data boundary:
 it validates one producer run, every paginated job/artifact page, the upload
 identity, the run-bound manifest and the peeled original tag together; it makes
-no readiness claim and is not wired into publication yet.
+no readiness claim. The validate job persists the accepted bundle in the
+publication handoff and the protected publisher re-runs this check on those
+downloaded bytes before any mutation.
 """
 
 import argparse
@@ -205,6 +207,16 @@ ARTIFACT_DIGEST_PATTERN = re.compile(r'sha256:[0-9a-f]{64}')
 # actions/upload-artifact emits the bare lowercase hex form at the workflow
 # boundary; the writer canonicalizes it to the prefixed contract form.
 BARE_ARTIFACT_DIGEST_PATTERN = re.compile(r'[0-9a-f]{64}')
+# Publication revalidation: the validate job persists the exact binding evidence
+# it accepted inside the handoff directory, and the protected publisher
+# revalidates that downloaded document with the trusted default-branch checker
+# before the mutating make interface. The bundle is data only, never executed.
+PUBLICATION_BINDING_NAME = 'publication-binding.json'
+PUBLICATION_BINDING_FILE = (
+    f'build/release/publication-handoff/{PUBLICATION_BINDING_NAME}')
+PUBLICATION_REVALIDATION = (
+    'python3 scripts/check_release_automation.py '
+    f'--validate-publication-binding {PUBLICATION_BINDING_FILE}')
 # The lockfiles the producer hashes into a release manifest. Publication reads
 # them at the bound source commit, never from the publisher checkout.
 SOURCE_LOCK_FILES = (
@@ -364,6 +376,22 @@ def check_workflow(path=WORKFLOW):
                         None)
     if deps_line is None or publish_line is None or deps_line > publish_line:
         fail('workflow: frozen publication tooling must be installed before publishing')
+    # The publisher revalidates the exact downloaded binding evidence with the
+    # trusted default-branch checker before the mutating make interface runs.
+    # The validate job may write that evidence but may never revalidate or
+    # publish it itself.
+    revalidate_command = f'run: {PUBLICATION_REVALIDATION}'
+    revalidate_line = next((index for index, line in enumerate(publish)
+                            if line.strip() == revalidate_command), None)
+    if revalidate_line is None:
+        fail('workflow: publish must revalidate the downloaded publication '
+             'binding before any mutation')
+    if revalidate_line > publish_line:
+        fail('workflow: the publication binding revalidation must run before the '
+             'mutating make interface')
+    if '--validate-publication-binding' in validate_text:
+        fail('workflow: only the protected publisher may revalidate the '
+             'downloaded publication binding')
 
 
 def require_job(lines, name):
@@ -2458,10 +2486,9 @@ def prepare_publication_runtime(event_path):
     # aggregates plus source-checks and the strict Linux GNU build. Inference of
     # API matrix row names is neither needed nor accepted, and a missing, failed,
     # skipped or cancelled required job blocks publication here.
-    validate_run_jobs(
-        publication_api_pages(repository, f'/actions/runs/{run_id}/jobs', token,
-                              'jobs'),
-        run_id, attempt)
+    job_pages = publication_api_pages(repository, f'/actions/runs/{run_id}/jobs',
+                                      token, 'jobs')
+    validate_run_jobs(job_pages, run_id, attempt)
     tag_status, tag_body = fetch_api(repository, f'/git/ref/tags/{original_ref}', token)
     tag_document = parse_json(tag_body, 'publication original tag ref') if tag_status == 200 else None
     if tag_status != 200:
@@ -2482,9 +2509,9 @@ def prepare_publication_runtime(event_path):
     if str(Path.cwd()) not in sys.path:
         sys.path.insert(0, str(Path.cwd()))
     from scripts import download_native_candidate as transport
-    artifacts = validate_run_artifacts(
-        publication_api_pages(repository, f'/actions/runs/{run_id}/artifacts', token,
-                              'artifacts'), run_id)
+    artifact_pages = publication_api_pages(
+        repository, f'/actions/runs/{run_id}/artifacts', token, 'artifacts')
+    artifacts = validate_run_artifacts(artifact_pages, run_id)
     owner, _, repo = repository.partition('/')
     if not owner or not repo:
         fail('publication repository slug is invalid')
@@ -2662,6 +2689,27 @@ def prepare_publication_runtime(event_path):
     }
     handoff_path = handoff_dir / 'publication-handoff.json'
     handoff_path.write_text(json.dumps(handoff, sort_keys=True) + '\n',
+                            encoding='utf-8')
+    # Persist the exact binding evidence the read-only validation accepted so
+    # the protected publisher can revalidate those downloaded bytes offline,
+    # before any mutation. It is JSON data only: neither job executes it.
+    binding = {
+        'repository': repository,
+        'run_id': run_id,
+        'run_attempt': attempt,
+        'workflow_id': workflow_id,
+        'run': upstream,
+        'job_pages': job_pages,
+        'artifact_pages': artifact_pages,
+        'identity': identity,
+        'manifest': manifest,
+        'trusted': trusted,
+        'tag_status': tag_status,
+        'tag_ref': tag_document,
+        'tag_object': tag_object,
+    }
+    binding_path = handoff_dir / PUBLICATION_BINDING_NAME
+    binding_path.write_text(json.dumps(binding, sort_keys=True) + '\n',
                             encoding='utf-8')
     print(f'ok: publication handoff validated for {source_sha}; '
           f'VSIX {vsix["vsix_sha256"]}; publication is delegated to the '
@@ -4353,6 +4401,43 @@ def run_self_tests():
             handoff_path = handoff_dir / 'publication-handoff.json'
             if json.loads(handoff_path.read_text(encoding='utf-8')) != handoff:
                 fail('self-test: the runtime must write the validated handoff')
+            # The accepted binding evidence lands in the same uploaded handoff
+            # directory, so the protected publisher revalidates the exact bytes
+            # that were validated here and never re-fetches or trusts a name.
+            binding_path = handoff_dir / PUBLICATION_BINDING_NAME
+            if not binding_path.is_file() or binding_path.is_symlink():
+                fail('self-test: the runtime must persist the publication binding '
+                     'evidence as a regular handoff file')
+            binding = json.loads(binding_path.read_text(encoding='utf-8'))
+            if set(binding) != {
+                    'repository', 'run_id', 'run_attempt', 'workflow_id', 'run',
+                    'job_pages', 'artifact_pages', 'identity', 'manifest',
+                    'trusted', 'tag_status', 'tag_ref', 'tag_object'}:
+                fail('self-test: the persisted binding evidence has unexpected '
+                     f'fields {sorted(binding)!r}')
+            binding_result = validate_publication_binding_bundle(binding_path)
+            if binding_result['source_sha'] != SELF_TEST_SHA:
+                fail('self-test: the persisted binding evidence must revalidate '
+                     'to the accepted source commit')
+            # The round trip is only meaningful if tampered evidence fails closed.
+            tampered_cases = (
+                ('an identity for another artifact',
+                 lambda document: document['identity'].__setitem__(
+                     'artifact_id', '999'),
+                 'does not name one candidate artifact'),
+                ('a manifest from another source',
+                 lambda document: document['manifest'].__setitem__(
+                     'source_sha', SELF_TEST_OTHER_SHA),
+                 'not the manifest source'),
+            )
+            for index, (label, mutate, expected) in enumerate(tampered_cases):
+                tampered = json.loads(json.dumps(binding))
+                mutate(tampered)
+                tampered_path = Path(temporary) / f'tampered-binding-{index}.json'
+                tampered_path.write_text(json.dumps(tampered), encoding='utf-8')
+                expect_check(f'revalidation rejects {label}',
+                             validate_publication_binding_bundle, tampered_path,
+                             expected=expected)
             native_archive = f'magit-lsp-v{SELF_TEST_VERSION}-{ASSET}.tar.gz'
             for name in (native_archive, native_archive + '.sha256',
                          'release-manifest.json', 'release-manifest.json.sha256',
@@ -5404,6 +5489,22 @@ def run_self_tests():
              (('        run: make release-publish HANDOFF=build/release/publication-handoff/publication-handoff.json',
                '        run: true', 1),),
              'missing immutable handoff/publication contract'),
+            ('publisher without pre-mutation binding revalidation',
+             ((f'      - name: Revalidate the downloaded publication binding\n'
+               f'        run: {PUBLICATION_REVALIDATION}\n', '', 1),),
+             'must revalidate the downloaded publication binding'),
+            ('publisher revalidating after the publication mutation',
+             ((f'      - name: Revalidate the downloaded publication binding\n'
+               f'        run: {PUBLICATION_REVALIDATION}\n', '', 1),
+              ('        run: make release-publish HANDOFF=build/release/publication-handoff/publication-handoff.json\n',
+               '        run: make release-publish HANDOFF=build/release/publication-handoff/publication-handoff.json\n'
+               f'      - name: Revalidate the downloaded publication binding\n'
+               f'        run: {PUBLICATION_REVALIDATION}\n', 1)),
+             'must run before the mutating make interface'),
+            ('publisher revalidating evidence outside the handoff',
+             ((PUBLICATION_BINDING_FILE,
+               'build/release/publication-handoff/other-binding.json', 1),),
+             'must revalidate the downloaded publication binding'),
         ):
             expect_check(label, check_workflow,
                          mutated_workflow(directory, label, mutations),

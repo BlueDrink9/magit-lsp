@@ -72,6 +72,11 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - name: Install the frozen publication tooling
         run: nix develop --no-update-lock-file -c make vscode-deps
+      # Revalidate the downloaded binding evidence with the trusted default-
+      # branch checker before anything mutates external state. It reads only the
+      # handoff's own data (never executing it) and cannot publish by itself.
+      - name: Revalidate the downloaded publication binding
+        run: python3 scripts/check_release_automation.py --validate-publication-binding build/release/publication-handoff/publication-binding.json
       # The make target owns release creation and the OIDC registry lanes; this
       # job only hands it the exact downloaded bytes, and nothing here rebuilds,
       # repackages, installs a PAT or runs the crate lane.
