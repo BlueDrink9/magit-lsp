@@ -2239,6 +2239,7 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [~] **T096 — incremental-render.** Parked: T095 profiling verdict negative (docs/evidence/render-budgets.md:85; ARCHITECTURE.md:126 "deferred until profiling justifies it"); re-open only with a fixture showing materially slower render.
 - [x] **T098 — jj-fork.**
   - Done: 91c2ac3
+  - Verified: make docs-check → ok (docs/FORKING.md pointer validated; evidence doc outside DOC_FILES, links checked against check_docs.py slug rules).
 
 ### Deferred — Phase 14: Not scheduled
 
