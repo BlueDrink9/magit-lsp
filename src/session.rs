@@ -355,6 +355,25 @@ impl OpenView {
         &self.tree
     }
 
+    /// A full replacement render of the current tree, without advancing versions.
+    ///
+    /// Used when a duplicate status open resolves to this live view: the client
+    /// already holds its document, so a full replace at the current version is
+    /// enough to focus and restore it.
+    fn full_render(&self) -> ViewRender {
+        ViewRender {
+            view_id: self.descriptor.id.clone(),
+            version: self.version,
+            base_version: None,
+            text: Some(self.tree.lines.clone()),
+            edits: None,
+            cursor: None,
+            mode: self.mode,
+            pending: self.pending(),
+            menu: self.view.menu(),
+        }
+    }
+
     /// The mode this view is currently in.
     pub fn mode(&self) -> ViewMode {
         self.mode
@@ -1445,6 +1464,13 @@ impl Session {
     ///
     /// `branch` is the checked-out branch already resolved by repository
     /// discovery, so the early render can show `Head:` without waiting.
+    ///
+    /// Magit keeps one status document per repository and this session owns one
+    /// repository root, so an open while a status view is live resolves to that
+    /// view: its descriptor and a full render of its current tree are returned,
+    /// and no second view is registered. The third tuple element is `true` for a
+    /// fresh view and `false` for that resolution; a `false` tells the caller not
+    /// to start another status acquisition or register a new view id.
     pub fn open_status_loading(
         &mut self,
         id: impl Into<String>,
@@ -1453,7 +1479,14 @@ impl Session {
         repo: GitRepo,
         branch: String,
         opening: crate::status_view::StatusOpening,
-    ) -> Result<(ViewDescriptor, ViewRender)> {
+    ) -> Result<(ViewDescriptor, ViewRender, bool)> {
+        if let Some(existing) = self
+            .views
+            .iter()
+            .find(|view| matches!(view.kind(), ViewKind::Status))
+        {
+            return Ok((existing.descriptor().clone(), existing.full_render(), false));
+        }
         let view = StatusView::loading_with_branch_opening(
             repo.with_diff_context(self.diff_context),
             branch,
@@ -1466,7 +1499,7 @@ impl Session {
         if let Some(view) = self.views.get_mut(&opened.0.id) {
             view.visibility_level = level;
         }
-        Ok(opened)
+        Ok((opened.0, opened.1, true))
     }
 
     fn open_internal(

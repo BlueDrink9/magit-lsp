@@ -78,7 +78,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     // The opening discovery already resolved the repository identities, so the
     // deferred acquisition clones this handle instead of discovering again.
     let acquisition_repo = is_status.then(|| discovered_repo.clone());
-    let (descriptor, render, keymap) = {
+    let (descriptor, render, keymap, fresh) = {
         let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
         let rich = match shared
             .client
@@ -100,7 +100,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
         session.set_keymaps(keymaps);
         session.set_diff_context(config.config().diff.context);
         let placement = p.placement.unwrap_or_default();
-        let (descriptor, render) = if is_status {
+        let (descriptor, render, fresh) = if is_status {
             session.open_status_loading(
                 id.clone(),
                 placement,
@@ -110,18 +110,22 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
                 config.config().status_open().into(),
             )?
         } else {
-            session.open_with_discovered_repo(
+            let (descriptor, render) = session.open_with_discovered_repo(
                 id.clone(),
                 p.kind,
                 placement,
                 p.viewport,
                 p.args.as_ref(),
                 discovered_repo,
-            )?
+            )?;
+            (descriptor, render, true)
         };
-        let keymap = session.keymap_notice(&id);
-        (descriptor, render, keymap)
+        let keymap = session.keymap_notice(&descriptor.id);
+        (descriptor, render, keymap, fresh)
     };
+    // A duplicate status open resolves to the live view instead of registering
+    // a second same-URI document, so only a fresh open owns a new id.
+    let view_id = descriptor.id.clone();
     crate::runner::trace_current(
         "phase_session_open_render",
         serde_json::json!({ "duration_ms": session_start.elapsed().as_secs_f64() * 1000.0 }),
@@ -129,16 +133,21 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let repo = repo.as_str();
     // Publish the status begin before the loading render: the client goes idle
     // as soon as it acknowledges that render, so a begin that waited for the
-    // create reply could arrive after an early key was already sent.
-    let status_progress = shared.begin_status_progress(&shared.sender, repo);
+    // create reply could arrive after an early key was already sent. A duplicate
+    // open reuses the live view's own acquisition and starts none of its own.
+    let status_progress = fresh
+        .then(|| shared.begin_status_progress(&shared.sender, repo))
+        .flatten();
     if let Some(token) = status_progress.as_ref() {
-        shared.track_status_progress(&id, token);
+        shared.track_status_progress(&view_id, token);
     }
-    shared
-        .view_repos
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(id.clone(), repo.to_string());
+    if fresh {
+        shared
+            .view_repos
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(view_id.clone(), repo.to_string());
+    }
     // status opens arm in the deferred acquisition (`requests.rs`) so the early Head render never waits on the recursive inotify walk (`watcher.watch(…, Recursive)` at src/watcher.rs:110, measured 34–55 ms on the large repo).
     if !is_status {
         shared.ensure_watcher(repo);
@@ -166,11 +175,11 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
         serde_json::json!({ "duration_ms": total.elapsed().as_secs_f64() * 1000.0 }),
     );
     let dispatched = Dispatched::with(serde_json::to_value(descriptor)?, notifications);
-    if let Some(repository) = acquisition_repo {
+    if let (true, Some(repository)) = (fresh, acquisition_repo) {
         Ok(dispatched.with_deferred(DeferredStatus {
             repo_path: repo.to_string(),
             repository,
-            view_id: id,
+            view_id,
             generation: 0,
             trace_id: crate::runner::current_trace_id(),
             progress_token: status_progress,

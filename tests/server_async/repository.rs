@@ -35,11 +35,21 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
             assert_eq!(server.recv()["method"], "view/render");
             let keymap = server.recv();
             assert_stage_binding(&keymap, if trusted { expected } else { "Q" });
-            views.push(view);
+            if !views.contains(&view) {
+                views.push(view);
+            }
         }
+        // The subdir alias resolves to the first root's live status view: one
+        // status document per repository, so no third view id is registered.
+        assert_eq!(
+            views.len(),
+            2,
+            "the subdir alias must reuse the first root's status view"
+        );
         if trusted {
-            // A forced reload must update both aliases of the first root,
-            // without leaking that root's bindings into the second session.
+            // A forced reload must update the first root's view through either
+            // alias, without leaking that root's bindings into the second
+            // session.
             write_watched_config_atomically(
                 &first.path().join(".magit-lsp.toml"),
                 "[keys.status]\nstage = [\"X\"]\n",
@@ -48,7 +58,7 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
                 json!({"jsonrpc":"2.0", "method":"workspace/didChangeConfiguration", "params":{}}),
             );
             let mut seen = std::collections::HashSet::new();
-            while seen.len() < 3 {
+            while seen.len() < views.len() {
                 let notice = server.recv();
                 if notice["method"] != "view/keymap" {
                     continue;
@@ -455,6 +465,157 @@ fn blocked_repository_does_not_serialize_unrelated_repository_operations() {
     shutdown_and_exit(&mut server);
     let status = server.finish(Duration::from_secs(10));
     assert!(status.success(), "server exited: {status:?}");
+}
+
+/// A duplicate status open names the repository's live status view instead of
+/// publishing a second document with the same URI.
+#[test]
+fn second_status_open_returns_the_live_status_view() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("new.txt", "new\n")
+        .build();
+    let repo = repo_param(tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (view_id, version) = open_view_versioned(&mut server, 2, &repo);
+    let uri = magit_lsp::session::status_uri(&tmp.path().to_string_lossy());
+
+    server.send(open_view_message(3, &repo));
+    let reopened = server.response_with_id(3);
+    assert!(reopened.get("error").is_none(), "{reopened}");
+    assert_eq!(reopened["result"]["id"], json!(view_id), "{reopened}");
+    assert_eq!(reopened["result"]["uri"], json!(uri), "{reopened}");
+
+    // The duplicate open re-renders the live view under its own id, so no
+    // second view id is registered against the same status URI.
+    let render = server.recv();
+    assert_eq!(render["method"], json!("view/render"), "{render}");
+    assert_eq!(render["params"]["viewId"], json!(view_id), "{render}");
+    let keymap = server.recv();
+    assert_eq!(keymap["method"], json!("view/keymap"), "{keymap}");
+    assert_eq!(keymap["params"]["viewId"], json!(view_id), "{keymap}");
+
+    // URI-keyed reads still address that single live view.
+    let _ = show_all_and_ack(&mut server, 4, &view_id, version);
+    first_hunk_line(&mut server, &uri);
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// After the live status view closes, a later open creates a fresh view whose
+/// URI still serves reads.
+#[test]
+fn status_reopen_after_close_yields_a_fresh_view() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("new.txt", "new\n")
+        .build();
+    let repo = repo_param(tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (first_id, _version) = open_view_versioned(&mut server, 2, &repo);
+
+    server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/close","params":{"viewId":first_id}}));
+    let closed = server.response_with_id(3);
+    assert_eq!(closed["result"], Value::Null, "{closed}");
+    assert!(closed.get("error").is_none(), "{closed}");
+
+    let (fresh_id, version) = open_view_versioned(&mut server, 4, &repo);
+    assert_ne!(
+        fresh_id, first_id,
+        "a closed status id must not be resurrected"
+    );
+
+    let uri = magit_lsp::session::status_uri(&tmp.path().to_string_lossy());
+    let _ = show_all_and_ack(&mut server, 5, &fresh_id, version);
+    first_hunk_line(&mut server, &uri);
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// Two open repositories keep distinct status documents whose URIs each resolve
+/// to their own repository's tree.
+#[test]
+fn two_open_repositories_keep_distinct_status_documents() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (a_tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("a-only.txt", "a\n")
+        .build();
+    let (b_tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("b-only.txt", "b\n")
+        .build();
+    let repo_a = repo_param(a_tmp.path());
+    let repo_b = repo_param(b_tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (a, a_version) = open_view_versioned(&mut server, 2, &repo_a);
+    let (b, b_version) = open_view_versioned(&mut server, 3, &repo_b);
+    assert_ne!(a, b, "each repository owns its own status view");
+    let uri_a = magit_lsp::session::status_uri(&a_tmp.path().to_string_lossy());
+    let uri_b = magit_lsp::session::status_uri(&b_tmp.path().to_string_lossy());
+    assert_ne!(uri_a, uri_b, "each repository owns its own status URI");
+
+    let _ = show_all_and_ack(&mut server, 4, &a, a_version);
+    let _ = show_all_and_ack(&mut server, 5, &b, b_version);
+
+    let names_a = status_symbol_names(&mut server, &uri_a);
+    let names_b = status_symbol_names(&mut server, &uri_b);
+    assert!(
+        names_a.iter().any(|name| name.contains("a-only.txt")),
+        "A's URI must resolve to A's tree: {names_a:?}"
+    );
+    assert!(
+        !names_a.iter().any(|name| name.contains("b-only.txt")),
+        "A's URI must not resolve to B's tree: {names_a:?}"
+    );
+    assert!(
+        names_b.iter().any(|name| name.contains("b-only.txt")),
+        "B's URI must resolve to B's tree: {names_b:?}"
+    );
+    assert!(
+        !names_b.iter().any(|name| name.contains("a-only.txt")),
+        "B's URI must not resolve to A's tree: {names_b:?}"
+    );
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// Every symbol name in the outline a status URI currently resolves to.
+fn status_symbol_names(server: &mut TestServer, uri: &str) -> Vec<String> {
+    server.send(json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "textDocument/documentSymbol",
+        "params": {"textDocument": {"uri": uri}},
+    }));
+    let response = server.response_with_id(90);
+    let symbols: Vec<lsp_types::DocumentSymbol> =
+        serde_json::from_value(response["result"].clone())
+            .unwrap_or_else(|error| panic!("documentSymbol for {uri}: {error}: {response}"));
+    let mut names = Vec::new();
+    collect_symbol_names(&symbols, &mut names);
+    names
+}
+
+/// Collect symbol names recursively.
+fn collect_symbol_names(symbols: &[lsp_types::DocumentSymbol], names: &mut Vec<String>) {
+    for symbol in symbols {
+        names.push(symbol.name.clone());
+        if let Some(children) = &symbol.children {
+            collect_symbol_names(children, names);
+        }
+    }
 }
 
 #[test]
