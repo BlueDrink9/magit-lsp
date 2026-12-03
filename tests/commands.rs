@@ -1475,3 +1475,145 @@ mod fetch;
 mod more;
 #[path = "commands/push_pull.rs"]
 mod push_pull;
+
+#[test]
+fn open_run_runs_git_in_the_repository_root_and_records_the_invocation() {
+    use magit_lsp::runner;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let cwd = tmp.path().display().to_string();
+    let root = tmp.git(&["rev-parse", "--show-toplevel"]);
+    test.ui()
+        .reply_text(Some("rev-parse --show-toplevel".into()));
+
+    let outcome = test.invoke_ui("open.run");
+
+    let info = outcome
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Message {
+                level: MessageLevel::Info,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a success message");
+    assert!(info.contains(root.trim()), "stdout is surfaced: {info}");
+    assert!(outcome.render.is_some(), "the status view refreshes");
+    let record = runner::global_log()
+        .iter()
+        .into_iter()
+        .rev()
+        .find(|record| {
+            record.cwd == cwd
+                && record.args == vec!["rev-parse".to_string(), "--show-toplevel".to_string()]
+        })
+        .expect("the invocation is recorded");
+    assert_eq!(record.exit_code, 0);
+}
+
+#[test]
+fn open_run_reports_a_failed_command_without_mutating_and_records_the_attempt() {
+    use magit_lsp::runner;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let cwd = tmp.path().display().to_string();
+    let before_status = tmp.git(&["status", "--porcelain"]);
+    let before_head = tmp.git(&["rev-parse", "HEAD"]);
+    test.ui()
+        .reply_text(Some("rev-parse --verify missing-revision".into()));
+
+    let outcome = test.invoke_ui("open.run");
+
+    let warning = outcome
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Message {
+                level: MessageLevel::Warn,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a warning");
+    assert!(
+        warning.contains("git rev-parse --verify missing-revision failed"),
+        "readable failure summary: {warning}"
+    );
+    assert_eq!(tmp.git(&["status", "--porcelain"]), before_status);
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]), before_head);
+    let record = runner::global_log()
+        .iter()
+        .into_iter()
+        .rev()
+        .find(|record| {
+            record.cwd == cwd
+                && record.args
+                    == vec![
+                        "rev-parse".to_string(),
+                        "--verify".to_string(),
+                        "missing-revision".to_string(),
+                    ]
+        })
+        .expect("the failed attempt is recorded");
+    assert_ne!(record.exit_code, 0);
+}
+
+#[test]
+fn open_run_blank_answer_warns_without_running_or_refreshing() {
+    use magit_lsp::runner;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let cwd = tmp.path().display().to_string();
+    let last_id = runner::global_log()
+        .iter()
+        .into_iter()
+        .filter(|record| record.cwd == cwd)
+        .map(|record| record.id)
+        .max()
+        .unwrap_or(0);
+    test.ui().reply_text(Some("   ".into()));
+    let lines = test.tree().lines.clone();
+
+    let outcome = test.invoke_ui("open.run");
+
+    let warning = outcome
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Message {
+                level: MessageLevel::Warn,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a warning");
+    assert_eq!(warning, "Enter a git command to run");
+    assert_eq!(
+        test.tree().lines,
+        lines,
+        "a blank answer does not refresh the status view"
+    );
+    let recorded: Vec<_> = runner::global_log()
+        .iter()
+        .into_iter()
+        .filter(|record| record.cwd == cwd && record.id > last_id)
+        .collect();
+    assert!(
+        recorded.is_empty(),
+        "no git invocation is recorded: {recorded:?}"
+    );
+}

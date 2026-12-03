@@ -4457,6 +4457,12 @@ impl GitRepo {
         Self::command_in(&self.root, args)
     }
 
+    /// Run an arbitrary `git` invocation in the repository root, returning its
+    /// standard output; the invocation is recorded in the process log.
+    pub fn run_command(&self, args: &[&str]) -> Result<String> {
+        self.run(args)
+    }
+
     fn command_with_input(&self, args: &[&str], input: &[u8]) -> Result<String> {
         let started = Instant::now();
         tracing::debug!(cwd = %self.root.display(), args = ?args, "git");

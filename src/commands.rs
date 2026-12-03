@@ -575,6 +575,8 @@ pub enum PromptAction {
     },
     /// Reset HEAD and the index to the answered revision, keeping local changes.
     ResetKeep,
+    /// Run the answered whitespace-separated git arguments in the repository root.
+    RunCommand,
 }
 
 /// Notes operation selected before asking for its explicit commit target.
@@ -776,6 +778,40 @@ pub fn resume_prompt(
             })
         }
         PromptAction::MergePlain => merge_plain_answered(ctx, answer),
+        PromptAction::RunCommand => {
+            let PromptValue::Text(text) = answer else {
+                return Err(crate::Error::new("Expected git arguments"));
+            };
+            let args: Vec<&str> = text.split_whitespace().collect();
+            if args.is_empty() {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a git command to run",
+                ));
+                return Ok(CommandOutcome::default());
+            }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            match repo.run_command(&args) {
+                Ok(stdout) => {
+                    let stdout = stdout.trim_end();
+                    if stdout.is_empty() {
+                        ctx.info(format!("Ran git {}", args.join(" ")));
+                    } else {
+                        ctx.info(format!("Ran git {}\n{stdout}", args.join(" ")));
+                    }
+                }
+                Err(err) => ctx.effects.push(Effect::Message {
+                    level: MessageLevel::Warn,
+                    text: err.to_string(),
+                    hint: None,
+                    detail: None,
+                }),
+            }
+            Ok(CommandOutcome {
+                refresh: true,
+                ..Default::default()
+            })
+        }
         PromptAction::BranchCreateStart => {
             let PromptValue::Text(startpoint) = answer else {
                 return Err(crate::Error::new("Expected a starting point"));
@@ -2361,7 +2397,14 @@ fn build() -> Registry {
             run: open_cherries,
             effects: &[],
         },
-        planned("open.run", Scope::Status, "Run a Git command", "R-8.2"),
+        command! {
+            id: "open.run",
+            scope: Scope::Status,
+            doc: "Run a Git command",
+            status: CommandStatus::Implemented,
+            run: open_run,
+            effects: &[],
+        },
         command! {
             id: "open.process-log",
             scope: Scope::Status,
@@ -4964,6 +5007,20 @@ fn open_dispatch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 fn open_process_log(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     Ok(CommandOutcome {
         open_view: Some((ViewKind::ProcessLog, Placement::Main)),
+        ..Default::default()
+    })
+}
+
+/// Prompt for whitespace-separated git arguments to run in the repository root.
+fn open_run(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if refuse_unsupported_args(ctx, "open.run")? {
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Run a Git command", "", "git arguments"),
+            PromptAction::RunCommand,
+        )),
         ..Default::default()
     })
 }
