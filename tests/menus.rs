@@ -37,6 +37,15 @@ fn remote_and_tag_actions_keep_exact_identity_and_implementation_status() {
             "tag",
             vec![("t", "tag.create", "tag"), ("k", "tag.delete", "delete")],
         ),
+        (
+            "config",
+            vec![
+                ("n", "config.set-user-name", "Set user.name"),
+                ("e", "config.set-user-email", "Set user.email"),
+                ("r", "config.set-pull-rebase", "Set pull.rebase"),
+                ("p", "config.set-push-default", "Set push.default"),
+            ],
+        ),
     ] {
         let menu = menus::named(name).unwrap();
         for (expected_key, expected_command, expected_label) in expected {
@@ -380,6 +389,21 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
             local_command: command.to_string(),
         });
     }
+    // The config menu's settings rows are project-local shortcuts, so
+    // `magit-keys.txt` stays pristine.
+    for (key, command) in [
+        ("n", "config.set-user-name"),
+        ("e", "config.set-user-email"),
+        ("r", "config.set-pull-rebase"),
+        ("p", "config.set-push-default"),
+    ] {
+        reference.push(AuditAction {
+            menu: "config".to_string(),
+            key: key.to_string(),
+            magit_command: "-".to_string(),
+            local_command: command.to_string(),
+        });
+    }
     // Magit's merge-abort lives in the in-progress-only action group, which
     // `magit-keys.txt` excludes as a static reference; this project exposes it
     // as a static menu key, so the audit gains one project-local row here.
@@ -532,6 +556,7 @@ fn every_menu_opener_is_implemented_and_pushes_its_menu() {
     let openers = [
         ("open.commit", "commit"),
         ("open.branch", "branch"),
+        ("open.config", "config"),
         ("open.fetch", "fetch"),
         ("open.pull", "pull"),
         ("open.push", "push"),
@@ -1068,4 +1093,52 @@ fn collapsed_rebase_menu_expands_and_selects_arguments() {
         other => panic!("expected the set exec option, got {other:?}"),
     }
     assert_eq!(menu.preview(), "git rebase --exec=echo hi --signoff");
+}
+
+#[test]
+fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
+    for profile in [Profile::Standard, Profile::Vim] {
+        let (tmp, _repo) = RepoFixture::new()
+            .commit("init", [("f.txt", TEN_LINES)])
+            .build();
+        tmp.git(&["config", "--local", "user.name", "Ada Lovelace"]);
+        tmp.git(&["config", "--local", "user.email", "ada@example.com"]);
+        tmp.git(&["config", "--local", "pull.rebase", "merges"]);
+        tmp.git(&["config", "--local", "push.default", "current"]);
+        let (mut test, _initial) = TestSession::open_status(&tmp, profile);
+        test.ack();
+
+        let outcome = test.press("e");
+        let (render, _keymap) = outcome.opened.first().expect("the config menu opens");
+        assert_eq!(
+            render.menu.as_ref().map(|menu| menu.id.as_str()),
+            Some("config"),
+            "{}: e opens the config menu",
+            profile.as_str()
+        );
+        let menu = test.menu(&render.view_id).expect("config menu model");
+        assert!(
+            matches!(menu.item("-l"), Some(Item::Switch { on: true, .. })),
+            "{}: -l defaults on",
+            profile.as_str()
+        );
+        assert!(matches!(
+            menu.item("-g"),
+            Some(Item::Switch { on: false, .. })
+        ));
+        assert!(matches!(
+            menu.item("-f"),
+            Some(Item::Switch { on: false, .. })
+        ));
+        assert!(matches!(menu.item("=f"), Some(Item::Option { .. })));
+        for (key, label) in [
+            ("n", "Set user.name (Ada Lovelace)"),
+            ("e", "Set user.email (ada@example.com)"),
+            ("r", "Set pull.rebase (merges)"),
+            ("p", "Set push.default (current)"),
+        ] {
+            let item = menu.item(key).expect("settings row");
+            assert_eq!(item.label(), label, "{}: {key}", profile.as_str());
+        }
+    }
 }

@@ -17,6 +17,7 @@ const OPENERS: &[(&str, &str)] = &[
     ("open.branch", "Branch"),
     ("open.bisect", "Bisect"),
     ("open.commit", "Commit"),
+    ("open.config", "Config"),
     ("open.diff", "Diff"),
     ("open.fetch", "Fetch"),
     ("open.pull", "Pull"),

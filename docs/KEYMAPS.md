@@ -67,6 +67,7 @@ Parent motion goes to the immediate containing header; roots stay put.
 | `status.apply` | `a` | `a` |
 | `open.commit` | `c` | `c` |
 | `open.branch` | `b` | `b` |
+| `open.config` | `e` | `e` |
 | `open.log` | `l` | `l` |
 | `open.diff` | `d` | `d` |
 | `open.fetch` | `f` | `f` |
@@ -292,6 +293,26 @@ or wildcard characters. No list or wildcard expansion is performed. The
 assume-unchanged actions are implemented: `u` sets the bit and `U` clears it,
 using the same exact single-path prompt. Assume-unchanged is a performance
 promise to Git, not an ignore rule or an untrack operation.
+
+#### 5.4.7 Config menu: supported subset
+
+Open the config menu with `e` from status. These menu keys are identical in both
+profiles. The scope is chosen before the action: `-l` local (the default) and
+`-g` global are switches, while `-f` selects a configuration file and `=f`
+sets its path. Exactly one scope is required; selecting zero or more than one,
+or `-f` without a path, reports a message and writes nothing.
+
+| Keys | Supported action |
+| --- | --- |
+| `n` | Set `user.name`: prompt for a single-line value; `unset` clears it |
+| `e` | Set `user.email`: prompt for a single-line value; `unset` clears it |
+| `r` | Set `pull.rebase`: prompt for `true`, `false`, `merges`, `interactive`, or `unset` |
+| `p` | Set `push.default`: prompt for `nothing`, `current`, `upstream`, `simple`, `matching`, or `unset` |
+
+The Settings rows show the repository-local explicit value, `unset` when
+absent, or `unreadable` when Git fails to read it. Writes go to the chosen
+scope only; a global write leaves the repository-local key unset. Clearing
+uses `git config --unset-all` in that scope.
 
 ### 5.5 Commit-message scope
 

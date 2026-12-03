@@ -484,6 +484,11 @@ pub enum PromptAction {
         setting: String,
         branch: Option<String>,
     },
+    /// Apply one configuration setting in the scope chosen from the config menu.
+    ConfigValue {
+        setting: String,
+        scope: crate::git::ConfigScope,
+    },
     /// Create a tag with the answered name.
     TagCreate {
         /// The tag menu's `-a` selection.
@@ -1307,6 +1312,47 @@ pub fn resume_prompt(
                     "Configured {setting}{}",
                     branch.map(|b| format!(" for {b}")).unwrap_or_default()
                 )),
+                Err(err) => report_config_error(ctx, &err),
+            }
+            Ok(CommandOutcome {
+                refresh: true,
+                ..Default::default()
+            })
+        }
+        PromptAction::ConfigValue { setting, scope } => {
+            let PromptValue::Text(answer) = answer else {
+                return Err(crate::Error::new("Expected a configuration value"));
+            };
+            let value = answer.trim();
+            let clear = value.eq_ignore_ascii_case("unset");
+            let result = GitRepo::open(ctx.repo_path).and_then(|repo| match setting.as_str() {
+                "user.name" | "user.email" => {
+                    if !clear && (value.is_empty() || value.contains(['\n', '\r'])) {
+                        return Err(crate::Error::new("A single-line value is required"));
+                    }
+                    repo.config_set_scoped(&scope, &setting, (!clear).then_some(value))
+                }
+                "pull.rebase" => {
+                    let parsed = parse_rebase_value(value, clear)?;
+                    repo.config_set_scoped(
+                        &scope,
+                        &setting,
+                        parsed.map(crate::git::RebaseValue::as_str),
+                    )
+                }
+                "push.default" => {
+                    let parsed: Option<crate::git::PushDefault> = if clear {
+                        None
+                    } else {
+                        Some(crate::git::PushDefault::parse(value)?)
+                    };
+                    let canonical = parsed.map(|value| format!("{value:?}").to_ascii_lowercase());
+                    repo.config_set_scoped(&scope, &setting, canonical.as_deref())
+                }
+                _ => Err(crate::Error::new("Invalid configuration selection")),
+            });
+            match result {
+                Ok(()) => ctx.info(format!("Set {setting} ({scope})")),
                 Err(err) => report_config_error(ctx, &err),
             }
             Ok(CommandOutcome {
@@ -2414,6 +2460,11 @@ fn build() -> Registry {
             effects: &[],
         },
         menu("open.branch", "Open the branch menu", open_branch),
+        menu("open.config", "Open the config menu", open_config),
+        command! { id: "config.set-user-name", scope: Scope::MenuAction, doc: "Set the user.name configuration value", status: CommandStatus::Implemented, run: config_set_user_name, effects: &[] },
+        command! { id: "config.set-user-email", scope: Scope::MenuAction, doc: "Set the user.email configuration value", status: CommandStatus::Implemented, run: config_set_user_email, effects: &[] },
+        command! { id: "config.set-pull-rebase", scope: Scope::MenuAction, doc: "Set the pull.rebase configuration value", status: CommandStatus::Implemented, run: config_set_pull_rebase, effects: &[] },
+        command! { id: "config.set-push-default", scope: Scope::MenuAction, doc: "Set the push.default configuration value", status: CommandStatus::Implemented, run: config_set_push_default, effects: &[] },
         menu("open.log", "Open the log menu", open_log),
         command! {
             id: "log.current",
@@ -5514,6 +5565,165 @@ fn open_branch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         .ok_or_else(|| crate::Error::new("The `branch` menu is not implemented yet."))?;
     if let Ok(repo) = GitRepo::open(ctx.repo_path) {
         crate::menus::branch::annotate(&mut menu, &repo);
+    }
+    Ok(CommandOutcome {
+        open_menu: Some(menu),
+        ..Default::default()
+    })
+}
+
+/// Resolve the config menu's selected scope, or report a readable message and
+/// return `None` when the selection is not exactly one usable scope.
+fn config_scope(ctx: &mut CommandCtx<'_>) -> Result<Option<crate::git::ConfigScope>> {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected config switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    for key in &args.switches {
+        if !matches!(key.as_str(), "-l" | "-g" | "-f") {
+            ctx.info(format!("Unsupported config switch {key}"));
+            return Ok(None);
+        }
+    }
+    for key in args.options.keys() {
+        if key != "=f" {
+            ctx.info(format!("Unsupported config option {key}"));
+            return Ok(None);
+        }
+    }
+    let local = args.switches.iter().any(|key| key == "-l");
+    let global = args.switches.iter().any(|key| key == "-g");
+    let file = args.switches.iter().any(|key| key == "-f");
+    if [local, global, file]
+        .iter()
+        .filter(|selected| **selected)
+        .count()
+        != 1
+    {
+        ctx.info("Select exactly one configuration scope: -l, -g, or -f");
+        return Ok(None);
+    }
+    let path = args
+        .options
+        .get("=f")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    if !file && path.is_some() {
+        ctx.info("A configuration file path requires -f");
+        return Ok(None);
+    }
+    if file {
+        let Some(path) = path else {
+            ctx.info("A configuration file path is required with -f");
+            return Ok(None);
+        };
+        return Ok(Some(crate::git::ConfigScope::File(
+            std::path::PathBuf::from(path),
+        )));
+    }
+    Ok(Some(if global {
+        crate::git::ConfigScope::Global
+    } else {
+        crate::git::ConfigScope::Local
+    }))
+}
+
+/// Read the explicit value of one config setting in `scope`, or `None` when
+/// unset. An unparseable stored closed-set value is an error so the menu can
+/// render it as `unreadable` rather than misreport it as `unset`.
+fn config_current(
+    repo: &GitRepo,
+    scope: &crate::git::ConfigScope,
+    setting: &str,
+) -> Result<Option<String>> {
+    match setting {
+        "pull.rebase" => repo
+            .config_get_scoped(scope, "pull.rebase")?
+            .map(|value| {
+                crate::git::RebaseValue::parse(&value)
+                    .map(|value| value.to_string())
+                    .ok_or_else(|| crate::Error::new(format!("Invalid pull.rebase value: {value}")))
+            })
+            .transpose(),
+        "push.default" => repo
+            .config_get_scoped(scope, "push.default")?
+            .map(|value| {
+                crate::git::PushDefault::parse(&value)
+                    .map(|value| format!("{value:?}").to_ascii_lowercase())
+            })
+            .transpose(),
+        key => Ok(repo
+            .config_get_scoped(scope, key)?
+            .map(|value| value.trim().to_owned())),
+    }
+}
+
+/// Start a config setting write: resolve the menu-selected scope, preview the
+/// explicit scoped value, and ask for the new value (or `unset`).
+fn config_set(ctx: &mut CommandCtx<'_>, setting: &str) -> Result<CommandOutcome> {
+    let Some(scope) = config_scope(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let current = match config_current(&repo, &scope, setting) {
+        Ok(value) => value,
+        Err(err) => {
+            report_config_error(ctx, &err);
+            return Ok(CommandOutcome::default());
+        }
+    };
+    let (display, default) = match &current {
+        Some(value) if !value.is_empty() => (value.clone(), value.clone()),
+        _ => ("unset".to_string(), String::new()),
+    };
+    let mut prompt = branch_name_prompt(
+        &format!("Set {setting} ({scope}; current: {display}) — type unset to clear"),
+        &default,
+        "Value or unset",
+    );
+    prompt.detail = current;
+    Ok(CommandOutcome {
+        prompt: Some((
+            prompt,
+            PromptAction::ConfigValue {
+                setting: setting.to_string(),
+                scope,
+            },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Set `user.name` through the config menu.
+fn config_set_user_name(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set(ctx, "user.name")
+}
+
+/// Set `user.email` through the config menu.
+fn config_set_user_email(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set(ctx, "user.email")
+}
+
+/// Set `pull.rebase` through the config menu.
+fn config_set_pull_rebase(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set(ctx, "pull.rebase")
+}
+
+/// Set `push.default` through the config menu.
+fn config_set_push_default(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    config_set(ctx, "push.default")
+}
+
+/// Open the config menu with its settings rows annotated.
+fn open_config(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let mut menu = crate::menus::by_name("config", ctx.keymaps)
+        .ok_or_else(|| crate::Error::new("The `config` menu is not implemented yet."))?;
+    if let Ok(repo) = GitRepo::open(ctx.repo_path) {
+        crate::menus::config::annotate(&mut menu, &repo);
     }
     Ok(CommandOutcome {
         open_menu: Some(menu),

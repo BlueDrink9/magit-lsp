@@ -14,6 +14,7 @@ mod blame;
 pub mod branch;
 mod cherry_pick;
 mod commit;
+pub mod config;
 mod diff;
 mod dispatch;
 mod fetch;
@@ -186,6 +187,18 @@ pub fn build(def: &MenuDef) -> Menu {
         }
         menu.save_args();
     }
+    if def.id == "config" {
+        for group in &mut menu.groups {
+            for item in &mut group.items {
+                if let Item::Switch { key, on, .. } = item {
+                    if key == "-l" {
+                        *on = true;
+                    }
+                }
+            }
+        }
+        menu.save_args();
+    }
     menu
 }
 
@@ -258,6 +271,7 @@ pub fn all() -> Vec<MenuDef> {
         patch::apply_definition(),
         patch::create_definition(),
         blame::definition(),
+        config::definition(),
     ]
 }
 

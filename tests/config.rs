@@ -918,3 +918,171 @@ fn hot_reload_picks_up_changes_and_keeps_the_previous_config_on_error() {
         vec!["w"]
     );
 }
+
+// The config menu writes git configuration through the same command path a
+// client uses: menu arguments select the scope, then a prompt supplies the
+// value. These tests drive `Session::invoke_ui` so prompts are answered.
+mod config_menu_actions {
+    use magit_lsp::config::Profile;
+    use magit_lsp::git::{ConfigScope, GitRepo};
+    use magit_lsp::protocol::ViewInvokeParams;
+    use magit_lsp::session::InvokeResult;
+    use magit_lsp_test_support::{message_texts, RepoFixture, TestSession, TEN_LINES};
+    use serde_json::{json, Value};
+
+    fn fixture() -> RepoFixture {
+        RepoFixture::new()
+            .commit("init", [("f.txt", TEN_LINES)])
+            .build()
+            .0
+    }
+
+    fn invoke_setting(test: &mut TestSession, command: &str, args: Value) -> InvokeResult {
+        test.session
+            .invoke_ui(
+                &ViewInvokeParams {
+                    view_id: "v1".to_string(),
+                    command: command.to_string(),
+                    version: None,
+                    args: Some(args),
+                    cursor: None,
+                    selection: None,
+                },
+                &test.ui,
+            )
+            .expect("invoke a config setting")
+    }
+
+    fn local_config(fixture: &RepoFixture) -> String {
+        std::fs::read_to_string(fixture.path().join(".git/config")).unwrap_or_default()
+    }
+
+    #[test]
+    fn user_name_with_global_scope_writes_user_config_and_leaves_local_unset() {
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.ack();
+
+        test.ui.reply_text(Some("Global Ada".to_string()));
+        let result = invoke_setting(
+            &mut test,
+            "config.set-user-name",
+            json!({"switches": ["-g"], "options": {}}),
+        );
+        assert!(
+            message_texts(&result.effects)
+                .iter()
+                .any(|text| text.contains("Set user.name (global)")),
+            "the write reports success: {:?}",
+            result.effects
+        );
+        assert_eq!(
+            fixture
+                .git(&["config", "--global", "--get", "user.name"])
+                .trim(),
+            "Global Ada"
+        );
+        assert!(
+            !local_config(&fixture).contains("user.name"),
+            "a global write leaves the repository-local user.name unset"
+        );
+        fixture.git(&["config", "--global", "--unset-all", "user.name"]);
+    }
+
+    #[test]
+    fn invalid_scope_missing_file_or_bad_value_reports_a_message_and_writes_nothing() {
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.ack();
+
+        for args in [
+            json!({"switches": ["-l", "-g"], "options": {}}),
+            json!({"switches": ["-f"], "options": {}}),
+        ] {
+            let result = invoke_setting(&mut test, "config.set-user-name", args);
+            assert!(
+                !message_texts(&result.effects).is_empty(),
+                "an invalid scope reports a message: {:?}",
+                result.effects
+            );
+        }
+
+        // A rejected value is reported after the prompt and still writes nothing.
+        test.ui.reply_text(Some("   ".to_string()));
+        let result = invoke_setting(
+            &mut test,
+            "config.set-user-name",
+            json!({"switches": ["-l"], "options": {}}),
+        );
+        assert!(
+            !message_texts(&result.effects).is_empty(),
+            "a bad value reports a message: {:?}",
+            result.effects
+        );
+        assert!(
+            !local_config(&fixture).contains("user.name"),
+            "no failed attempt wrote a configuration value"
+        );
+    }
+
+    #[test]
+    fn pull_rebase_persists_every_value_and_unset_clears_it() {
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.ack();
+
+        for value in ["merges", "interactive"] {
+            test.ui.reply_text(Some(value.to_string()));
+            let result = invoke_setting(
+                &mut test,
+                "config.set-pull-rebase",
+                json!({"switches": ["-l"], "options": {}}),
+            );
+            assert!(
+                message_texts(&result.effects)
+                    .iter()
+                    .any(|text| text.contains("Set pull.rebase (local)")),
+                "{value} is reported as written: {:?}",
+                result.effects
+            );
+            let repo = GitRepo::open(fixture.path()).expect("open repository");
+            assert_eq!(
+                repo.config_get_scoped(&ConfigScope::Local, "pull.rebase")
+                    .expect("read pull.rebase")
+                    .as_deref(),
+                Some(value)
+            );
+        }
+
+        test.ui.reply_text(Some("unset".to_string()));
+        invoke_setting(
+            &mut test,
+            "config.set-pull-rebase",
+            json!({"switches": ["-l"], "options": {}}),
+        );
+        let repo = GitRepo::open(fixture.path()).expect("open repository");
+        assert_eq!(
+            repo.config_get_scoped(&ConfigScope::Local, "pull.rebase")
+                .expect("read cleared pull.rebase"),
+            None,
+            "unset clears pull.rebase"
+        );
+    }
+
+    #[test]
+    fn unreadable_pull_rebase_value_renders_unreadable_in_the_menu() {
+        let fixture = fixture();
+        fixture.git(&["config", "--local", "pull.rebase", "bogus"]);
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Standard);
+        test.ack();
+
+        let outcome = test.press("e");
+        let (render, _keymap) = outcome.opened.first().expect("the config menu opens");
+        let menu = test.menu(&render.view_id).expect("config menu model");
+        let label = menu.item("r").expect("pull.rebase row").label().to_string();
+        assert!(
+            label.contains("unreadable"),
+            "an invalid stored value renders unreadable: {label}"
+        );
+    }
+}

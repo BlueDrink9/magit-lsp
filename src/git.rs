@@ -51,7 +51,8 @@ impl PushDefault {
             Self::Matching => "matching",
         }
     }
-    fn parse(value: &str) -> Result<Self> {
+    /// Parse one stored or typed `push.default` value.
+    pub fn parse(value: &str) -> Result<Self> {
         match value {
             "nothing" => Ok(Self::Nothing),
             "current" => Ok(Self::Current),
@@ -59,6 +60,38 @@ impl PushDefault {
             "simple" => Ok(Self::Simple),
             "matching" => Ok(Self::Matching),
             _ => Err(Error::new(format!("Invalid push.default value: {value}"))),
+        }
+    }
+}
+
+/// The Git configuration file a scoped read or write targets.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfigScope {
+    /// The repository's own `.git/config`.
+    Local,
+    /// The current user's global configuration.
+    Global,
+    /// One explicit file, passed to Git with `--file`.
+    File(PathBuf),
+}
+
+impl ConfigScope {
+    /// The file-scope arguments placed before `--get` or the key.
+    fn args(&self) -> Vec<String> {
+        match self {
+            Self::Local => vec!["--local".to_string()],
+            Self::Global => vec!["--global".to_string()],
+            Self::File(path) => vec!["--file".to_string(), path.to_string_lossy().into_owned()],
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local => f.write_str("local"),
+            Self::Global => f.write_str("global"),
+            Self::File(path) => write!(f, "file {}", path.display()),
         }
     }
 }
@@ -2567,7 +2600,49 @@ impl GitRepo {
     /// rather than a failed invocation: the miss keeps its `git_call` trace but
     /// stays out of the process log, so only real Git failures are recorded.
     fn config_get(&self, key: &str) -> Result<Option<String>> {
-        let args = ["config", "--local", "--get", key];
+        self.config_get_scoped(&ConfigScope::Local, key)
+    }
+
+    /// Read one configuration value from an explicit scope. A missing key is
+    /// the expected `None`; any other failure is an error so callers never
+    /// misrender it as unset.
+    pub fn config_get_scoped(&self, scope: &ConfigScope, key: &str) -> Result<Option<String>> {
+        let mut args = vec!["config".to_string()];
+        args.extend(scope.args());
+        args.push("--get".to_string());
+        args.push(key.to_string());
+        self.config_read(&args)
+    }
+
+    /// Set or clear (with `--unset-all`) one value in an explicit scope.
+    pub fn config_set_scoped(
+        &self,
+        scope: &ConfigScope,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<()> {
+        let mut args = vec!["config".to_string()];
+        args.extend(scope.args());
+        match value {
+            Some(value) => {
+                args.push(key.to_string());
+                args.push(value.to_string());
+            }
+            None => {
+                args.push("--unset-all".to_string());
+                args.push(key.to_string());
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match self.run(&args) {
+            Ok(_) => Ok(()),
+            Err(error) if value.is_none() && is_missing_config_clear(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn config_read(&self, args: &[String]) -> Result<Option<String>> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let started = Instant::now();
         tracing::debug!(cwd = %self.root.display(), args = ?args, "git");
         let mut command = git_command(&self.root, &args, Stdio::null(), &[]);
@@ -2578,13 +2653,11 @@ impl GitRepo {
             tracing::debug!(cwd = %self.root.display(), args = ?args, "git config key unset");
             return Ok(None);
         }
-        Ok(Some(Self::finish_command(
-            &self.root,
-            &args,
-            &[],
-            started,
-            out,
-        )?))
+        Ok(Some(
+            Self::finish_command(&self.root, &args, &[], started, out)?
+                .trim()
+                .to_owned(),
+        ))
     }
 
     fn repo_string_config(&self, key: &str) -> Result<Option<String>> {
