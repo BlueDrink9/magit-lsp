@@ -2204,7 +2204,9 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T082 — blame-view.**
   - **Done:** `efeb197` (read-only `Other("blame")` view opened via `view/open` with `{path}` and optional `{revision}`: `GitRepo::blame` parses `git blame --porcelain` into one annotated row per line with short hash, author, date and summary; commit-node rows so Enter reuses the T049 revision path; unblameable targets render a message row, never an error; reuses the `refs` keymap scope. VIEWS/PROTOCOL updated; blame menu actions stay Planned R-8.1).
   - **Verified:** `make test-rust FILTER="--test blame_view"` @ `4f804c0` → ok (4 passed).
-- [ ] **T083 — blame-inline.**
+- [x] **T083 — blame-inline.**
+  - Done: `1f97e25`
+  - Verified: docs/VIEWS.md blame row and docs/PROTOCOL.md provider list record `textDocument/inlayHint` @ 245ac9b → present
 - [ ] **T084 — run-command.**
 - [ ] **T085 — patch-workflows.**
   - Planning hint (2026-11-22): inspect the existing safe-apply path before deciding whether `--check` refusal suffices or a persistent conflicted workflow requires T074 (no T074 hard dependency is currently verified). Research the reachable conflict/status/continue/abort path before sharing primitives; distinguish apply clean success from refusal and conflicted result, preserving bytes/state/cancellation. No production mechanism is prescribed here.
