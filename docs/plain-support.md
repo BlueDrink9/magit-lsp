@@ -96,6 +96,13 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `common.visit` | common | Implemented | visitFile | `window.showDocument.support` | Unavailable — window.showDocument.support is required | Unavailable — window.showDocument.support is required | Available | window.showDocument.support is required |
 | `config.set-pull-rebase` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `config.set-push-default` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-diff-context` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-key-hints` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-pick-max-items` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-plain-max-lines` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-profile` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-section-visibility` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-server-title-style` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `config.set-user-email` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `config.set-user-name` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `diff.dwim` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |

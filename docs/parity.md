@@ -375,4 +375,11 @@
 | `-` | `e` | `config.set-user-email` | Implemented | config |
 | `-` | `r` | `config.set-pull-rebase` | Implemented | config |
 | `-` | `p` | `config.set-push-default` | Implemented | config |
+| `-` | `P` | `config.set-server-profile` | Implemented | config |
+| `-` | `c` | `config.set-server-diff-context` | Implemented | config |
+| `-` | `v` | `config.set-server-section-visibility` | Implemented | config |
+| `-` | `k` | `config.set-server-key-hints` | Implemented | config |
+| `-` | `m` | `config.set-server-plain-max-lines` | Implemented | config |
+| `-` | `t` | `config.set-server-title-style` | Implemented | config |
+| `-` | `i` | `config.set-server-pick-max-items` | Implemented | config |
 | `-` | `?` | `open.dispatch` | Implemented | config |
