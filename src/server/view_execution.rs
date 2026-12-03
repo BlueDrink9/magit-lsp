@@ -24,10 +24,10 @@ impl Drop for DeferredReservation {
 pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let total = std::time::Instant::now();
     let p: ViewOpenParams = from_params(params)?;
-    let repo = p
-        .repo_path()
-        .ok_or_else(|| Error::new("view/open needs args.repo_path for a status view"))?
-        .to_string();
+    let repo = match p.repo_path() {
+        Some(repo) => repo.to_string(),
+        None => resolve_workspace_repository(shared)?,
+    };
     let discovery = std::time::Instant::now();
     let (discovered_repo, branch) = crate::git::GitRepo::discover_with_branch(&repo)?
         .ok_or_else(|| Error::new("This folder is not inside a Git repository."))?;
@@ -186,6 +186,38 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
         }))
     } else {
         Ok(dispatched)
+    }
+}
+
+/// Resolve a status view's repository from the initialize workspace roots.
+///
+/// A single workspace repository is unambiguous and follows the same open path
+/// as an explicit `repo_path`. Several or none are request `Error`s rather than
+/// a guess or a silent fallback, because `view/open` is a request whose failure
+/// the client must see (unlike the `didOpen` bootstrap).
+fn resolve_workspace_repository(shared: &Shared) -> Result<String> {
+    let workspaces = shared
+        .client
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .workspace_repositories
+        .iter()
+        .map(|repository| repository.root.clone())
+        .collect::<Vec<_>>();
+    use crate::presentation::resolve::{resolve, Resolution};
+    match resolve(None, &workspaces, None) {
+        Resolution::Resolved(repository) => Ok(repository.root.to_string_lossy().into_owned()),
+        Resolution::Choose(candidates) => {
+            let choices = candidates
+                .iter()
+                .map(|item| item.root.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(Error::new(format!(
+                "Cannot choose a repository; workspace roots are ambiguous: {choices}"
+            )))
+        }
+        Resolution::None => Err(Error::new("This folder is not inside a Git repository.")),
     }
 }
 

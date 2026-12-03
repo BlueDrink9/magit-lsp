@@ -179,7 +179,7 @@ check. No declaration keeps the legacy unrestricted behavior.
 | `initialized` | client → server notification | Standard lifecycle. |
 | `shutdown` / `exit` | client → server request / notification | Standard lifecycle; pending drafts and processes are cancelled on connection shutdown or disconnect. |
 | `workspace/didChangeConfiguration` | client → server notification | Triggers configuration reload; do not assume its settings payload is ingested. |
-| `view/open` | client → server request | `{kind,args?,placement?,viewport}` → `ViewDescriptor`; the status repository is in `args.repo_path`. |
+| `view/open` | client → server request | `{kind,args?,placement?,viewport}` → `ViewDescriptor`; the status repository is in `args.repo_path`, or resolved from the initialize workspace roots when omitted. |
 | `view/close` | client → server request | `{viewId}`; closes a view. |
 | `view/invoke` | client → server request | Command and optional args, cursor, selection and version → `{effects}`. |
 | `view/key` | client → server request | One canonical key step plus editor mode, cursor, selection? and version → `{effects}`. |
@@ -328,8 +328,11 @@ mode, scope and capture state (`src/view.rs`).
 The server keeps one session per repository root. It discovers candidate roots
 from the initialize `workspaceFolders` (falling back to `rootUri`) and from
 document ancestry; several candidates with no single answer produce a message
-and no render rather than a guess. A status view names its repository in
-`args.repo_path`, and every later view message is routed to its session through
+and no render rather than a guess. A status view may name its repository in
+`args.repo_path`; when it is omitted the server resolves the repository from the
+same initialize workspace roots, opening the sole candidate exactly like an
+explicit open and refusing an ambiguous or empty result with a request error
+instead of guessing. Every later view message is routed to its session through
 the view identity. How several simultaneous clients on one repository share or
 isolate sessions and locks is an open question recorded in
 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
