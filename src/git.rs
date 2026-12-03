@@ -1454,6 +1454,109 @@ impl GitRepo {
     /// The path is validated at the boundary before it selects a record, so a
     /// caller can never turn the lookup into a different Git operation.
     pub fn submodule_status(&self, path: &str) -> Result<Option<SubmoduleEntry>> {
+        Self::validate_submodule_path(path)?;
+        Ok(self
+            .submodule_list()?
+            .into_iter()
+            .find(|entry| entry.path == path))
+    }
+
+    /// Update one submodule to the commit the superproject records, forwarding
+    /// `switches` such as `--init` and `--recursive` as Git arguments.
+    ///
+    /// The path is validated before the update starts; a Git failure is a
+    /// refusal unless it left a paused conflict, which the shared seam reports
+    /// as [`NetworkOutcome::Conflicted`].
+    pub fn submodule_update(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "update"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Initialize and update one submodule through `git submodule update --init`,
+    /// forwarding `switches` as Git arguments.
+    ///
+    /// The path is validated before the update starts; a Git failure is a
+    /// refusal unless it left a paused conflict.
+    pub fn submodule_populate(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "update", "--init"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Synchronize one submodule's configured URL, forwarding `switches` such as
+    /// `--recursive` as Git arguments.
+    ///
+    /// The path is validated before the sync starts; a Git failure is a refusal
+    /// unless it left a paused conflict.
+    pub fn submodule_sync(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "sync"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Fetch in every populated submodule through `git submodule foreach`.
+    ///
+    /// `switches` such as `--recursive` are forwarded to the `foreach` step; the
+    /// fetch carries no path because `foreach` visits every module.
+    pub fn submodule_fetch(&self, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.classify_operation(
+            || {
+                let mut args = vec!["submodule", "foreach"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["git", "fetch"]);
+                self.run(&args).map(|_| ())
+            },
+            "Check the submodule configuration with `git submodule status`, then try again.",
+        )
+    }
+
+    /// Run one path-targeted submodule operation through the shared conflict seam.
+    ///
+    /// `path` is validated before `operation` runs, so option-like, absolute or
+    /// escaping input is a readable refusal instead of a different Git operation.
+    fn submodule_operation<F>(
+        &self,
+        path: &str,
+        refusal_hint: &str,
+        operation: F,
+    ) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        if let Err(error) = Self::validate_submodule_path(path) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                refusal_hint,
+            )));
+        }
+        self.classify_operation(operation, refusal_hint)
+    }
+
+    /// Validate a submodule path at the boundary: non-empty, relative, without
+    /// parent traversal, and not option-like.
+    fn validate_submodule_path(path: &str) -> Result<()> {
         Self::reject_option_like("submodule path", path)?;
         let candidate = Path::new(path);
         if path.is_empty()
@@ -1464,10 +1567,7 @@ impl GitRepo {
         {
             return Err(Error::new(format!("invalid submodule path: {path}")));
         }
-        Ok(self
-            .submodule_list()?
-            .into_iter()
-            .find(|entry| entry.path == path))
+        Ok(())
     }
 
     /// Create branch `new` at `startpoint` without switching to it.

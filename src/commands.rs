@@ -2389,6 +2389,10 @@ fn build() -> Registry {
         menu("open.remote", "Open the remote menu", open_remote),
         menu("open.submodule", "Open the submodule menu", open_submodule),
         command! { id: "submodule.list", scope: Scope::MenuAction, doc: "List modules", status: CommandStatus::Implemented, run: submodule_list, effects: &[] },
+        command! { id: "submodule.populate", scope: Scope::MenuAction, doc: "Initialize a submodule", status: CommandStatus::Implemented, run: submodule_populate, effects: &[] },
+        command! { id: "submodule.update", scope: Scope::MenuAction, doc: "Update a submodule to its recorded commit", status: CommandStatus::Implemented, run: submodule_update, effects: &[] },
+        command! { id: "submodule.synchronize", scope: Scope::MenuAction, doc: "Synchronize a submodule's URL", status: CommandStatus::Implemented, run: submodule_synchronize, effects: &[] },
+        command! { id: "submodule.fetch", scope: Scope::MenuAction, doc: "Fetch every populated submodule", status: CommandStatus::Implemented, run: submodule_fetch, effects: &[] },
         menu("open.worktree", "Open the worktree menu", open_worktree),
         menu("open.ignore", "Open the ignore menu", open_ignore),
         menu("open.notes", "Open the Notes menu", open_notes),
@@ -5436,6 +5440,140 @@ fn submodule_list(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         cursor_nodes: vec!["section:modules".to_string()],
         ..Default::default()
     })
+}
+
+/// Submodule menu switches `git submodule update` accepts, mapped to Git flags.
+const SUBMODULE_UPDATE_SWITCHES: &[(&'static str, &'static str)] = &[
+    ("-f", "--force"),
+    ("-r", "--recursive"),
+    ("-N", "--no-fetch"),
+    ("-C", "--checkout"),
+    ("-R", "--rebase"),
+    ("-M", "--merge"),
+    ("-U", "--remote"),
+];
+
+/// The only submodule menu switch `git submodule sync` and `foreach` accept.
+const SUBMODULE_RECURSIVE_SWITCHES: &[(&'static str, &'static str)] = &[("-r", "--recursive")];
+
+/// Update the module at point to the commit the superproject records.
+fn submodule_update(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.update", SUBMODULE_UPDATE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_update(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Updated submodule {path}"))
+}
+
+/// Initialize and update the module at point.
+fn submodule_populate(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.populate", SUBMODULE_UPDATE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_populate(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Populated submodule {path}"))
+}
+
+/// Synchronize the module at point's configured URL.
+fn submodule_synchronize(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) =
+        submodule_switches(ctx, "submodule.synchronize", SUBMODULE_RECURSIVE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_sync(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Synchronized submodule {path}"))
+}
+
+/// Fetch in every populated module through `git submodule foreach`.
+fn submodule_fetch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = submodule_switches(ctx, "submodule.fetch", SUBMODULE_RECURSIVE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_fetch(&switches)?;
+    report_merge_outcome(ctx, outcome, "Fetched modules".to_string())
+}
+
+/// The repository-relative path of the module row under the cursor, resolved
+/// through the acknowledged tree rather than the rendered text.
+fn submodule_at_point(ctx: &CommandCtx<'_>) -> Option<String> {
+    let cursor = ctx.cursor?;
+    let source = ctx
+        .view
+        .command_source_tree()
+        .unwrap_or_else(|| ctx.view.tree());
+    source
+        .line_nodes
+        .get(cursor.line)
+        .filter(|line| line.section.as_deref() == Some("modules"))
+        .and_then(|line| line.path.clone())
+}
+
+/// Refuse a per-module action when the cursor is not on a Modules row.
+fn submodule_selection_refusal(ctx: &mut CommandCtx<'_>) -> CommandOutcome {
+    ctx.effects.push(Effect::Message {
+        level: MessageLevel::Warn,
+        text: "No submodule at point.".to_string(),
+        hint: Some("Place the cursor on a row in the Modules section, then try again.".to_string()),
+        detail: None,
+    });
+    CommandOutcome::default()
+}
+
+/// Read the submodule menu's switches as Git arguments for `command`.
+///
+/// Only the switches `allowed` maps are forwarded; one this action cannot honour
+/// is a warning instead of being silently dropped.
+fn submodule_switches(
+    ctx: &mut CommandCtx<'_>,
+    command: &str,
+    allowed: &[(&'static str, &'static str)],
+) -> Result<Option<Vec<&'static str>>> {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected {command} switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    if !args.options.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "{command} does not support option values: {}",
+                args.options.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+        return Ok(None);
+    }
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let Some(switch) = allowed
+            .iter()
+            .find_map(|(short, long)| (*short == key.as_str()).then_some(*long))
+        else {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("{command} does not support the selected argument: {key}"),
+            ));
+            return Ok(None);
+        };
+        switches.push(switch);
+    }
+    Ok(Some(switches))
 }
 
 /// The stash commit under the cursor: the row's stable identity.
