@@ -248,15 +248,15 @@
 | `-` | `-R` | `-` | Implemented | submodule |
 | `-` | `-M` | `-` | Implemented | submodule |
 | `-` | `-U` | `-` | Implemented | submodule |
-| `magit-submodule-add` | `o a` | `submodule.add` | Planned R-8.2 | submodule |
-| `magit-submodule-register` | `o r` | `submodule.register` | Planned R-8.2 | submodule |
-| `magit-submodule-populate` | `o p` | `submodule.populate` | Planned R-8.2 | submodule |
-| `magit-submodule-update` | `o u` | `submodule.update` | Planned R-8.2 | submodule |
-| `magit-submodule-synchronize` | `o s` | `submodule.synchronize` | Planned R-8.2 | submodule |
-| `magit-submodule-unpopulate` | `o d` | `submodule.unpopulate` | Planned R-8.2 | submodule |
-| `magit-submodule-remove` | `o k` | `submodule.remove` | Planned R-8.2 | submodule |
-| `magit-list-submodules` | `o l` | `submodule.list` | Planned R-8.2 | submodule |
-| `magit-fetch-modules` | `o f` | `submodule.fetch` | Planned R-8.2 | submodule |
+| `magit-submodule-add` | `o a` | `submodule.add` | Implemented | submodule |
+| `magit-submodule-register` | `o r` | `submodule.register` | Implemented | submodule |
+| `magit-submodule-populate` | `o p` | `submodule.populate` | Implemented | submodule |
+| `magit-submodule-update` | `o u` | `submodule.update` | Implemented | submodule |
+| `magit-submodule-synchronize` | `o s` | `submodule.synchronize` | Implemented | submodule |
+| `magit-submodule-unpopulate` | `o d` | `submodule.unpopulate` | Implemented | submodule |
+| `magit-submodule-remove` | `o k` | `submodule.remove` | Implemented | submodule |
+| `magit-list-submodules` | `o l` | `submodule.list` | Implemented | submodule |
+| `magit-fetch-modules` | `o f` | `submodule.fetch` | Implemented | submodule |
 | `-` | `?` | `open.dispatch` | Implemented | submodule |
 | `magit-worktree-checkout` | `Z b` | `worktree.checkout` | Planned R-8.2 | worktree |
 | `magit-worktree-branch` | `Z c` | `worktree.create` | Planned R-8.2 | worktree |

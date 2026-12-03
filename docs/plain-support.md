@@ -272,15 +272,15 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `status.stage-all` | status | Implemented | — | — | Available | Available | Available | — |
 | `status.unstage` | status | Implemented | — | — | Unavailable — workspace.applyEdit and textDocument.codeAction are required | Available | Available | workspace.applyEdit and textDocument.codeAction are required |
 | `status.unstage-all` | status | Implemented | — | — | Available | Available | Available | — |
-| `submodule.add` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.fetch` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.list` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.populate` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.register` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.remove` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.synchronize` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.unpopulate` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.update` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `submodule.add` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.fetch` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.list` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.populate` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.register` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.remove` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.synchronize` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.unpopulate` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.update` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.create` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.delete` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.prune` | menu-action | Planned (R-6.3) | — | — | Planned (R-6.3) | Planned (R-6.3) | Planned (R-6.3) | — |
