@@ -2224,7 +2224,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
 - [x] **T088 — multi-repo-identity.**
   - Done: a76b239
 - [ ] **T089 — worktree-operations.**
-- [ ] **T090 — submodule-workflows.**
+- [x] **T090 — submodule-workflows.**
+  - Done: `650684d`
 - [ ] **T091 — buffer-repo-context.**
 - [ ] **T092 — any-buffer-dispatch.**
 - [ ] **T093 — section-layout-policy.**
