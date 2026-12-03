@@ -55,16 +55,41 @@ or key.
 From the repository root:
 
 ```sh
-make vscode-package
+make dist                 # server build plus the VSIX
+make vscode-package       # the VSIX alone
 ```
 
-This writes `build/vscode/magit-lsp-<version>.vsix` and checks the archive's
-entries before packaging succeeds. From `clients/vscode`, the raw `vsce`
+`make dist` is the single aggregate entry point: it runs `make build` and then
+packages the extension. `make build` remains cargo-only and offline; only the
+packaging step needs pnpm.
+
+Packaging writes `build/vscode/magit-lsp-<version>.vsix` and checks the
+archive's entries before it succeeds. From `clients/vscode`, the raw `vsce`
 command is equivalent:
 
 ```sh
 npx --yes @vscode/vsce package
 ```
+
+The extension ships unbundled, so the VSIX contains many `.js` files:
+
+- `extension.js` and every `lib/*.js` file are included verbatim; there is no
+  bundler step.
+- `vsce` packs production `node_modules`: the two direct runtime dependencies
+  (`jsonc-parser`, `vscode-languageclient`) plus their transitive protocol and
+  JSON-RPC packages (`vscode-jsonrpc`, `vscode-languageserver-protocol`,
+  `vscode-languageserver-types`, `semver`), each shipping its own compiled
+  `lib/**/*.js`. That, not application code, is the bulk of the file count.
+- `.vscodeignore` excludes dev-only files (`test/`, `scripts/`, `types/*.d.ts`,
+  `DEVELOPMENT.md`, `NOTES.md`, `jsconfig.json`, `knip.json`, lockfiles) along
+  with repository files such as `.gitignore`.
+
+`vsce` discovers dependencies through `npm list`, which cannot read pnpm's
+isolated symlinks, so the Make target installs with pnpm's hoisted linker
+first. It installs `pnpm-lock.yaml` with `--frozen-lockfile`; the lockfile and
+the pinned toolchain (the flake's `pnpm_10`, and the release pipeline's pnpm
+`10.13.1` recorded in `scripts/download_vsix_candidate.py`) are what make the
+VSIX reproducible.
 
 Install a built VSIX with `code --install-extension <path-to-vsix>`, or use
 `make vscode-vsix-install` to install it into an isolated profile and launch the
