@@ -2234,7 +2234,8 @@ Post-release; scopes for phases 10–13 remain mandatory in [specifications](./T
   - Done: 8c72f0e
 - [x] **T094 — full-line-tint.**
   - Done: 212de1f
-- [ ] **T095 — profiling-budgets.**
+- [x] **T095 — profiling-budgets.**
+  - Done: 2a9efdd
 - [ ] **T096 — incremental-render.**
 - [ ] **T098 — jj-fork.**
 
