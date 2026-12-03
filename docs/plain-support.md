@@ -181,7 +181,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `open.worktree` | status | Implemented | — | — | Available | Available | Available | — |
 | `patch.apply-maildir` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.apply-patches` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `patch.apply-plain` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `patch.apply-plain` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `patch.create` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.request-pull` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.save` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |

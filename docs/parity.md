@@ -349,11 +349,11 @@
 | `-` | `-s` | `-` | Implemented | patch-apply |
 | `magit-am-apply-maildir` | `w m` | `patch.apply-maildir` | Planned R-8.2 | patch-apply |
 | `magit-am-apply-patches` | `w w` | `patch.apply-patches` | Planned R-8.2 | patch-apply |
-| `magit-patch-apply` | `w a` | `patch.apply-plain` | Planned R-8.2 | patch-apply |
+| `magit-patch-apply` | `w a` | `patch.apply-plain` | Implemented | patch-apply |
 | `-` | `?` | `open.dispatch` | Implemented | patch-apply |
 | `magit-patch-create` | `W c` | `patch.create` | Planned R-8.2 | patch-create |
 | `magit-am` | `W w` | `open.patch-apply` | Implemented | patch-create |
-| `magit-patch-apply` | `W a` | `patch.apply-plain` | Planned R-8.2 | patch-create |
+| `magit-patch-apply` | `W a` | `patch.apply-plain` | Implemented | patch-create |
 | `magit-patch-save` | `W s` | `patch.save` | Planned R-8.2 | patch-create |
 | `magit-request-pull` | `W r` | `patch.request-pull` | Planned R-8.2 | patch-create |
 | `-` | `?` | `open.dispatch` | Implemented | patch-create |
