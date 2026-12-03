@@ -202,16 +202,28 @@ fn default_visibility() -> Visibility {
     for section in ["staged", "unstaged", "untracked", "stash"] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
-    // The rebase and commit sections have no files to fetch, so their rows open
-    // with the view: an opening must not hide them behind a background fetch
-    // that only ever loads file bodies.
-    visibility.set("section:rebase", VisibilityState::Expanded);
-    visibility.set("section:unpushed", VisibilityState::Expanded);
-    visibility.set("section:recent", VisibilityState::Expanded);
-    // Older unpushed commits and the already-pushed list load lazily: both stay
-    // closed until the user asks for them.
+    // The paused-operation, bisect and commit sections have no files to fetch,
+    // so their rows open with the view: an opening must not hide them behind a
+    // background fetch that only ever loads file bodies. Modules rows are read
+    // alongside the status, so they open with it too.
+    for section in [
+        "rebase",
+        "merge",
+        "cherry-pick",
+        "revert",
+        "am",
+        "bisect",
+        "modules",
+        "unpushed",
+        "recent",
+    ] {
+        visibility.set(format!("section:{section}"), VisibilityState::Expanded);
+    }
+    // Older unpushed commits, the already-pushed list and the commits only the
+    // upstream carries load lazily: all stay closed until the user asks.
     visibility.set("section:unpushed:more", VisibilityState::Collapsed);
     visibility.set("section:pushed", VisibilityState::Collapsed);
+    visibility.set("section:unpulled", VisibilityState::Collapsed);
     visibility
 }
 
@@ -598,8 +610,7 @@ impl StatusView {
                 hunks.get(&key).cloned().unwrap_or_default()
             },
         );
-        add_paused(&mut tree, *paused);
-        add_bisect(&mut tree, *bisect);
+        attach_paused(&mut tree, *paused, *bisect);
         tree
     }
 
@@ -660,9 +671,16 @@ impl StatusView {
             VisibilityState::Collapsed
         };
         for section in [
+            "rebase",
+            "merge",
+            "cherry-pick",
+            "revert",
+            "am",
+            "bisect",
             "staged",
             "unstaged",
             "untracked",
+            "modules",
             "stash",
             "unpushed",
             "pushed",
@@ -1339,6 +1357,89 @@ fn add_bisect(tree: &mut Tree, bisect: Option<BisectState>) {
     let mut section = Node::new(id, NodeKind::Section, label, line);
     section.section = Some("bisect".to_string());
     tree.nodes.push(section);
+}
+
+/// Move the paused-operation and bisect sections ahead of the file and commit
+/// sections, directly after the header.
+fn attach_paused(tree: &mut Tree, paused: Option<ConflictState>, bisect: Option<BisectState>) {
+    let mut prefix = Tree {
+        version: 0,
+        lines: Vec::new(),
+        nodes: Vec::new(),
+        line_nodes: Vec::new(),
+        tokens: Vec::new(),
+        symbols: Vec::new(),
+        links: Vec::new(),
+    };
+    add_paused(&mut prefix, paused);
+    add_bisect(&mut prefix, bisect);
+    splice_after_header(tree, prefix);
+}
+
+/// Splice `prefix` in after `tree`'s leading header lines.
+///
+/// The prefix's line anchors are local to it, so they move to the insertion
+/// point; the rest of the tree shifts down by the inserted line count, keeping
+/// section, token, symbol and link ranges aligned with their text.
+fn splice_after_header(tree: &mut Tree, mut prefix: Tree) {
+    let shift = prefix.lines.len();
+    if shift == 0 {
+        return;
+    }
+    let line_at = tree
+        .line_nodes
+        .iter()
+        .take_while(|node| node.kind == NodeKind::Header)
+        .count();
+    let node_at = tree
+        .nodes
+        .iter()
+        .take_while(|node| node.kind == NodeKind::Header)
+        .count();
+
+    shift_tree(&mut prefix, line_at);
+    for node in &mut tree.nodes[node_at..] {
+        node.start_line += shift;
+        node.end_line += shift;
+    }
+    for token in &mut tree.tokens {
+        token.line += shift;
+    }
+    shift_symbols(&mut tree.symbols, shift);
+    for link in &mut tree.links {
+        link.line += shift;
+    }
+
+    tree.lines.splice(line_at..line_at, prefix.lines);
+    tree.line_nodes.splice(line_at..line_at, prefix.line_nodes);
+    tree.nodes.splice(node_at..node_at, prefix.nodes);
+    tree.tokens.splice(0..0, prefix.tokens);
+    tree.symbols.splice(0..0, prefix.symbols);
+    tree.links.splice(0..0, prefix.links);
+}
+
+/// Shift every line-anchored structure in `tree` down by `by` lines.
+fn shift_tree(tree: &mut Tree, by: usize) {
+    for node in &mut tree.nodes {
+        node.start_line += by;
+        node.end_line += by;
+    }
+    for token in &mut tree.tokens {
+        token.line += by;
+    }
+    shift_symbols(&mut tree.symbols, by);
+    for link in &mut tree.links {
+        link.line += by;
+    }
+}
+
+/// Shift a symbol list and its descendants down by `by` lines.
+fn shift_symbols(symbols: &mut [Symbol], by: usize) {
+    for symbol in symbols {
+        symbol.start_line += by;
+        symbol.end_line += by;
+        shift_symbols(&mut symbol.children, by);
+    }
 }
 
 fn add_rebase(tree: &mut Tree, state: Option<RebaseState>) {
