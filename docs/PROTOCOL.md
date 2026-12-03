@@ -86,9 +86,15 @@ and declaring basic modifier fidelity does not change replay capability.
 
 Current shared Rich/Plain providers are document symbols, definition, document
 links (no resolve), hover on commit hashes and refs, folding ranges, full
-semantic tokens, code actions, and the
+semantic tokens, `textDocument/inlayHint` for real file buffers, code actions, and the
 `magit.command` execute command; document synchronization is also advertised.
 There are no completion, references, rename, or diagnostics providers.
+`textDocument/inlayHint` resolves a real `file:` URI to its repository and
+worktree-relative path and returns one hint at each blamed line's end, labeled
+with that line's short hash and author (from `git blame --porcelain` at the
+worktree file). A URI outside any repository yields `null`, and an untracked or
+unknown path yields an empty list; neither is a request error. Code lens is not
+advertised.
 Plain code actions/commands dispatch semantic actions over standard LSP; they
 are current behavior, not future targets. Plain completion candidates, Git
 discovery, mutation validation, commit-file paths, and helper lifecycle remain

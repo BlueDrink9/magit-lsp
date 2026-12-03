@@ -2259,6 +2259,7 @@ fn capabilities(encoding: Encoding) -> Result<Value> {
             work_done_progress_options: Default::default(),
         }),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
@@ -2314,6 +2315,7 @@ fn is_request_method(method: &str) -> bool {
             | "textDocument/definition"
             | "textDocument/documentLink"
             | "textDocument/hover"
+            | "textDocument/inlayHint"
             | "textDocument/foldingRange"
             | "textDocument/semanticTokens/full"
             | ViewOpenRequest::METHOD
