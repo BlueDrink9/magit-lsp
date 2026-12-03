@@ -705,7 +705,7 @@ async function run() {
         freeText: false,
         description: true,
         detail: true,
-        group: false,
+        group: true,
         preselection: true,
         fallbackView: true,
       },

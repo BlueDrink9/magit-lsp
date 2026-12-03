@@ -12,7 +12,7 @@ const { applyRender } = require("../lib/render");
 const { quickPickItems, switchQuickPickItems, routeTyped } = require("../lib/menu");
 const { parseJsonc, mapFoldKeys } = require("../lib/foldkeys");
 const { promptItems, answerFor: answerPrompt, customChoice } = require("../lib/prompt");
-const { pickItems, answerFor: answerPick } = require("../lib/pick");
+const { pickItems, pickRows, answerFor: answerPick } = require("../lib/pick");
 const { isEditEffect, editingContext, draftAction } = require("../lib/edit");
 const promptVectors = require("../../../tests/data/client-contracts.json").prompts;
 const pickVectors = require("../../../tests/data/client-contracts.json").picks;
@@ -783,9 +783,38 @@ test("pick items carry preselection, description and detail", () => {
     preselection: ["b"],
   };
   assert.deepEqual(pickItems(params), [
-    { id: "a", label: "A", description: "first", detail: "detail a", picked: false },
-    { id: "b", label: "B", description: undefined, detail: undefined, picked: true },
+    { kind: "item", id: "a", label: "A", description: "first", detail: "detail a", picked: false },
+    { kind: "item", id: "b", label: "B", description: undefined, detail: undefined, picked: true },
   ]);
+});
+
+test("grouped pick items map to separators and members in server order", () => {
+  const params = {
+    pickId: "pick-grouped",
+    prompt: "Select a revision",
+    items: [
+      { id: "main", label: "main", group: "heads" },
+      { id: "feature", label: "feature", group: "heads" },
+      { id: "v1.0", label: "v1.0", group: "tags" },
+      { id: "origin/main", label: "origin/main", group: "remotes" },
+    ],
+    preselection: ["feature"],
+  };
+  const rows = pickRows(params);
+  assert.deepEqual(
+    rows.map((row) => (row.kind === "separator" ? `# ${row.label}` : row.label)),
+    ["# heads", "main", "feature", "# tags", "v1.0", "# remotes", "origin/main"],
+  );
+  assert.deepEqual(rows[2], {
+    kind: "item",
+    id: "feature",
+    label: "feature",
+    description: undefined,
+    detail: undefined,
+    picked: true,
+  });
+  assert.deepEqual(answerPick(params, rows[2]), { cancelled: false, selected: ["feature"] });
+  assert.deepEqual(answerPick(params, rows[0]), { cancelled: true, selected: [] });
 });
 
 test("cancelling a pick answers an empty selection", () => {
