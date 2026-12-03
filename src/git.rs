@@ -1,3 +1,4 @@
+use crate::errors::UserError;
 use crate::patch::{self, FileDiff, FileLayout, Hunk, Selection, SelectionOp};
 use crate::runner;
 use crate::{Error, Result};
@@ -376,6 +377,21 @@ pub struct LineHistoryEntry {
     pub subject: String,
 }
 
+/// One annotated line from `git blame`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// Object ID of the commit blamed for the line.
+    pub oid: String,
+    /// Author display name.
+    pub author: String,
+    /// Author date as `YYYY-MM-DD`.
+    pub date: String,
+    /// Subject line of the blamed commit.
+    pub summary: String,
+    /// The file line's content, without its trailing newline.
+    pub content: String,
+}
+
 /// One HEAD reflog entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -385,6 +401,17 @@ pub struct ReflogEntry {
     pub selector: String,
     /// Subject of the operation the reflog entry records.
     pub subject: String,
+}
+
+/// One `git cherry` entry: a commit `head` has that may lack an upstream copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CherryEntry {
+    /// Full object ID of the commit.
+    pub oid: String,
+    /// Subject line of the commit.
+    pub subject: String,
+    /// Whether an equivalent patch is already upstream (`-`); `false` is `+`.
+    pub patch_equivalent: bool,
 }
 
 /// Repository status: branch plus the staged and unstaged file lists.
@@ -460,6 +487,97 @@ impl Status {
 pub struct RebaseState {
     /// Whether Git has stopped for unresolved conflicts.
     pub conflicted: bool,
+}
+
+/// Git operation state relevant to an in-progress merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// Git operation state relevant to an in-progress cherry-pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CherryPickState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// Git operation state relevant to an in-progress revert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevertState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// Git operation state relevant to an in-progress `git am` apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// Git workflow state relevant to an active `git bisect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BisectState {
+    /// Whether the worktree has unresolved conflicts.
+    pub conflicted: bool,
+}
+
+/// The paused Git operation that owns the worktree and its conflict state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictState {
+    /// A paused rebase owns the worktree.
+    Rebase(RebaseState),
+    /// A paused merge owns the worktree.
+    Merge(MergeState),
+    /// A paused cherry-pick owns the worktree.
+    CherryPick(CherryPickState),
+    /// A paused revert owns the worktree.
+    Revert(RevertState),
+    /// A paused `git am` apply owns the worktree.
+    Am(AmState),
+}
+
+/// Outcome of one Git operation run through the shared conflict seam.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkOutcome {
+    /// Git completed without leaving a conflicted result.
+    Clean,
+    /// Git refused the operation before it changed the worktree. The value
+    /// keeps the user-facing summary and hint of the existing error shape.
+    Refused(UserError),
+    /// Git stopped with conflicts the worktree must resolve; the state comes
+    /// from the paused-operation detector for whichever operation owns the worktree.
+    Conflicted(ConflictState),
+}
+
+/// Explain a refused operation in the same shape as other Git errors.
+///
+/// A Git command failure keeps [`crate::errors::map_git_failure`]'s summary,
+/// detail and command. A boundary refusal is a plain error whose message is
+/// the summary. Refusals always gain `hint` because the caller has no other
+/// advice to offer. A mapping-level process-log hint is the fallback for
+/// unmapped Git failures, so a network refusal replaces it with its own.
+fn operation_refusal(error: Error, hint: &str) -> UserError {
+    let mut user = match error.user_error() {
+        Some(user) => user,
+        None => UserError {
+            summary: error.message,
+            hint: None,
+            detail: None,
+            command: None,
+        },
+    };
+    if user.hint.is_none()
+        || user
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("open.process-log"))
+    {
+        user.hint = Some(hint.to_string());
+    }
+    user
 }
 
 /// Filters and presentation options for a Git log query.
@@ -599,6 +717,8 @@ pub enum RepositoryOperation {
     Commit(CommitOperation),
     /// Create a typed marker and run Git's autosquash rebase.
     InstantRebase(crate::instant_rebase::InstantRebaseAuthority),
+    /// Launch an edited prepared initial rebase through the registered editor bridge.
+    PreparedRebase(Box<crate::rebase_plan::PreparedRebase>),
 }
 
 /// Result from executing a deferred repository operation.
@@ -608,6 +728,8 @@ pub enum RepositoryOperationOutcome {
     Commit(CommitOutcome),
     /// Instant autosquash phase result.
     InstantRebase(crate::instant_rebase::InstantRebaseOutcome),
+    /// Prepared initial rebase start result; a started Git failure is `Err`.
+    PreparedRebase(Result<()>),
 }
 
 /// Typed commit action selected from the commit menu.
@@ -846,6 +968,61 @@ pub(crate) struct RebaseTodoSnapshot {
 /// The unified-diff context size used when configuration does not set one.
 pub const DEFAULT_DIFF_CONTEXT: u32 = 3;
 
+/// One entry from `git worktree list --porcelain`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeInfo {
+    /// Absolute path of the worktree.
+    pub path: PathBuf,
+    /// The commit HEAD points at, when the record reports one.
+    pub head: Option<String>,
+    /// The checked-out branch without its `refs/heads/` prefix, or `None`
+    /// when HEAD is detached or the entry is bare.
+    pub branch: Option<String>,
+    /// Whether this record is a bare repository.
+    pub bare: bool,
+    /// The lock reason, `Some("")` when locked without one, or `None` when
+    /// the worktree is not locked.
+    pub locked: Option<String>,
+}
+
+/// The working-tree state `git submodule status` reports for one module.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmoduleState {
+    /// Checked out at the commit recorded in the superproject.
+    Clean,
+    /// Checked out at a different commit than the superproject records.
+    Modified,
+    /// Not checked out; the module directory is empty or absent.
+    Uninitialized,
+    /// Git reports unresolved merge conflicts in the module.
+    Conflicted,
+}
+
+impl SubmoduleState {
+    /// The stable label the status view and list reader display.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Modified => "modified",
+            Self::Uninitialized => "uninitialized",
+            Self::Conflicted => "conflicted",
+        }
+    }
+}
+
+/// One record from `git submodule status`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SubmoduleEntry {
+    /// Repository-relative path of the module, as Git reports it.
+    pub path: String,
+    /// Working-tree state of the module.
+    pub state: SubmoduleState,
+    /// The commit `git submodule status` reports for the module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
 /// A Git repository handle, cheap to clone once discovery resolved its identities.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
@@ -976,18 +1153,144 @@ impl GitRepo {
         Ok(Some(RebaseState { conflicted }))
     }
 
-    /// Detect an active rebase, reusing the conflict state of a render-time status listing.
+    /// Detect the paused sequencer operation from a render-time status listing.
     ///
-    /// The rebase directories are still inspected on disk; only the duplicate
-    /// `status --porcelain` read is avoided by deriving conflicts from the
-    /// parsed porcelain `u` records of `status`.
-    pub fn rebase_state_from_status(&self, status: &Status) -> Result<Option<RebaseState>> {
-        if !self.rebase_in_progress() {
+    /// The rebase directories are inspected on disk; every owner takes its
+    /// conflict state from the parsed porcelain `u` records of `status`, so one
+    /// listing serves the whole detector.
+    pub fn paused_state_from_status(&self, status: &Status) -> Result<Option<ConflictState>> {
+        let conflicted = status.has_conflicts();
+        if self.rebase_in_progress() {
+            return Ok(Some(ConflictState::Rebase(RebaseState { conflicted })));
+        }
+        if self.git_dir.join("MERGE_HEAD").exists() {
+            return Ok(Some(ConflictState::Merge(MergeState { conflicted })));
+        }
+        if self.git_dir.join("CHERRY_PICK_HEAD").exists() {
+            return Ok(Some(ConflictState::CherryPick(CherryPickState {
+                conflicted,
+            })));
+        }
+        if self.git_dir.join("REVERT_HEAD").exists() {
+            return Ok(Some(ConflictState::Revert(RevertState { conflicted })));
+        }
+        if self.am_in_progress() {
+            return Ok(Some(ConflictState::Am(AmState { conflicted })));
+        }
+        Ok(None)
+    }
+
+    /// Detect an active merge in this worktree, including conflict state.
+    ///
+    /// A merge leaves `MERGE_HEAD` in the Git directory until it completes or
+    /// is aborted; unresolved index entries are the shared conflict signal.
+    pub fn merge_state(&self) -> Result<Option<MergeState>> {
+        if !self.git_dir.join("MERGE_HEAD").exists() {
             return Ok(None);
         }
-        Ok(Some(RebaseState {
+        Ok(Some(MergeState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active cherry-pick in this worktree, including conflict state.
+    ///
+    /// A paused cherry-pick leaves `CHERRY_PICK_HEAD` in the Git directory
+    /// until it completes or is aborted.
+    pub fn cherry_pick_state(&self) -> Result<Option<CherryPickState>> {
+        if !self.git_dir.join("CHERRY_PICK_HEAD").exists() {
+            return Ok(None);
+        }
+        Ok(Some(CherryPickState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active revert in this worktree, including conflict state.
+    ///
+    /// A paused revert leaves `REVERT_HEAD` in the Git directory until it
+    /// completes or is aborted.
+    pub fn revert_state(&self) -> Result<Option<RevertState>> {
+        if !self.git_dir.join("REVERT_HEAD").exists() {
+            return Ok(None);
+        }
+        Ok(Some(RevertState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active `git am` apply in this worktree, including conflict state.
+    ///
+    /// The am backend owns the worktree through `rebase-apply` without the
+    /// `rebasing` file that marks an apply-backend rebase.
+    pub fn am_state(&self) -> Result<Option<AmState>> {
+        if !self.am_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(AmState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Whether a `git am` apply currently owns this worktree.
+    fn am_in_progress(&self) -> bool {
+        let apply_dir = self.git_dir.join("rebase-apply");
+        apply_dir.is_dir() && !apply_dir.join("rebasing").exists()
+    }
+
+    /// Detect an active `git bisect` workflow in this worktree.
+    ///
+    /// Bisect is a persistent workflow mode rather than a paused operation:
+    /// it leaves `BISECT_LOG` in the Git directory until `git bisect reset`.
+    pub fn bisect_state(&self) -> Result<Option<BisectState>> {
+        if !self.bisect_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(BisectState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Detect an active `git bisect` workflow from a render-time status listing.
+    ///
+    /// The marker is inspected on disk; the conflict flag comes from the parsed
+    /// porcelain records so one listing serves the detector.
+    pub fn bisect_state_from_status(&self, status: &Status) -> Result<Option<BisectState>> {
+        if !self.bisect_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(BisectState {
             conflicted: status.has_conflicts(),
         }))
+    }
+
+    /// Whether a `git bisect` workflow currently owns this worktree.
+    fn bisect_in_progress(&self) -> bool {
+        self.git_dir.join("BISECT_LOG").exists()
+    }
+
+    /// The paused rebase, merge, cherry-pick, revert or `git am` apply that
+    /// owns this worktree.
+    ///
+    /// Git leaves at most one of these markers behind, so the detectors are
+    /// tried in a fixed order and the first owner wins.
+    pub fn paused_state(&self) -> Result<Option<ConflictState>> {
+        if let Some(state) = self.rebase_state()? {
+            return Ok(Some(ConflictState::Rebase(state)));
+        }
+        if let Some(state) = self.merge_state()? {
+            return Ok(Some(ConflictState::Merge(state)));
+        }
+        if let Some(state) = self.cherry_pick_state()? {
+            return Ok(Some(ConflictState::CherryPick(state)));
+        }
+        if let Some(state) = self.revert_state()? {
+            return Ok(Some(ConflictState::Revert(state)));
+        }
+        if let Some(state) = self.am_state()? {
+            return Ok(Some(ConflictState::Am(state)));
+        }
+        Ok(None)
     }
 
     /// Whether a merge- or apply-backend rebase currently owns this worktree.
@@ -1013,6 +1316,21 @@ impl GitRepo {
     /// Abort an active rebase.
     pub fn rebase_abort(&self) -> Result<()> {
         self.rebase_operation("--abort", false)
+    }
+
+    /// Merge `target` into the current branch without opening an editor.
+    ///
+    /// The caller runs this through [`Self::merge_operation`], which classifies
+    /// a refusal or conflicted result. `target` cannot begin with `-`, so it
+    /// never selects a different Git option.
+    pub fn merge(&self, target: &str) -> Result<()> {
+        Self::reject_option_like("merge target", target)?;
+        self.run(&["merge", "--no-edit", target]).map(|_| ())
+    }
+
+    /// Abort an active merge, restoring the pre-merge HEAD and worktree.
+    pub fn merge_abort(&self) -> Result<()> {
+        self.run(&["merge", "--abort"]).map(|_| ())
     }
 
     /// Run `git absorb` against this repository using the optional external
@@ -1115,6 +1433,236 @@ impl GitRepo {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect())
+    }
+
+    /// Every worktree attached to this repository, main worktree first.
+    ///
+    /// Parses `git worktree list --porcelain`. A path is the rest of the
+    /// `worktree` line (Git does not split it on spaces) and a C-quoted path
+    /// is unescaped. Bare and detached records legitimately omit `branch`,
+    /// and `locked` may have no reason.
+    pub fn list_worktrees(&self) -> Result<Vec<WorktreeInfo>> {
+        let output = self.run(&["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktree_porcelain(&output))
+    }
+
+    /// Every configured submodule and its working-tree state.
+    ///
+    /// Reads `git submodule status` only: it initializes and updates nothing,
+    /// and takes no index lock, so a display read cannot mutate the repository.
+    pub fn submodule_list(&self) -> Result<Vec<SubmoduleEntry>> {
+        let output = self.run(&["--no-optional-locks", "submodule", "status"])?;
+        Ok(parse_submodule_status(&output))
+    }
+
+    /// One configured submodule's state, identified by its repository-relative path.
+    ///
+    /// The path is validated at the boundary before it selects a record, so a
+    /// caller can never turn the lookup into a different Git operation.
+    pub fn submodule_status(&self, path: &str) -> Result<Option<SubmoduleEntry>> {
+        Self::validate_submodule_path(path)?;
+        Ok(self
+            .submodule_list()?
+            .into_iter()
+            .find(|entry| entry.path == path))
+    }
+
+    /// Update one submodule to the commit the superproject records, forwarding
+    /// `switches` such as `--init` and `--recursive` as Git arguments.
+    ///
+    /// The path is validated before the update starts; a Git failure is a
+    /// refusal unless it left a paused conflict, which the shared seam reports
+    /// as [`NetworkOutcome::Conflicted`].
+    pub fn submodule_update(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "update"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Initialize and update one submodule through `git submodule update --init`,
+    /// forwarding `switches` as Git arguments.
+    ///
+    /// The path is validated before the update starts; a Git failure is a
+    /// refusal unless it left a paused conflict.
+    pub fn submodule_populate(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "update", "--init"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Synchronize one submodule's configured URL, forwarding `switches` such as
+    /// `--recursive` as Git arguments.
+    ///
+    /// The path is validated before the sync starts; a Git failure is a refusal
+    /// unless it left a paused conflict.
+    pub fn submodule_sync(&self, path: &str, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "sync"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Fetch in every populated submodule through `git submodule foreach`.
+    ///
+    /// `switches` such as `--recursive` are forwarded to the `foreach` step; the
+    /// fetch carries no path because `foreach` visits every module.
+    pub fn submodule_fetch(&self, switches: &[&str]) -> Result<NetworkOutcome> {
+        self.classify_operation(
+            || {
+                let mut args = vec!["submodule", "foreach"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["git", "fetch"]);
+                self.run(&args).map(|_| ())
+            },
+            "Check the submodule configuration with `git submodule status`, then try again.",
+        )
+    }
+
+    /// Add the repository at `url` as a submodule at `path`, forwarding
+    /// `switches` such as `--force` as Git arguments.
+    ///
+    /// `url` and `path` are validated before `git submodule add` starts, so an
+    /// option-like or escaping value is a readable refusal instead of a
+    /// different Git operation. A Git failure, such as an unreachable URL or an
+    /// occupied path, is a refusal carrying a hint.
+    pub fn submodule_add(
+        &self,
+        url: &str,
+        path: &str,
+        switches: &[&str],
+    ) -> Result<NetworkOutcome> {
+        if let Err(error) = Self::validate_submodule_url(url) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the submodule URL, then try again.",
+            )));
+        }
+        if let Err(error) = Self::validate_submodule_path(path) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the submodule path, then try again.",
+            )));
+        }
+        self.classify_operation(
+            || {
+                let mut args = vec!["submodule", "add"];
+                args.extend_from_slice(switches);
+                args.extend_from_slice(&["--", url, path]);
+                self.run(&args).map(|_| ())
+            },
+            "Check the submodule URL and path, then try again.",
+        )
+    }
+
+    /// Register the configured submodule at `path` in `.git/config` through
+    /// `git submodule init`.
+    ///
+    /// The path is validated at the boundary so an option-like value cannot
+    /// select a different Git operation.
+    pub fn submodule_register(&self, path: &str) -> Result<()> {
+        Self::validate_submodule_path(path)?;
+        self.run(&["submodule", "init", "--", path]).map(|_| ())
+    }
+
+    /// Deinitialize the submodule at `path`, removing its worktree through
+    /// `git submodule deinit`; `force` discards local modifications.
+    ///
+    /// The path is validated before the deinit starts; a Git failure is a
+    /// refusal unless it left a paused conflict.
+    pub fn submodule_unpopulate(&self, path: &str, force: bool) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || {
+                let mut args = vec!["submodule", "deinit"];
+                if force {
+                    args.push("--force");
+                }
+                args.extend_from_slice(&["--", path]);
+                self.run(&args).map(|_| ())
+            },
+        )
+    }
+
+    /// Remove the submodule at `path` from the worktree, index and `.gitmodules`
+    /// through `git rm`.
+    ///
+    /// The removal is forced once the caller has confirmed or selected `--force`;
+    /// the path is validated first, and a Git failure is a refusal unless it
+    /// left a paused conflict.
+    pub fn submodule_remove(&self, path: &str) -> Result<NetworkOutcome> {
+        self.submodule_operation(
+            path,
+            "Check the submodule path with `git submodule status`, then try again.",
+            || self.run(&["rm", "--force", "--", path]).map(|_| ()),
+        )
+    }
+
+    /// Run one path-targeted submodule operation through the shared conflict seam.
+    ///
+    /// `path` is validated before `operation` runs, so option-like, absolute or
+    /// escaping input is a readable refusal instead of a different Git operation.
+    fn submodule_operation<F>(
+        &self,
+        path: &str,
+        refusal_hint: &str,
+        operation: F,
+    ) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        if let Err(error) = Self::validate_submodule_path(path) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                refusal_hint,
+            )));
+        }
+        self.classify_operation(operation, refusal_hint)
+    }
+
+    /// Validate a submodule URL at the boundary: non-empty and not option-like.
+    fn validate_submodule_url(url: &str) -> Result<()> {
+        Self::reject_option_like("submodule URL", url)?;
+        if url.trim().is_empty() {
+            return Err(Error::new("invalid submodule URL: enter a non-empty URL"));
+        }
+        Ok(())
+    }
+
+    /// Validate a submodule path at the boundary: non-empty, relative, without
+    /// parent traversal, and not option-like.
+    fn validate_submodule_path(path: &str) -> Result<()> {
+        Self::reject_option_like("submodule path", path)?;
+        let candidate = Path::new(path);
+        if path.is_empty()
+            || candidate.is_absolute()
+            || candidate
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(Error::new(format!("invalid submodule path: {path}")));
+        }
+        Ok(())
     }
 
     /// Create branch `new` at `startpoint` without switching to it.
@@ -1539,11 +2087,51 @@ impl GitRepo {
 
     /// Create a lightweight tag at a selected commit, ignoring signing config.
     pub fn create_lightweight_tag(&self, name: &str, revision: &str) -> Result<()> {
+        self.create_tag_at(name, revision, None, false)
+    }
+
+    /// Create an annotated tag with `message` at a selected commit, ignoring
+    /// signing config. The empty message is refused before Git runs.
+    pub fn create_annotated_tag(&self, name: &str, revision: &str, message: &str) -> Result<()> {
+        self.create_tag_at(name, revision, Some(message), false)
+    }
+
+    /// Create a tag at a selected commit, annotated when `message` is given and
+    /// replacing an existing tag when `force` is set.
+    ///
+    /// Signing is disabled for this invocation only, so a `tag.gpgSign` default
+    /// cannot add a signature or convert a lightweight tag into an annotated
+    /// one; the repository configuration is left untouched. Name and revision
+    /// are refused when option-like, and an annotated tag needs a non-empty
+    /// message, so neither can change `git tag`'s mode.
+    pub fn create_tag_at(
+        &self,
+        name: &str,
+        revision: &str,
+        message: Option<&str>,
+        force: bool,
+    ) -> Result<()> {
         Self::reject_option_like("tag name", name)?;
         Self::reject_option_like("revision", revision)?;
+        if let Some(message) = message {
+            if message.trim().is_empty() || message.contains('\0') {
+                return Err(Error::new("An annotated tag needs a non-empty message"));
+            }
+        }
         let commit = self.resolve_commit(revision)?;
-        self.run(&["-c", "tag.gpgSign=false", "tag", "--", name, &commit])
-            .map(|_| ())
+        let mut args = vec!["-c", "tag.gpgSign=false", "tag"];
+        if force {
+            args.push("-f");
+        }
+        if let Some(message) = message {
+            args.push("-a");
+            args.push("-m");
+            args.push(message);
+        }
+        args.push("--");
+        args.push(name);
+        args.push(&commit);
+        self.run(&args).map(|_| ())
     }
 
     /// Delete `name`, leaving Git's refusal of a missing tag to surface as its
@@ -1615,6 +2203,117 @@ impl GitRepo {
     pub fn prune_remote(&self, name: &str) -> Result<()> {
         Self::reject_option_like("remote name", name)?;
         self.run(&["remote", "prune", "--", name]).map(|_| ())
+    }
+
+    /// Fetch from `remote`, applying `switches` such as `--prune` and
+    /// `--tags`. The caller runs this through [`Self::network_operation`],
+    /// which validates `remote` before the fetch starts and classifies a
+    /// refusal or conflicted result.
+    pub fn fetch(&self, remote: &str, switches: &[&str]) -> Result<()> {
+        let mut args = vec!["fetch"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        self.run(&args).map(|_| ())
+    }
+
+    /// Push `refspecs` to `remote`, applying `switches` such as `--force` and
+    /// `--set-upstream`. The caller runs this through
+    /// [`Self::network_operation`], which validates `remote` before the push
+    /// starts and classifies a refusal or conflicted result.
+    pub fn push(&self, remote: &str, refspecs: &[&str], switches: &[&str]) -> Result<()> {
+        let mut args = vec!["push"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        args.extend_from_slice(refspecs);
+        self.run(&args).map(|_| ())
+    }
+
+    /// Pull `branch` from `remote`, applying `switches` such as `--ff-only`
+    /// and `--rebase=true`. The caller runs this through
+    /// [`Self::network_operation`], which validates `remote` before the pull
+    /// starts and classifies a refusal or conflicted result.
+    pub fn pull(&self, remote: &str, branch: &str, switches: &[&str]) -> Result<()> {
+        let mut args = vec!["pull"];
+        args.extend_from_slice(switches);
+        args.push("--");
+        args.push(remote);
+        args.push(branch);
+        self.run(&args).map(|_| ())
+    }
+
+    /// Run one network-facing operation through the shared seam.
+    ///
+    /// `remote` is validated before `operation` runs, so option-like input is
+    /// a refusal instead of selecting a different Git operation. A Git command
+    /// failure is a refusal unless it left a conflicted rebase, merge,
+    /// cherry-pick or revert, in
+    /// which case [`NetworkOutcome::Conflicted`] carries that state. Any other
+    /// error, including cancellation, propagates unchanged so a caller never
+    /// mistakes it for a refusal or applies a partial result.
+    pub fn network_operation<F>(&self, remote: &str, operation: F) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        if let Err(error) = Self::reject_option_like("remote name", remote) {
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                "Check the remote name and URL with `git remote -v`, then try again.",
+            )));
+        }
+        self.classify_operation(
+            operation,
+            "Check the remote name and URL with `git remote -v`, then try again.",
+        )
+    }
+
+    /// Run one merge operation through the shared conflict seam.
+    ///
+    /// A Git failure that left a paused merge, rebase, cherry-pick or revert is
+    /// conflicted; any
+    /// other Git failure is a refusal carrying `refusal_hint`. Cancellation and
+    /// non-Git errors propagate so they are never mistaken for a refusal.
+    pub fn merge_operation<F>(&self, refusal_hint: &str, operation: F) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        self.classify_operation(operation, refusal_hint)
+    }
+
+    /// Classify a finished operation as clean, refused or conflicted.
+    fn classify_operation<F>(&self, operation: F, refusal_hint: &str) -> Result<NetworkOutcome>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        if let Err(error) = operation() {
+            if error.git.is_none() {
+                return Err(error);
+            }
+            if let Some(state) = self.conflicted_state()? {
+                return Ok(NetworkOutcome::Conflicted(state));
+            }
+            return Ok(NetworkOutcome::Refused(operation_refusal(
+                error,
+                refusal_hint,
+            )));
+        }
+        match self.conflicted_state()? {
+            Some(state) => Ok(NetworkOutcome::Conflicted(state)),
+            None => Ok(NetworkOutcome::Clean),
+        }
+    }
+
+    /// The conflicted rebase, merge, cherry-pick, revert or `git am` apply that
+    /// owns the worktree, if any.
+    fn conflicted_state(&self) -> Result<Option<ConflictState>> {
+        Ok(self.paused_state()?.filter(|state| match state {
+            ConflictState::Rebase(state) => state.conflicted,
+            ConflictState::Merge(state) => state.conflicted,
+            ConflictState::CherryPick(state) => state.conflicted,
+            ConflictState::Revert(state) => state.conflicted,
+            ConflictState::Am(state) => state.conflicted,
+        }))
     }
 
     /// Read the stored description of an existing local branch, or `None`
@@ -1756,7 +2455,7 @@ impl GitRepo {
     /// Read the branch's configured fetch remote (`branch.<name>.remote`), or
     /// `None` when unset. Git pushes to this remote when neither
     /// `branch.<name>.pushRemote` nor `remote.pushDefault` overrides it.
-    fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
+    pub fn branch_remote(&self, branch: &str) -> Result<Option<String>> {
         self.branch_string_config(branch, "remote")
     }
     /// The remote Git would push `branch` to: explicit
@@ -2705,8 +3404,8 @@ impl GitRepo {
         Ok((index, worktree))
     }
 
-    /// Capture exact staged state after refusing repository state an instant rebase cannot own.
-    pub(crate) fn instant_rebase_preconditions(&self) -> Result<InstantRebaseState> {
+    /// Refuse an instant autosquash while another Git operation owns the worktree.
+    fn ensure_instant_rebase_idle(&self) -> Result<()> {
         if self.git_dir.join("rebase-merge").exists()
             || self.git_dir.join("rebase-apply").exists()
             || self.git_dir.join("sequencer").exists()
@@ -2723,6 +3422,12 @@ impl GitRepo {
                 "cannot prepare instant autosquash while a Git operation is in progress",
             ));
         }
+        Ok(())
+    }
+
+    /// Capture exact staged state after refusing repository state an instant rebase cannot own.
+    pub(crate) fn instant_rebase_preconditions(&self) -> Result<InstantRebaseState> {
+        self.ensure_instant_rebase_idle()?;
         let status = self.status_listing()?;
         if !status.untracked.is_empty() {
             return Err(Error::new(
@@ -2756,6 +3461,43 @@ impl GitRepo {
         })
     }
 
+    /// Capture exact clean state for a message-only reword of a past commit.
+    ///
+    /// A reword marker carries no content, so unlike fixup and squash it
+    /// requires a clean index and worktree rather than a staged change.
+    pub(crate) fn instant_reword_preconditions(&self) -> Result<InstantRebaseState> {
+        self.ensure_instant_rebase_idle()?;
+        let status = self.status_listing()?;
+        if !status.untracked.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with untracked files",
+            ));
+        }
+        if !status.unstaged.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with tracked unstaged changes",
+            ));
+        }
+        if !status.staged.is_empty() {
+            return Err(Error::new(
+                "cannot reword a past commit with staged changes",
+            ));
+        }
+        let index = self.run(&["rev-parse", "--git-path", "index"])?;
+        let path = PathBuf::from(index.trim());
+        let path = if path.is_absolute() {
+            path
+        } else {
+            self.root.join(path)
+        };
+        use sha2::{Digest, Sha256};
+        let index = format!("{:x}", Sha256::digest(std::fs::read(path)?));
+        Ok(InstantRebaseState {
+            index,
+            staged_patch: String::new(),
+        })
+    }
+
     /// Launch Git's interactive rebase using a validated external todo plan.
     /// Launch interactive rebase with either an exact prepared todo or Git-preserved autosquash todo.
     pub fn launch_interactive_rebase(
@@ -2765,10 +3507,12 @@ impl GitRepo {
         policy: crate::rebase_sequence_editor::SequenceEditorPolicy,
         executable: &Path,
     ) -> Result<()> {
-        self.launch_interactive_rebase_with_env(base, plan, policy, executable, &[])
+        self.launch_interactive_rebase_with_env(base, plan, policy, executable, &[], &[])
     }
 
     /// Launch interactive rebase with editor variables inherited by Git's replay callbacks.
+    ///
+    /// `arguments` are extra `git rebase` options already validated by their caller.
     pub fn launch_interactive_rebase_with_env(
         &self,
         base: &str,
@@ -2776,6 +3520,7 @@ impl GitRepo {
         policy: crate::rebase_sequence_editor::SequenceEditorPolicy,
         executable: &Path,
         editor_env: &[(&str, &str)],
+        arguments: &[String],
     ) -> Result<()> {
         let directory = tempfile::Builder::new()
             .prefix("magit-lsp-rebase-")
@@ -2804,6 +3549,7 @@ impl GitRepo {
         } else {
             command_args.push("--no-autosquash");
         }
+        command_args.extend(arguments.iter().map(String::as_str));
         command_args.push(base);
         let args = command_args;
         let mut env = vec![("GIT_SEQUENCE_EDITOR", editor.as_str())];
@@ -2887,6 +3633,38 @@ impl GitRepo {
         Ok(result)
     }
 
+    /// Return full commit IDs after an exclusive `base` in topological order,
+    /// each with its parent IDs, allowing merge commits in the range.
+    pub fn replay_commits_with_parents(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<(String, Vec<String>)>> {
+        let ancestry = self.run(&["merge-base", "--is-ancestor", base, head]);
+        if ancestry.is_err() {
+            return Err(Error::new("selected base is not an ancestor of HEAD"));
+        }
+        let output = self.run(&[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--parents",
+            &format!("{base}..{head}"),
+        ])?;
+        let mut result = Vec::new();
+        for line in output.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(oid) = fields.next() else {
+                continue;
+            };
+            result.push((oid.to_owned(), fields.map(str::to_owned).collect()));
+        }
+        if result.last().map(|(oid, _)| oid.as_str()) != Some(head) {
+            return Err(Error::new("selected range does not end at captured HEAD"));
+        }
+        Ok(result)
+    }
+
     /// Resolve ordered hexadecimal todo tokens in one batch to per-token outcomes.
     pub fn resolve_todo_commits(&self, tokens: &[String]) -> Result<Vec<Result<String>>> {
         for (index, token) in tokens.iter().enumerate() {
@@ -2912,6 +3690,11 @@ impl GitRepo {
     pub fn commit_subject(&self, oid: &str) -> Result<String> {
         self.run(&["show", "-s", "--format=%s", oid])
             .map(|subject| subject.trim_end().to_string())
+    }
+
+    /// Read the full message belonging to a validated commit object ID.
+    pub fn commit_message(&self, oid: &str) -> Result<String> {
+        self.run(&["show", "-s", "--format=%B", oid])
     }
 
     /// Whether `value` resolves to a revision in this repository.
@@ -3009,6 +3792,47 @@ impl GitRepo {
             .collect())
     }
 
+    /// Commits `head` has that `upstream` does not, one entry per `git cherry` line.
+    ///
+    /// `upstream` and `head` are resolved by Git itself when omitted: the
+    /// current branch's upstream and `HEAD`. An option-like argument is refused
+    /// here so user text can never select a different `git cherry` mode.
+    /// `patch_equivalent` is `true` for a `-` line (an equivalent patch is
+    /// already upstream) and `false` for a `+` line (the patch is missing).
+    pub fn cherry(&self, upstream: Option<&str>, head: Option<&str>) -> Result<Vec<CherryEntry>> {
+        if let Some(upstream) = upstream {
+            Self::reject_option_like("upstream", upstream)?;
+        }
+        if let Some(head) = head {
+            Self::reject_option_like("head", head)?;
+        }
+        let upstream = upstream.unwrap_or("@{upstream}");
+        // `-v` adds the subject; without it Git prints only the sign and hash.
+        let mut args = vec!["cherry", "--no-abbrev", "-v", upstream];
+        if let Some(head) = head {
+            args.push(head);
+        }
+        let output = self.run(&args)?;
+        Ok(output
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ' ');
+                let patch_equivalent = match fields.next()? {
+                    "+" => false,
+                    "-" => true,
+                    _ => return None,
+                };
+                let oid = fields.next()?.trim().to_string();
+                let subject = fields.next().unwrap_or("").trim().to_string();
+                Some(CherryEntry {
+                    oid,
+                    subject,
+                    patch_equivalent,
+                })
+            })
+            .collect())
+    }
+
     /// Commits that touched `start..=end` of `path`, newest first.
     ///
     /// A range Git cannot walk - an unborn branch, a path absent from history or
@@ -3030,6 +3854,30 @@ impl GitRepo {
                 Some(LineHistoryEntry { oid, subject })
             })
             .collect())
+    }
+
+    /// Annotate every line of `path` at `revision` (default the worktree file).
+    ///
+    /// Porcelain output carries each line's commit, author, date and summary in
+    /// one pass. A target Git cannot blame - an unborn branch, an untracked
+    /// path, or a revision where the path is absent - has nothing to annotate,
+    /// so it yields an empty list and the view renders its message row rather
+    /// than an error, mirroring [`Self::line_history`].
+    pub fn blame(&self, path: &str, revision: Option<&str>) -> Result<Vec<BlameLine>> {
+        if let Some(revision) = revision {
+            Self::reject_option_like("revision", revision)?;
+        }
+        let mut args = vec!["blame", "--porcelain"];
+        if let Some(revision) = revision {
+            args.push(revision);
+        }
+        args.push("--");
+        args.push(path);
+        let output = match self.run(&args) {
+            Ok(output) => output,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(parse_blame_porcelain(&output))
     }
 
     /// Every configured remote name.
@@ -3190,6 +4038,54 @@ impl GitRepo {
                 })
             })
             .collect())
+    }
+
+    /// Resolve a stash entry's stable commit to the positional name Git prints
+    /// now, so a mutation never acts on an index stored before a renumbering.
+    fn stash_name(&self, commit: &str) -> Result<String> {
+        self.list_stashes()?
+            .into_iter()
+            .find(|entry| entry.commit == commit)
+            .map(|entry| entry.name)
+            .ok_or_else(|| {
+                Error::new("That stash entry is no longer available; refresh and try again.")
+            })
+    }
+
+    /// Apply the stash entry named by its stable commit, keeping it in the list.
+    pub fn stash_apply(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "apply", &name]).map(|_| ())
+    }
+
+    /// Pop the stash entry named by its stable commit. Git removes the entry
+    /// only after a clean apply; a conflict leaves it in place.
+    pub fn stash_pop(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "pop", &name]).map(|_| ())
+    }
+
+    /// Drop the stash entry named by its stable commit.
+    pub fn stash_drop(&self, commit: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        self.run(&["stash", "drop", &name]).map(|_| ())
+    }
+
+    /// Whether the index currently has unmerged entries, i.e. a failed apply
+    /// or pop left conflicts for the user instead of a clean result.
+    pub fn has_unmerged_paths(&self) -> Result<bool> {
+        Ok(!self
+            .run(&["diff", "--name-only", "--diff-filter=U"])?
+            .trim()
+            .is_empty())
+    }
+
+    /// Create `branch` at the stash entry's base commit and apply the entry
+    /// there. Git drops the entry only when the stash name applies cleanly.
+    pub fn stash_branch(&self, commit: &str, branch: &str) -> Result<()> {
+        let name = self.stash_name(commit)?;
+        let branch = self.validate_branch_name(branch)?;
+        self.run(&["stash", "branch", &branch, &name]).map(|_| ())
     }
 
     /// Capture blobs/modes for both endpoints, optionally including non-following
@@ -3927,6 +4823,12 @@ impl GitRepo {
         Self::command_in(&self.root, args)
     }
 
+    /// Run an arbitrary `git` invocation in the repository root, returning its
+    /// standard output; the invocation is recorded in the process log.
+    pub fn run_command(&self, args: &[&str]) -> Result<String> {
+        self.run(args)
+    }
+
     fn command_with_input(&self, args: &[&str], input: &[u8]) -> Result<String> {
         let started = Instant::now();
         tracing::debug!(cwd = %self.root.display(), args = ?args, "git");
@@ -4023,6 +4925,146 @@ fn is_missing_config_clear(error: &crate::Error) -> bool {
         .git
         .as_ref()
         .is_some_and(|failure| failure.exit_code == 5)
+}
+
+/// Parse `git worktree list --porcelain` into one record per blank-line-
+/// separated block.
+fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeInfo> {
+    let mut entries = Vec::new();
+    let mut current: Option<WorktreeInfo> = None;
+    for line in output.lines() {
+        if line.is_empty() {
+            entries.extend(current.take());
+            continue;
+        }
+        let (key, value) = match line.split_once(' ') {
+            Some((key, value)) => (key, Some(value)),
+            None => (line, None),
+        };
+        match key {
+            "worktree" => {
+                entries.extend(current.take());
+                current = Some(WorktreeInfo {
+                    path: PathBuf::from(unescape_c_quoted(value.unwrap_or(""))),
+                    head: None,
+                    branch: None,
+                    bare: false,
+                    locked: None,
+                });
+            }
+            "HEAD" => {
+                if let Some(info) = current.as_mut() {
+                    info.head = value.map(str::to_owned);
+                }
+            }
+            "branch" => {
+                if let Some(info) = current.as_mut() {
+                    info.branch = value.map(|refname| {
+                        refname
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(refname)
+                            .to_owned()
+                    });
+                }
+            }
+            "bare" => {
+                if let Some(info) = current.as_mut() {
+                    info.bare = true;
+                }
+            }
+            "locked" => {
+                if let Some(info) = current.as_mut() {
+                    info.locked = Some(value.unwrap_or("").to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    entries.extend(current);
+    entries
+}
+
+/// Parse `git submodule status` into one record per line.
+///
+/// The first column is the state marker (` `, `+`, `-` or `U`), immediately
+/// followed by the reported commit, a space and the module path. Git appends
+/// ` (<describe>)` to the path when it can describe the commit; that suffix is
+/// stripped, and the path itself may contain spaces.
+fn parse_submodule_status(output: &str) -> Vec<SubmoduleEntry> {
+    output.lines().filter_map(parse_submodule_line).collect()
+}
+
+/// Parse one `git submodule status` line, skipping a malformed record.
+fn parse_submodule_line(line: &str) -> Option<SubmoduleEntry> {
+    let mut chars = line.chars();
+    let state = match chars.next()? {
+        ' ' => SubmoduleState::Clean,
+        '+' => SubmoduleState::Modified,
+        '-' => SubmoduleState::Uninitialized,
+        'U' => SubmoduleState::Conflicted,
+        _ => return None,
+    };
+    let (head, tail) = chars.as_str().split_once(' ')?;
+    let path = match tail.rfind(" (") {
+        Some(open) if tail.ends_with(')') => &tail[..open],
+        _ => tail,
+    };
+    if head.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(SubmoduleEntry {
+        path: path.to_string(),
+        state,
+        head: Some(head.to_string()),
+    })
+}
+
+/// Unescape Git's C-style quoted path, leaving an unquoted value untouched.
+///
+/// Git quotes a porcelain path only when it contains characters that need it;
+/// a plain path, including one with spaces, is returned verbatim.
+fn unescape_c_quoted(value: &str) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return value.to_owned();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match chars.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(b'a') => bytes.push(0x07),
+            Some(b'b') => bytes.push(0x08),
+            Some(b'f') => bytes.push(0x0c),
+            Some(b'v') => bytes.push(0x0b),
+            Some(b'\\') => bytes.push(b'\\'),
+            Some(b'"') => bytes.push(b'"'),
+            Some(digit @ b'0'..=b'7') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    match chars.clone().next() {
+                        Some(next @ b'0'..=b'7') => {
+                            value = value * 8 + u32::from(next - b'0');
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                bytes.push(value as u8);
+            }
+            Some(other) => {
+                bytes.push(b'\\');
+                bytes.push(other);
+            }
+            None => bytes.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 // Diagnostics have their own cancellation deadline, never consume mutation
@@ -4423,6 +5465,106 @@ fn decode_todo_commit_batch(output: &str, expected: usize) -> Result<Vec<Result<
         .collect())
 }
 
+/// Parse `git blame --porcelain` output into one entry per file line.
+///
+/// Commit metadata is printed once per commit, so it is cached by object ID and
+/// reused for later lines that share it.
+fn parse_blame_porcelain(output: &str) -> Vec<BlameLine> {
+    #[derive(Clone, Default)]
+    struct Meta {
+        author: String,
+        timestamp: String,
+        tz: String,
+        summary: String,
+    }
+
+    let mut by_oid: std::collections::HashMap<String, Meta> = std::collections::HashMap::new();
+    let mut current_oid: Option<String> = None;
+    let mut current = Meta::default();
+    let mut lines = Vec::new();
+
+    for raw in output.lines() {
+        if let Some(content) = raw.strip_prefix('\t') {
+            let Some(oid) = current_oid.take() else {
+                continue;
+            };
+            let meta = by_oid.entry(oid.clone()).or_insert_with(|| current.clone());
+            lines.push(BlameLine {
+                oid,
+                author: meta.author.clone(),
+                date: blame_date(&meta.timestamp, &meta.tz),
+                summary: meta.summary.clone(),
+                content: content.to_string(),
+            });
+            continue;
+        }
+        if let Some(oid) = blame_header_oid(raw) {
+            current = by_oid.get(oid).cloned().unwrap_or_default();
+            current_oid = Some(oid.to_string());
+            continue;
+        }
+        if let Some(value) = raw.strip_prefix("author ") {
+            current.author = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("author-time ") {
+            current.timestamp = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("author-tz ") {
+            current.tz = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("summary ") {
+            current.summary = value.to_string();
+        }
+    }
+    lines
+}
+
+/// The object ID from a blame porcelain header line, if `line` is one.
+fn blame_header_oid(line: &str) -> Option<&str> {
+    let oid = line.split(' ').next()?;
+    (oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(oid)
+}
+
+/// Format a blame author timestamp as the author's local `YYYY-MM-DD` date.
+fn blame_date(timestamp: &str, tz: &str) -> String {
+    let Ok(seconds) = timestamp.trim().parse::<i64>() else {
+        return String::new();
+    };
+    utc_date(seconds + tz_offset(tz))
+}
+
+/// The signed offset in seconds encoded by a `+HHMM`/`-HHMM` timezone.
+fn tz_offset(tz: &str) -> i64 {
+    if tz.len() != 5 {
+        return 0;
+    }
+    let Ok(hours) = tz[1..3].parse::<i64>() else {
+        return 0;
+    };
+    let Ok(minutes) = tz[3..5].parse::<i64>() else {
+        return 0;
+    };
+    let offset = hours * 3600 + minutes * 60;
+    match tz.as_bytes()[0] {
+        b'-' => -offset,
+        b'+' => offset,
+        _ => 0,
+    }
+}
+
+/// Format a Unix timestamp as a UTC `YYYY-MM-DD` date.
+fn utc_date(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4441,6 +5583,54 @@ mod tests {
         header_repo()
             .parse_status(raw, "/repo".to_string(), &[".magit".to_owned()])
             .expect("parse")
+    }
+
+    #[test]
+    fn worktree_porcelain_parses_bare_detached_locked_and_quoted_paths() {
+        let entries = parse_worktree_porcelain(
+            "worktree /repo\n\
+             HEAD 1111\n\
+             branch refs/heads/main\n\
+             \n\
+             worktree /repo/linked worktree\n\
+             HEAD 2222\n\
+             detached\n\
+             \n\
+             worktree /repo/locked\n\
+             HEAD 3333\n\
+             branch refs/heads/topic/nested\n\
+             locked fix the build\n\
+             \n\
+             worktree /repo/locked-without-reason\n\
+             HEAD 4444\n\
+             branch refs/heads/other\n\
+             locked\n\
+             \n\
+             worktree \"/repo/with space/na\\303\\257ve\"\n\
+             HEAD 5555\n\
+             branch refs/heads/unicode\n\
+             \n\
+             worktree /bare.git\n\
+             bare\n",
+        );
+        assert_eq!(entries.len(), 6);
+        assert_eq!(entries[0].path, PathBuf::from("/repo"));
+        assert_eq!(entries[0].branch.as_deref(), Some("main"));
+        assert!(!entries[0].bare);
+        assert_eq!(entries[1].path, PathBuf::from("/repo/linked worktree"));
+        assert_eq!(entries[1].branch, None);
+        assert_eq!(entries[1].head.as_deref(), Some("2222"));
+        assert_eq!(entries[2].branch.as_deref(), Some("topic/nested"));
+        assert_eq!(entries[2].locked.as_deref(), Some("fix the build"));
+        assert_eq!(entries[3].locked.as_deref(), Some(""));
+        assert_eq!(
+            entries[4].path,
+            PathBuf::from("/repo/with space/na\u{00ef}ve")
+        );
+        assert_eq!(entries[5].path, PathBuf::from("/bare.git"));
+        assert!(entries[5].bare);
+        assert_eq!(entries[5].head, None);
+        assert_eq!(entries[5].branch, None);
     }
 
     #[test]

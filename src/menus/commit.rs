@@ -69,13 +69,7 @@ pub fn definition() -> MenuDef {
                 "Edit",
                 vec![
                     action("f", "commit.fixup", "Fixup", "magit-commit-fixup", ""),
-                    action(
-                        "s",
-                        "commit.squash",
-                        "Squash",
-                        "magit-commit-squash",
-                        "R-4.1",
-                    ),
+                    action("s", "commit.squash", "Squash", "magit-commit-squash", ""),
                     action("A", "commit.alter", "Alter", "magit-commit-alter", "R-4.1"),
                     action(
                         "n",
@@ -115,7 +109,7 @@ pub fn definition() -> MenuDef {
                         "commit.reword-past",
                         "Reword past",
                         "magit-rebase-reword-commit",
-                        "R-4.1",
+                        "",
                     ),
                 ],
             ),

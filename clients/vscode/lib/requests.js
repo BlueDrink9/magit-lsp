@@ -4,7 +4,7 @@ const vscode = require("vscode");
 
 const { applyRender } = require("./render");
 const { answerFor: answerPrompt, promptItems, customChoice } = require("./prompt");
-const { answerFor: answerPick, pickItems } = require("./pick");
+const { answerFor: answerPick, pickRows } = require("./pick");
 const { applyEffects } = require("./effects");
 const { store } = require("./store");
 const { message } = require("./util");
@@ -243,6 +243,29 @@ async function promptFor(params) {
 }
 
 /**
+ * Convert one pure pick row to a VSCode QuickPick item.
+ *
+ * Group separators are non-selectable; item rows keep the server id so a
+ * picked row maps straight back to `view/pickRespond.selected`.
+ *
+ * @param {import('./pick').PickRow} row one row from `pickRows`
+ * @returns {any} a QuickPick item (VSCode boundary)
+ */
+function pickRow(row) {
+  if (row.kind === "separator") {
+    return { label: row.label, kind: vscode.QuickPickItemKind.Separator };
+  }
+  return {
+    label: row.label,
+    description: row.description,
+    detail: row.detail,
+    kind: vscode.QuickPickItemKind.Default,
+    id: row.id,
+    picked: row.picked,
+  };
+}
+
+/**
  * Ask the user a server pick and answer it with `view/pickRespond`.
  *
  * @param {import('../types/protocol').ViewPickParams.Root} params `view/pick` params
@@ -255,15 +278,12 @@ async function handlePick(params) {
   /** @type {{cancelled: boolean, selected: string[]}} */
   let answer = { cancelled: true, selected: [] };
   try {
-    const items = params.items || [];
-    if (params.allowFreeText || items.some((item) => item.group)) {
-      const reason = params.allowFreeText
-        ? "free-text answers are not supported"
-        : "grouped items are not supported";
+    if (params.allowFreeText) {
+      const reason = "free-text answers are not supported";
       store.output.appendLine(`view/pick "${params.prompt}" cancelled: ${reason}`);
       vscode.window.showWarningMessage(`magit-lsp: pick cancelled, ${reason}`);
     } else {
-      const picked = await vscode.window.showQuickPick(pickItems(params), {
+      const picked = await vscode.window.showQuickPick(pickRows(params).map(pickRow), {
         title: params.prompt,
         canPickMany: Boolean(params.multi),
         ignoreFocusOut: true,

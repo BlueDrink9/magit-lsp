@@ -280,11 +280,93 @@ function M.disconnected(client_id)
   end
 end
 
+--- Whether `win` is a floating window.
+---@param win integer
+---@return boolean
+local function is_float(win)
+  local ok, config = pcall(vim.api.nvim_win_get_config, win)
+  return ok and type(config) == "table" and config.relative ~= ""
+end
+
+--- The window the draft belongs in.
+---
+--- A detached announcement can arrive while a focus effect has moved to a
+--- bottom/menu float (a stale staged-diff companion), which never owns the
+--- draft. Its base view's ordinary window is the caller's window then.
+---@param record table
+---@return integer
+local function draft_window(record)
+  local win = vim.api.nvim_get_current_win()
+  local base = record.base and view.find(record.base)
+  if not base or base.document or not is_float(win) then
+    return win
+  end
+  local base_win = base.win
+  if
+    base_win
+    and base_win ~= win
+    and vim.api.nvim_win_is_valid(base_win)
+    and not is_float(base_win)
+    and vim.api.nvim_win_get_buf(base_win) == base.buf
+  then
+    return base_win
+  end
+  return win
+end
+
+--- Whether `win` is a floated bottom service view that never owns a draft.
+---
+--- The staged-diff companion and menus share `Placement::Bottom`; a menu takes
+--- focus on purpose, but a companion is read-only and must never own it.
+---@param win integer
+---@param record table
+---@return boolean
+local function service_float(win, record)
+  if not is_float(win) then
+    return false
+  end
+  for _, other in pairs(view.views) do
+    if
+      other ~= record
+      and other.win == win
+      and other.placement == "bottom"
+      and not (type(other.kind) == "string" and other.kind:match("^menu%."))
+    then
+      return true
+    end
+  end
+  return false
+end
+
+--- Keep a live draft focused when a stale companion float takes focus.
+---
+--- The server can focus the previous attempt's staged-diff companion (a bottom
+--- view it still tracks) after the draft opened, so the draft's window must
+--- reclaim focus instead of letting the next keystroke go to a read-only float.
+---@param record table
+local function guard_focus(record)
+  local group = vim.api.nvim_create_augroup("magit_lsp_draft_focus_" .. record.id, { clear = true })
+  vim.api.nvim_create_autocmd("WinEnter", {
+    group = group,
+    callback = function()
+      if not live(record) then
+        pcall(vim.api.nvim_del_augroup_by_id, group)
+        return
+      end
+      local win = vim.api.nvim_get_current_win()
+      if win ~= record.win and service_float(win, record) then
+        view.focus(record.key)
+      end
+    end,
+  })
+end
+
 --- Place the real native file buffer with exact UTF-8/newline bytes.
 ---@param record table
 ---@return integer
 function M.place(record)
-  local win = vim.api.nvim_get_current_win()
+  local win = draft_window(record)
+  vim.api.nvim_set_current_win(win)
   record.previous_buf = vim.api.nvim_win_get_buf(win)
   local buf = vim.fn.bufadd(vim.uri_to_fname(record.uri))
   vim.fn.bufload(buf)
@@ -297,6 +379,7 @@ function M.place(record)
   record.saved_text, record.saved_version = record.text, record.version
   vim.bo[buf].modified = false
   vim.api.nvim_win_set_buf(win, buf)
+  guard_focus(record)
   return win
 end
 
@@ -363,6 +446,22 @@ local function keymap_options(record)
   }
 end
 
+--- The newest view that can own a draft when the announcement names only its
+--- client (detached effects). Bottom views are menus or the staged-diff
+--- companion, never the draft's base: focusing one after confirm or abort
+--- would steal focus from the editor it belongs to.
+---@param client_id integer|nil
+---@return table|nil
+local function base_for_client(client_id)
+  for index = #view.order, 1, -1 do
+    local record = view.views[view.order[index]]
+    if record and record.client_id == client_id and record.placement ~= "bottom" then
+      return record
+    end
+  end
+  return nil
+end
+
 --- Open the announced native file with one explicit full-sync stream.
 ---@param effect table
 ---@param source table|nil
@@ -382,7 +481,7 @@ function M.open(effect, source)
   then
     return nil
   end
-  source = source and source.key and source or view.last_for_client(source and source.client_id)
+  source = source and source.key and source or base_for_client(source and source.client_id)
   local base = source and (source.document and source.base or source.key)
   local existing = view.find(effect.runId, source and source.client_id)
   if existing then

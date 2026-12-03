@@ -285,6 +285,12 @@ impl TestServer {
         }
     }
 
+    /// Wrap an arbitrary child command for harness-internal unit tests.
+    #[cfg(test)]
+    pub(crate) fn from_command_for_test(command: Command, extra_env: &[(&str, &str)]) -> Self {
+        Self::from_command(command, extra_env)
+    }
+
     /// Spawn the real server (see [`server_binary`]) with a child-only umask
     /// before exec.
     pub fn spawn_with_umask(extra_env: &[(&str, &str)], umask: &str) -> Self {
@@ -741,18 +747,7 @@ fn drain_stderr(mut stderr: std::process::ChildStderr, log: Arc<Mutex<String>>) 
                 Ok(0) | Err(_) => return,
                 Ok(read) => {
                     let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    log.push_str(&String::from_utf8_lossy(&buffer[..read]));
-                    if pinned.is_none() {
-                        pinned = pinned_line(&log);
-                    }
-                    if log.len() > 200_000 {
-                        log.drain(..100_000);
-                        if let Some(line) = &pinned {
-                            if !log.contains(line.as_str()) {
-                                log.insert_str(0, &format!("{line}\n"));
-                            }
-                        }
-                    }
+                    append_stderr_log(&mut log, &buffer[..read], &mut pinned);
                 }
             }
         }
@@ -764,6 +759,27 @@ fn pinned_line(log: &str) -> Option<String> {
     let start = log.find(PINNED_STDERR_MARKER)?;
     let end = log[start..].find('\n')? + start;
     Some(log[start..end].to_string())
+}
+
+/// Append one stderr read to `log`, pinning the marker line and restoring it
+/// after an overflow drain evicts it.
+///
+/// The pin is filled on the first read that completes the marker line; on every
+/// overflow the front of the log is dropped and the pinned line is re-inserted
+/// at the front unless the drain left it in place.
+fn append_stderr_log(log: &mut String, chunk: &[u8], pinned: &mut Option<String>) {
+    log.push_str(&String::from_utf8_lossy(chunk));
+    if pinned.is_none() {
+        *pinned = pinned_line(log);
+    }
+    if log.len() > 200_000 {
+        log.drain(..100_000);
+        if let Some(line) = pinned {
+            if !log.contains(line.as_str()) {
+                log.insert_str(0, &format!("{line}\n"));
+            }
+        }
+    }
 }
 
 /// Read every frame from `stdout`, reporting stray or truncated bytes.
@@ -853,6 +869,30 @@ mod tests {
 
         let text = server.stderr_text_settled();
         assert!(text.contains("marker-line"), "settled stderr: {text:?}");
+    }
+
+    #[test]
+    fn pinned_socket_line_survives_stderr_truncation() {
+        let marker_line = format!("{PINNED_STDERR_MARKER}{}", "/tmp/magit-lsp-bridge.sock");
+        let mut log = String::new();
+        let mut pinned = None;
+        append_stderr_log(&mut log, format!("{marker_line}\n").as_bytes(), &mut pinned);
+        assert_eq!(pinned.as_deref(), Some(marker_line.as_str()));
+
+        // A flood past the 200k cap drains the front of the log, evicting the
+        // marker line; only the pin-restore puts it back.
+        append_stderr_log(&mut log, &vec![b'x'; 250_000], &mut pinned);
+
+        assert!(
+            log.len() < 200_000,
+            "flood should have triggered a drain, log is {} chars",
+            log.len()
+        );
+        assert!(
+            log.contains(marker_line.as_str()),
+            "pinned socket line missing after truncation"
+        );
+        assert_eq!(pinned.as_deref(), Some(marker_line.as_str()));
     }
 
     #[test]

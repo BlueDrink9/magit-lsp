@@ -49,7 +49,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `cherry-pick.spinoff` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `cherry-pick.spinout` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
 | `cherry-pick.squash` | menu-action | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
-| `commit-message.add-signoff` | commit-message | Planned (R-4.2) | — | — | Planned (R-4.2) | Planned (R-4.2) | Planned (R-4.2) | — |
+| `commit-message.add-signoff` | commit-message | Implemented | — | — | Available | Available | Available | — |
 | `commit-message.history-next` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit-message.history-prev` | commit-message | Planned (R-EDIT-HISTORY) | — | — | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | Planned (R-EDIT-HISTORY) | — |
 | `commit.absorb` | menu-action | Implemented | — | — | Available | Available | Available | — |
@@ -67,8 +67,8 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `commit.reshelve` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.revise` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
 | `commit.reword` | menu-action | Implemented | editDocument | `workspace.applyEdit` | Unavailable — workspace.applyEdit is required | Available | Available | workspace.applyEdit is required |
-| `commit.reword-past` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
-| `commit.squash` | menu-action | Planned (R-4.1) | — | — | Planned (R-4.1) | Planned (R-4.1) | Planned (R-4.1) | — |
+| `commit.reword-past` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `commit.squash` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `common.cancel` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.confirm` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.copy-value` | common | Implemented | clipboard | none (Plain) | Unavailable — the clipboard effect is not available in Plain mode | Unavailable — the clipboard effect is not available in Plain mode | Unavailable — the clipboard effect is not available in Plain mode | the clipboard effect is not available in Plain mode |
@@ -102,11 +102,11 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `diff.staged` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.unstaged` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.worktree` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
-| `fetch.all` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `fetch.all` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `fetch.branch` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.configure` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `fetch.from-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `fetch.from-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `fetch.from-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `fetch.from-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `fetch.modules` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `fetch.refspec` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
@@ -139,11 +139,13 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `log.wiplog-worktree` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `menu.reset-args` | menu | Implemented | — | — | Available | Available | Available | — |
 | `menu.save-args` | menu | Implemented | — | — | Available | Available | Available | — |
+| `merge.abort` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `merge.absorb` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.dissolve` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.editmsg` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
+| `merge.mergetool` | menu-action | Implemented | openMergeTool | `openMergeTool` (rich clients) | Unavailable — the openMergeTool effect is not available in Plain mode | Unavailable — the openMergeTool effect is not available in Plain mode | Unavailable — the openMergeTool effect is not available in Plain mode | the openMergeTool effect is not available in Plain mode |
 | `merge.nocommit` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
-| `merge.plain` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
+| `merge.plain` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `merge.preview` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `merge.squash` | menu-action | Planned (R-7.1) | — | — | Planned (R-7.1) | Planned (R-7.1) | Planned (R-7.1) | — |
 | `notes.add` | menu-action | Implemented | — | — | Available | Available | Available | — |
@@ -152,7 +154,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `notes.remove` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `open.bisect` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.branch` | status | Implemented | — | — | Available | Available | Available | — |
-| `open.cherries` | status | Planned (R-7.2) | — | — | Planned (R-7.2) | Planned (R-7.2) | Planned (R-7.2) | — |
+| `open.cherries` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.cherry-pick` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.commit` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.diff` | status | Implemented | — | — | Available | Available | Available | — |
@@ -172,34 +174,34 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `open.remote` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.reset` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.revert` | status | Implemented | — | — | Available | Available | Available | — |
-| `open.run` | status | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `open.run` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.stash` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.submodule` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.tag` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.worktree` | status | Implemented | — | — | Available | Available | Available | — |
 | `patch.apply-maildir` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.apply-patches` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `patch.apply-plain` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `patch.apply-plain` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `patch.create` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.request-pull` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `patch.save` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
 | `process-log.clear` | process-log | Implemented | — | — | Available | Available | Available | — |
-| `pull.fetch-remotes` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.fetch-remotes-prune` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.from-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.from-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `pull.fetch-remotes` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.fetch-remotes-prune` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.from-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `pull.from-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `pull.into-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `pull.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `pull.other` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `push.configure` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.current` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.matching` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.notes-ref` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.other` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `push.other` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `push.refspecs` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.tag` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
 | `push.tags` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.to-pushremote` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
-| `push.to-upstream` | menu-action | Planned (R-6.2) | — | — | Planned (R-6.2) | Planned (R-6.2) | Planned (R-6.2) | — |
+| `push.to-pushremote` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `push.to-upstream` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `rebase.abort` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `rebase.autosquash` | menu-action | Planned (R-7.3) | — | — | Planned (R-7.3) | Planned (R-7.3) | Planned (R-7.3) | — |
 | `rebase.change-dates` | menu-action | Planned (R-7.3) | — | — | Planned (R-7.3) | Planned (R-7.3) | Planned (R-7.3) | — |
@@ -246,18 +248,18 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `select.enter-rev` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.inspect` | select | Implemented | — | — | Available | Available | Available | — |
 | `select.toggle-mark` | select | Implemented | — | — | Available | Available | Available | — |
-| `stash.apply` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.apply` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.branch` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.branch` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.branch-here` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.drop` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.drop` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.format-patch` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.keep-index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.list` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.pop` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.list` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `stash.pop` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.push` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
-| `stash.show` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
+| `stash.show` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `stash.snapshot-both` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.snapshot-index` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
 | `stash.snapshot-worktree` | menu-action | Planned (R-6.5) | — | — | Planned (R-6.5) | Planned (R-6.5) | Planned (R-6.5) | — |
@@ -270,15 +272,15 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `status.stage-all` | status | Implemented | — | — | Available | Available | Available | — |
 | `status.unstage` | status | Implemented | — | — | Unavailable — workspace.applyEdit and textDocument.codeAction are required | Available | Available | workspace.applyEdit and textDocument.codeAction are required |
 | `status.unstage-all` | status | Implemented | — | — | Available | Available | Available | — |
-| `submodule.add` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.fetch` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.list` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.populate` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.register` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.remove` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.synchronize` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.unpopulate` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
-| `submodule.update` | menu-action | Planned (R-8.2) | — | — | Planned (R-8.2) | Planned (R-8.2) | Planned (R-8.2) | — |
+| `submodule.add` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.fetch` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.list` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.populate` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.register` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.remove` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.synchronize` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.unpopulate` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `submodule.update` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.create` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.delete` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `tag.prune` | menu-action | Planned (R-6.3) | — | — | Planned (R-6.3) | Planned (R-6.3) | Planned (R-6.3) | — |

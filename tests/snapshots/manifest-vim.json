@@ -976,7 +976,7 @@
                 "visual"
               ],
               "label": "Open the cherry view",
-              "status": "planned"
+              "status": "implemented"
             },
             {
               "command": "open.run",
@@ -988,7 +988,7 @@
                 "visual"
               ],
               "label": "Run a Git command",
-              "status": "planned"
+              "status": "implemented"
             },
             {
               "command": "open.process-log",

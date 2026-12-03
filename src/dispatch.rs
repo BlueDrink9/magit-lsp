@@ -12,6 +12,7 @@ pub fn plain_menu_action(command: &str) -> bool {
         command,
         "log.current"
             | "commit.fixup"
+            | "commit.squash"
             | "rebase.interactive"
             | "rebase.continue"
             | "rebase.skip"

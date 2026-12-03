@@ -28,7 +28,7 @@ wait
 keys: c
 wait prompt
 keys: 1 Enter
-wait screen contains "Committing"
+wait screen contains "Please enter the commit message"
 snapshot: accepted
 keys: Enter
 wait screen contains "Please enter the commit message"

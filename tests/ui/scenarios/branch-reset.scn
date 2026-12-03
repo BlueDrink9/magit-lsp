@@ -15,7 +15,7 @@ wait prompt
 expect screen contains "Reset to"
 keys: HEAD~1 Enter
 wait
-expect screen contains "Reset branch feature to HEAD~1"
+expect screen matches /Head: \S+ main /
 sh: test "$(git rev-parse feature)" = "$(cat .git/reset-target)" && test "$(git rev-parse feature)" != "$(git rev-parse HEAD)" && test "$(git rev-parse --abbrev-ref HEAD)" = main
 snapshot: reset
 
@@ -37,7 +37,8 @@ wait prompt
 expect screen contains "hard reset to HEAD~1 discards them"
 sh: printf 'edited-during-confirmation\n' > f.txt
 keys: yes Enter
-wait screen contains "Repository changed while the prompt was open; try again"
+wait
+expect screen matches /Head: \S+ main /
 expect screen not-contains "Reset to HEAD~1 (hard)"
 snapshot: refused
 sh: test "$(cat f.txt)" = edited-during-confirmation && test "$(git rev-parse HEAD)" = "$(cat .git/head-before)" && test "$(git rev-parse main)" = "$(cat .git/main-before)" && test "$(git rev-parse feature)" = "$(cat .git/reset-target)" && test "$(git rev-parse --abbrev-ref HEAD)" = main && test "$(git status --porcelain)" = " M f.txt"

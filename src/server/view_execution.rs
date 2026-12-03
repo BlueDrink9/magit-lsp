@@ -24,10 +24,10 @@ impl Drop for DeferredReservation {
 pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let total = std::time::Instant::now();
     let p: ViewOpenParams = from_params(params)?;
-    let repo = p
-        .repo_path()
-        .ok_or_else(|| Error::new("view/open needs args.repo_path for a status view"))?
-        .to_string();
+    let repo = match p.repo_path() {
+        Some(repo) => repo.to_string(),
+        None => resolve_workspace_repository(shared)?,
+    };
     let discovery = std::time::Instant::now();
     let (discovered_repo, branch) = crate::git::GitRepo::discover_with_branch(&repo)?
         .ok_or_else(|| Error::new("This folder is not inside a Git repository."))?;
@@ -78,7 +78,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     // The opening discovery already resolved the repository identities, so the
     // deferred acquisition clones this handle instead of discovering again.
     let acquisition_repo = is_status.then(|| discovered_repo.clone());
-    let (descriptor, render, keymap) = {
+    let (descriptor, render, keymap, fresh) = {
         let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
         let rich = match shared
             .client
@@ -100,7 +100,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
         session.set_keymaps(keymaps);
         session.set_diff_context(config.config().diff.context);
         let placement = p.placement.unwrap_or_default();
-        let (descriptor, render) = if is_status {
+        let (descriptor, render, fresh) = if is_status {
             session.open_status_loading(
                 id.clone(),
                 placement,
@@ -110,18 +110,22 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
                 config.config().status_open().into(),
             )?
         } else {
-            session.open_with_discovered_repo(
+            let (descriptor, render) = session.open_with_discovered_repo(
                 id.clone(),
                 p.kind,
                 placement,
                 p.viewport,
                 p.args.as_ref(),
                 discovered_repo,
-            )?
+            )?;
+            (descriptor, render, true)
         };
-        let keymap = session.keymap_notice(&id);
-        (descriptor, render, keymap)
+        let keymap = session.keymap_notice(&descriptor.id);
+        (descriptor, render, keymap, fresh)
     };
+    // A duplicate status open resolves to the live view instead of registering
+    // a second same-URI document, so only a fresh open owns a new id.
+    let view_id = descriptor.id.clone();
     crate::runner::trace_current(
         "phase_session_open_render",
         serde_json::json!({ "duration_ms": session_start.elapsed().as_secs_f64() * 1000.0 }),
@@ -129,16 +133,21 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     let repo = repo.as_str();
     // Publish the status begin before the loading render: the client goes idle
     // as soon as it acknowledges that render, so a begin that waited for the
-    // create reply could arrive after an early key was already sent.
-    let status_progress = shared.begin_status_progress(&shared.sender, repo);
+    // create reply could arrive after an early key was already sent. A duplicate
+    // open reuses the live view's own acquisition and starts none of its own.
+    let status_progress = fresh
+        .then(|| shared.begin_status_progress(&shared.sender, repo))
+        .flatten();
     if let Some(token) = status_progress.as_ref() {
-        shared.track_status_progress(&id, token);
+        shared.track_status_progress(&view_id, token);
     }
-    shared
-        .view_repos
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(id.clone(), repo.to_string());
+    if fresh {
+        shared
+            .view_repos
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(view_id.clone(), repo.to_string());
+    }
     // status opens arm in the deferred acquisition (`requests.rs`) so the early Head render never waits on the recursive inotify walk (`watcher.watch(…, Recursive)` at src/watcher.rs:110, measured 34–55 ms on the large repo).
     if !is_status {
         shared.ensure_watcher(repo);
@@ -166,17 +175,49 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
         serde_json::json!({ "duration_ms": total.elapsed().as_secs_f64() * 1000.0 }),
     );
     let dispatched = Dispatched::with(serde_json::to_value(descriptor)?, notifications);
-    if let Some(repository) = acquisition_repo {
+    if let (true, Some(repository)) = (fresh, acquisition_repo) {
         Ok(dispatched.with_deferred(DeferredStatus {
             repo_path: repo.to_string(),
             repository,
-            view_id: id,
+            view_id,
             generation: 0,
             trace_id: crate::runner::current_trace_id(),
             progress_token: status_progress,
         }))
     } else {
         Ok(dispatched)
+    }
+}
+
+/// Resolve a status view's repository from the initialize workspace roots.
+///
+/// A single workspace repository is unambiguous and follows the same open path
+/// as an explicit `repo_path`. Several or none are request `Error`s rather than
+/// a guess or a silent fallback, because `view/open` is a request whose failure
+/// the client must see (unlike the `didOpen` bootstrap).
+fn resolve_workspace_repository(shared: &Shared) -> Result<String> {
+    let workspaces = shared
+        .client
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .workspace_repositories
+        .iter()
+        .map(|repository| repository.root.clone())
+        .collect::<Vec<_>>();
+    use crate::presentation::resolve::{resolve, Resolution};
+    match resolve(None, &workspaces, None) {
+        Resolution::Resolved(repository) => Ok(repository.root.to_string_lossy().into_owned()),
+        Resolution::Choose(candidates) => {
+            let choices = candidates
+                .iter()
+                .map(|item| item.root.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(Error::new(format!(
+                "Cannot choose a repository; workspace roots are ambiguous: {choices}"
+            )))
+        }
+        Resolution::None => Err(Error::new("This folder is not inside a Git repository.")),
     }
 }
 
@@ -1071,10 +1112,12 @@ pub(super) fn repository_mutation_command(command: &str) -> bool {
             | "commit.extend"
             | "commit.reword"
             | "commit.fixup"
+            | "commit.squash"
             | "commit.absorb"
             | "commit.absorb-and-rebase"
             | "commit.instant-fixup"
             | "commit.instant-squash"
+            | "commit.reword-past"
             | "rebase.continue"
             | "rebase.skip"
             | "rebase.abort"
@@ -1278,15 +1321,31 @@ pub(super) fn dispatched_outcome(
         })
         .effects;
     let mut notifications = Vec::new();
-    let (pending_render, companion) = if let Some(operation) = outcome
+    let operation = outcome
         .commit
-        .filter(|_| !shared.closing.load(Ordering::SeqCst))
-    {
-        // Git must not run while this request still holds any session or repo
-        // lock: it waits for the user to edit and confirm.
-        spawn_repository_operation(shared.clone(), repo.to_string(), operation)
-    } else {
-        (None, None)
+        .take()
+        .filter(|_| !shared.closing.load(Ordering::SeqCst));
+    let plain = shared
+        .client
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .plain
+        .is_some();
+    let (pending_render, companion) = match operation {
+        Some(crate::git::RepositoryOperation::PreparedRebase(plan))
+            if plain && !prepared_plan_needs_editor(&plan) =>
+        {
+            // Plain has one stable document and acknowledges no detached run,
+            // so the response must already reflect the launched rebase.
+            run_plain_prepared_rebase(shared, repo, plan, &mut outcome.effects);
+            (None, None)
+        }
+        Some(operation) => {
+            // Git must not run while this request still holds any session or repo
+            // lock: it waits for the user to edit and confirm.
+            spawn_repository_operation(shared.clone(), repo.to_string(), operation)
+        }
+        None => (None, None),
     };
     if let Some((descriptor, _, _)) = &companion {
         outcome.effects.push(Effect::PushView {
@@ -1644,6 +1703,91 @@ impl View for CommitDiffView {
 /// The companion view and keymap admitted alongside a newly opened commit draft.
 type CompanionView = (ViewDescriptor, ViewRender, Option<ViewKeymapParams>);
 
+/// Whether a prepared plan opens Git's managed commit-message editor.
+///
+/// `reword` and `squash` block Git on that editor, so they must run on the
+/// detached worker while the reader loop stays free to answer the draft.
+fn prepared_plan_needs_editor(plan: &crate::rebase_plan::PreparedRebase) -> bool {
+    plan.entries().iter().any(|entry| {
+        matches!(
+            entry.action,
+            crate::rebase_todo::TodoAction::Reword | crate::rebase_todo::TodoAction::Squash
+        )
+    })
+}
+
+/// Complete a Plain client's prepared rebase before its invoke response.
+///
+/// Plain has one stable document and no detached run to acknowledge, so the
+/// response carries the outcome message itself. The plan revalidates and
+/// launches through the same scoped editor environment as the worker.
+fn run_plain_prepared_rebase(
+    shared: &Shared,
+    repo: &str,
+    plan: Box<crate::rebase_plan::PreparedRebase>,
+    effects: &mut Vec<Effect>,
+) {
+    let Some(_reservation) = shared.reserve_deferred(repo.to_string()) else {
+        effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Wait for the current Git operation to finish".to_string(),
+        ));
+        return;
+    };
+    let config = shared.config.for_repository(std::path::Path::new(repo));
+    let admit_configs = shared.edit_configs.clone();
+    let release_configs = shared.edit_configs.clone();
+    let result = match (editor::socket_path(), std::env::current_exe()) {
+        (Some(socket), Ok(executable)) => {
+            match editor::registry().scope_with_lifecycle(
+                repo,
+                &shared.draft_owner,
+                Arc::new(move |run_id| {
+                    admit_configs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(run_id.to_string(), config.clone());
+                }),
+                Arc::new(move |run_id| {
+                    release_configs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(run_id);
+                }),
+            ) {
+                Ok(scope) => {
+                    let scope = Arc::new(scope);
+                    let operation = crate::git::RepositoryOperation::PreparedRebase(plan);
+                    match editor::execute_operation_scoped(
+                        repo,
+                        "",
+                        socket,
+                        &operation,
+                        &executable,
+                        Some(scope.as_ref()),
+                    ) {
+                        Ok(crate::git::RepositoryOperationOutcome::PreparedRebase(result)) => {
+                            result
+                        }
+                        Ok(_) => Err(crate::Error::new("unexpected repository operation outcome")),
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
+        (None, _) => Err(crate::Error::new("the editor bridge is not running")),
+        (_, Err(error)) => Err(crate::Error::new(format!(
+            "cannot locate server executable: {error}"
+        ))),
+    };
+    let (level, text) = match result {
+        Ok(()) => (MessageLevel::Info, "Rebase completed".to_string()),
+        Err(error) => (MessageLevel::Warn, format!("Rebase failed: {error}")),
+    };
+    effects.push(Effect::message(level, text));
+}
+
 /// Run `git commit` on a detached worker and refresh the views afterwards.
 ///
 /// The worker owns the editor wait, so neither the sessions mutex nor the repo
@@ -1765,6 +1909,9 @@ fn spawn_repository_operation(
                     ) {
                         Ok((descriptor, render)) => {
                             let keymap = session.keymap_notice(&descriptor.id);
+                            // Remember the companion so finishing the draft can
+                            // pop exactly this view again.
+                            session.record_draft_companion(edit_id.clone(), descriptor.id.clone());
                             companion = Some((descriptor, render, keymap));
                         }
                         Err(error) => {
@@ -1792,7 +1939,8 @@ fn spawn_repository_operation(
                 companion,
             )
         }
-        crate::git::RepositoryOperation::InstantRebase(_) => {
+        crate::git::RepositoryOperation::InstantRebase(_)
+        | crate::git::RepositoryOperation::PreparedRebase(_) => {
             let config = shared.config.for_repository(std::path::Path::new(&repo));
             let admit_configs = shared.edit_configs.clone();
             let release_configs = shared.edit_configs.clone();
@@ -1949,7 +2097,7 @@ fn spawn_repository_operation(
                     };
                     messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
                 }
-                Err(error) => {
+                Ok(crate::git::RepositoryOperationOutcome::PreparedRebase(result)) => {
                     if !shared.closing.load(Ordering::SeqCst) {
                         match refresh_pending_views(&shared, &repo) {
                             Ok(renders) => for render in renders {
@@ -1958,6 +2106,42 @@ fn spawn_repository_operation(
                                 }
                             },
                             Err(refresh_error) => report_pending_refresh_error(&shared, refresh_error),
+                        }
+                    }
+                    messages.extend(flush_deferred_renders(&shared, &repo));
+                    let (level, text) = match result {
+                        Ok(()) => (MessageLevel::Info, "Rebase completed".to_string()),
+                        Err(error) => (MessageLevel::Warn, format!("Rebase failed: {error}")),
+                    };
+                    messages.extend(effect_notifications(&shared.client, vec![Effect::message(level, text)]));
+                }
+                Err(error) => {
+                    // The commit draft's staged-diff companion is only popped by
+                    // the confirm/cancel/close lanes. A run that fails before any
+                    // of them (a cancelled progress token or a killed helper)
+                    // still pushed one, so pop it here.
+                    if let Some(run_id) = edit_id.as_deref() {
+                        close_draft_companion(&shared, &repo, run_id);
+                    }
+                    // A failed operation left the repository unchanged, so the
+                    // open views are still accurate: re-reading every view here
+                    // only delays the abort feedback (seconds once several
+                    // companions are open). Only the views that still show the
+                    // finished run's pending draft row need a render, which drops
+                    // it now that its registry entry is gone. Withheld watcher
+                    // renders still land below.
+                    if !shared.closing.load(Ordering::SeqCst) {
+                        match refresh_pending_draft_rows(&shared, &repo) {
+                            Ok(renders) => {
+                                for render in renders {
+                                    if let Some(message) = deliver_render(&shared, render) {
+                                        messages.push(message);
+                                    }
+                                }
+                            }
+                            Err(refresh_error) => {
+                                report_pending_refresh_error(&shared, refresh_error)
+                            }
                         }
                     }
                     messages.extend(flush_deferred_renders(&shared, &repo));
@@ -1977,4 +2161,69 @@ fn spawn_repository_operation(
         tracing::warn!(%error, "failed to start the commit worker");
     }
     (pending_render, companion)
+}
+
+/// Pop the staged-diff companion a finished draft run pushed.
+///
+/// Only the view id recorded for `run_id` at the push site is closed, so a
+/// companion belonging to another draft run or another scope is never touched.
+/// The view is removed server-side before the client is told to pop it.
+pub(super) fn close_draft_companion(shared: &Shared, repo: &str, run_id: &str) {
+    let Some(handle) = shared.session(repo) else {
+        return;
+    };
+    let view_id = match handle.try_lock() {
+        Ok(mut session) => take_and_close_draft_companion(&mut session, run_id),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            take_and_close_draft_companion(&mut poisoned.into_inner(), run_id)
+        }
+        Err(std::sync::TryLockError::WouldBlock) => {
+            // A watcher burst may own the session across its Git read. The
+            // confirm/abort lanes run on the reader loop, which must answer
+            // before that read can be released, so pop the companion from a
+            // helper thread instead of waiting for the lock here.
+            let shared = shared.clone();
+            let repo = repo.to_string();
+            let run_id = run_id.to_string();
+            std::thread::spawn(move || {
+                let Some(handle) = shared.session(&repo) else {
+                    return;
+                };
+                let view_id = {
+                    let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+                    take_and_close_draft_companion(&mut session, &run_id)
+                };
+                if let Some(view_id) = view_id {
+                    pop_draft_companion(&shared, view_id);
+                }
+            });
+            return;
+        }
+    };
+    if let Some(view_id) = view_id {
+        pop_draft_companion(shared, view_id);
+    }
+}
+
+/// Remove the recorded companion for `run_id` from the session it owns.
+fn take_and_close_draft_companion(session: &mut Session, run_id: &str) -> Option<String> {
+    let view_id = session.take_draft_companion(run_id)?;
+    if let Err(error) = session.close(&view_id) {
+        tracing::warn!(%error, "failed to close the staged diff companion");
+    }
+    Some(view_id)
+}
+
+/// Drop the companion's server-side view record and tell the client to pop it.
+fn pop_draft_companion(shared: &Shared, view_id: String) {
+    shared
+        .view_repos
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&view_id);
+    let _ = shared
+        .sender
+        .send(custom_ui(&shared.client).effects(ViewEffectsParams {
+            effects: vec![Effect::PopView { view_id }],
+        }));
 }

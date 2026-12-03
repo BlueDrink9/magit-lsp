@@ -901,8 +901,15 @@ fn open_rich_status(
     repo: &fixtures::RepoFixture,
     env: &[(&str, &str)],
 ) -> (client_pump::ClientPump, String) {
+    open_rich_status_with(repo, env, profile_model(NamedProfile::RichNative))
+}
+
+fn open_rich_status_with(
+    repo: &fixtures::RepoFixture,
+    env: &[(&str, &str)],
+    model: editor_model::EditorModel,
+) -> (client_pump::ClientPump, String) {
     fixtures::cargo_server_binary!();
-    let model = profile_model(NamedProfile::RichNative);
     let mut client = client_pump::ClientPump::with_model(
         stdio::TestServer::spawn(env),
         fake_editor::Profile::Standard,
@@ -985,6 +992,40 @@ fn start_commit_companion(client: &mut client_pump::ClientPump, view: &str) -> (
     (companion, lines)
 }
 
+/// The first `editDocument` effect the server published for a pending draft.
+fn published_edit(client: &client_pump::ClientPump) -> Option<Value> {
+    client.server.notifications.iter().find_map(|message| {
+        if message["method"] != "view/effects" {
+            return None;
+        }
+        message["params"]["effects"]
+            .as_array()?
+            .iter()
+            .find(|effect| effect["type"] == "editDocument")
+            .cloned()
+    })
+}
+
+/// Wait for the pending draft's `editDocument` effect.
+fn wait_published_edit(client: &mut client_pump::ClientPump) -> Value {
+    client.until(|client| published_edit(client).is_some());
+    published_edit(client).expect("the draft editDocument effect")
+}
+
+/// Whether the server has popped `view` in a `view/effects` notification.
+fn popped(client: &client_pump::ClientPump, view: &str) -> bool {
+    client.server.notifications.iter().any(|message| {
+        message["method"] == "view/effects"
+            && message["params"]["effects"]
+                .as_array()
+                .is_some_and(|effects| {
+                    effects
+                        .iter()
+                        .any(|effect| effect["type"] == "popView" && effect["viewId"] == view)
+                })
+    })
+}
+
 #[test]
 fn opening_a_commit_draft_presents_the_staged_diff_companion() {
     let (repo, _git) = fixtures::RepoFixture::new()
@@ -1020,6 +1061,148 @@ fn the_companion_uses_the_configured_diff_context() {
         lines.contains("@@ -4,3 +4,3 @@"),
         "the companion honours the configured context: {lines}"
     );
+    client.finish();
+}
+
+#[test]
+fn confirming_a_commit_draft_closes_its_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let (mut client, view) = open_rich_status(&repo, &[]);
+    let (companion, _) = start_commit_companion(&mut client, &view);
+    let edit = wait_published_edit(&mut client);
+    let uri = edit["uri"].as_str().expect("draft uri").to_owned();
+    client.send(
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"languageId":"gitcommit","version":1,"text":edit["text"]}}}),
+    );
+    client.send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+        "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"Close the companion\n"}]}}));
+    let response = run_command(
+        &mut client,
+        json!({
+            "command": "common.confirm",
+            "runId": edit["runId"],
+            "uri": uri,
+            "version": 2,
+            "source": "synchronized",
+        }),
+    );
+    assert!(response["error"].is_null(), "confirm failed: {response}");
+    client.until(|client| popped(client, &companion));
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/resync",
+        "params": {"viewId": companion}
+    }));
+    assert!(
+        client.until_response(id)["error"].is_object(),
+        "the closed companion view is no longer routable"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while repo.git(&["log", "-1", "--format=%s"]).trim() != "Close the companion" {
+        assert!(
+            Instant::now() < deadline,
+            "the confirmed message must be committed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client.finish();
+}
+
+#[test]
+fn cancelling_a_commit_draft_closes_its_staged_diff_companion_without_mutating() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let index = repo.git(&["ls-files", "--stage", "-z"]);
+    let (mut client, view) = open_rich_status(&repo, &[]);
+    let (companion, _) = start_commit_companion(&mut client, &view);
+    let edit = wait_published_edit(&mut client);
+    let uri = edit["uri"].as_str().expect("draft uri").to_owned();
+    client.send(
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"languageId":"gitcommit","version":1,"text":edit["text"]}}}),
+    );
+    client.send(
+        json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+        "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"Abandoned\n"}]}}),
+    );
+    let response = run_command(
+        &mut client,
+        json!({
+            "command": "common.cancel",
+            "runId": edit["runId"],
+            "uri": uri,
+            "version": 2,
+        }),
+    );
+    assert!(response["error"].is_null(), "cancel failed: {response}");
+    client.until(|client| popped(client, &companion));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["ls-files", "--stage", "-z"]), index);
+    client.finish();
+}
+
+#[test]
+fn progress_cancelling_a_running_commit_draft_closes_its_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let index = repo.git(&["ls-files", "--stage", "-z"]);
+    // The rich test base does not declare work-done progress; this test drives
+    // the cancellation that capability enables.
+    let model = profile_model(NamedProfile::RichNative).with_module(editor_model::Module {
+        declares: std::borrow::Cow::Borrowed(r#"{"window":{"workDoneProgress":true}}"#),
+        behaves: &[],
+    });
+    let (mut client, view) = open_rich_status_with(&repo, &[], model);
+    // Cancel through the command's progress token once the commit editor is
+    // waiting, so the helper is killed before any finish lane closes the draft.
+    client.cancel_on_edit = true;
+    let (companion, _) = start_commit_companion(&mut client, &view);
+    client.until(|client| popped(client, &companion));
+    let id = client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "view/resync",
+        "params": {"viewId": companion}
+    }));
+    assert!(
+        client.until_response(id)["error"].is_object(),
+        "the closed companion view is no longer routable"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["ls-files", "--stage", "-z"]), index);
+    client.finish();
+}
+
+#[test]
+fn closing_the_commit_draft_document_closes_its_staged_diff_companion() {
+    let (repo, _git) = fixtures::RepoFixture::new()
+        .commit("initial", [("f.txt", fixtures::TEN_LINES)])
+        .staged_file("f.txt", fixtures::standard_changes())
+        .build();
+    let (mut client, view) = open_rich_status(&repo, &[]);
+    let (companion, _) = start_commit_companion(&mut client, &view);
+    let edit = wait_published_edit(&mut client);
+    let uri = edit["uri"].as_str().expect("draft uri").to_owned();
+    client.send(
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"languageId":"gitcommit","version":1,"text":edit["text"]}}}),
+    );
+    client.send(
+        json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{
+        "textDocument":{"uri":uri}}}),
+    );
+    client.until(|client| popped(client, &companion));
     client.finish();
 }
 

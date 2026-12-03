@@ -355,6 +355,25 @@ impl OpenView {
         &self.tree
     }
 
+    /// A full replacement render of the current tree, without advancing versions.
+    ///
+    /// Used when a duplicate status open resolves to this live view: the client
+    /// already holds its document, so a full replace at the current version is
+    /// enough to focus and restore it.
+    fn full_render(&self) -> ViewRender {
+        ViewRender {
+            view_id: self.descriptor.id.clone(),
+            version: self.version,
+            base_version: None,
+            text: Some(self.tree.lines.clone()),
+            edits: None,
+            cursor: None,
+            mode: self.mode,
+            pending: self.pending(),
+            menu: self.view.menu(),
+        }
+    }
+
     /// The mode this view is currently in.
     pub fn mode(&self) -> ViewMode {
         self.mode
@@ -822,6 +841,8 @@ pub struct Session {
     pending_selections: BTreeMap<String, PendingSelection>,
     published: PublishedViews,
     draft_owner: Option<String>,
+    /// Staged-diff companion view id per pending commit draft run.
+    draft_companions: BTreeMap<String, String>,
     /// The configured open-promise window newly opened views inherit.
     open_promise: std::time::Duration,
 }
@@ -1271,6 +1292,7 @@ impl Session {
             pending_selections: BTreeMap::new(),
             published: PublishedViews::default(),
             draft_owner: None,
+            draft_companions: BTreeMap::new(),
             open_promise: crate::status_view::OPEN_PROMISE,
         }
     }
@@ -1472,6 +1494,13 @@ impl Session {
     ///
     /// `branch` is the checked-out branch already resolved by repository
     /// discovery, so the early render can show `Head:` without waiting.
+    ///
+    /// Magit keeps one status document per repository and this session owns one
+    /// repository root, so an open while a status view is live resolves to that
+    /// view: its descriptor and a full render of its current tree are returned,
+    /// and no second view is registered. The third tuple element is `true` for a
+    /// fresh view and `false` for that resolution; a `false` tells the caller not
+    /// to start another status acquisition or register a new view id.
     pub fn open_status_loading(
         &mut self,
         id: impl Into<String>,
@@ -1480,7 +1509,14 @@ impl Session {
         repo: GitRepo,
         branch: String,
         opening: crate::status_view::StatusOpening,
-    ) -> Result<(ViewDescriptor, ViewRender)> {
+    ) -> Result<(ViewDescriptor, ViewRender, bool)> {
+        if let Some(existing) = self
+            .views
+            .iter()
+            .find(|view| matches!(view.kind(), ViewKind::Status))
+        {
+            return Ok((existing.descriptor().clone(), existing.full_render(), false));
+        }
         let view = StatusView::loading_with_branch_opening(
             repo.with_diff_context(self.diff_context),
             branch,
@@ -1493,7 +1529,7 @@ impl Session {
         if let Some(view) = self.views.get_mut(&opened.0.id) {
             view.visibility_level = level;
         }
-        Ok(opened)
+        Ok((opened.0, opened.1, true))
     }
 
     fn open_internal(
@@ -1572,6 +1608,20 @@ impl Session {
         self.views.push(open_view);
         self.publish();
         Ok((descriptor, render))
+    }
+
+    /// Remember the staged-diff companion opened beside a pending commit draft.
+    pub fn record_draft_companion(
+        &mut self,
+        run_id: impl Into<String>,
+        view_id: impl Into<String>,
+    ) {
+        self.draft_companions.insert(run_id.into(), view_id.into());
+    }
+
+    /// Take the companion recorded for a finished draft run, if any.
+    pub fn take_draft_companion(&mut self, run_id: &str) -> Option<String> {
+        self.draft_companions.remove(run_id)
     }
 
     /// Close a view; closing one the client already closed is a no-op.
@@ -3373,6 +3423,31 @@ fn create_view(
             crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
                 .map(|view| Box::new(view) as Box<dyn View>),
         )),
+        ViewKind::Other(name) if name == "cherries" => {
+            let arg = |key: &str| {
+                args.and_then(|args| args.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            Ok(read_view_or_message(
+                kind,
+                "Cherries".to_string(),
+                "refs",
+                crate::cherry_view::CherryView::new(
+                    GitRepo::open(repo_path)?,
+                    arg("upstream"),
+                    arg("head"),
+                )
+                .map(|view| Box::new(view) as Box<dyn View>),
+            ))
+        }
+        ViewKind::Other(name) if name == "stash" => Ok(read_view_or_message(
+            kind,
+            "Stashes".to_string(),
+            "refs",
+            crate::stash_view::StashView::new(GitRepo::open(repo_path)?)
+                .map(|view| Box::new(view) as Box<dyn View>),
+        )),
         ViewKind::Other(name) if name == "line-history" => {
             let path = args
                 .and_then(|args| args.get("path"))
@@ -3393,6 +3468,20 @@ fn create_view(
                 path,
                 start,
                 end,
+            )?))
+        }
+        ViewKind::Other(name) if name == "blame" => {
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `blame` view requires a `path` argument."))?;
+            let revision = args
+                .and_then(|args| args.get("revision"))
+                .and_then(Value::as_str);
+            Ok(Box::new(crate::blame_view::BlameView::new(
+                GitRepo::open(repo_path)?,
+                path,
+                revision,
             )?))
         }
         ViewKind::Other(name) if name == "revision" => {

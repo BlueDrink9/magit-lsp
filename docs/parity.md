@@ -17,13 +17,13 @@
 | `magit-commit-reword` | `c w` | `commit.reword` | Implemented | commit |
 | `magit-commit-reshelve` | `c d` | `commit.reshelve` | Planned R-4.1 | commit |
 | `magit-commit-fixup` | `c f` | `commit.fixup` | Implemented | commit |
-| `magit-commit-squash` | `c s` | `commit.squash` | Planned R-4.1 | commit |
+| `magit-commit-squash` | `c s` | `commit.squash` | Implemented | commit |
 | `magit-commit-alter` | `c A` | `commit.alter` | Planned R-4.1 | commit |
 | `magit-commit-augment` | `c n` | `commit.augment` | Planned R-4.1 | commit |
 | `magit-commit-revise` | `c W` | `commit.revise` | Planned R-4.1 | commit |
 | `magit-commit-instant-fixup` | `c F` | `commit.instant-fixup` | Implemented | commit |
 | `magit-commit-instant-squash` | `c S` | `commit.instant-squash` | Implemented | commit |
-| `magit-rebase-reword-commit` | `c R` | `commit.reword-past` | Planned R-4.1 | commit |
+| `magit-rebase-reword-commit` | `c R` | `commit.reword-past` | Implemented | commit |
 | `magit-commit-autofixup` | `c x` | `commit.autofixup` | Planned R-4.1 | commit |
 | `magit-commit-absorb-modules` | `c X` | `commit.absorb-modules` | Planned R-4.1 | commit |
 | `magit-commit-absorb` | `c b` | `commit.absorb` | Implemented | commit |
@@ -56,10 +56,10 @@
 | `-` | `-t` | `-` | Implemented | fetch |
 | `-` | `-u` | `-` | Implemented | fetch |
 | `-` | `-F` | `-` | Implemented | fetch |
-| `magit-fetch-from-pushremote` | `f p` | `fetch.from-pushremote` | Planned R-6.2 | fetch |
-| `magit-fetch-from-upstream` | `f u` | `fetch.from-upstream` | Planned R-6.2 | fetch |
+| `magit-fetch-from-pushremote` | `f p` | `fetch.from-pushremote` | Implemented | fetch |
+| `magit-fetch-from-upstream` | `f u` | `fetch.from-upstream` | Implemented | fetch |
 | `magit-fetch-other` | `f e` | `fetch.other` | Planned R-6.2 | fetch |
-| `magit-fetch-all` | `f a` | `fetch.all` | Planned R-6.2 | fetch |
+| `magit-fetch-all` | `f a` | `fetch.all` | Implemented | fetch |
 | `magit-fetch-branch` | `f o` | `fetch.branch` | Planned R-6.2 | fetch |
 | `magit-fetch-refspec` | `f r` | `fetch.refspec` | Planned R-6.2 | fetch |
 | `magit-fetch-modules` | `f m` | `fetch.modules` | Planned R-6.2 | fetch |
@@ -69,12 +69,12 @@
 | `-` | `=r` | `-` | Implemented | pull |
 | `-` | `-A` | `-` | Implemented | pull |
 | `-` | `-F` | `-` | Implemented | pull |
-| `magit-pull-from-pushremote` | `F p` | `pull.from-pushremote` | Planned R-6.2 | pull |
-| `magit-pull-from-upstream` | `F u` | `pull.from-upstream` | Planned R-6.2 | pull |
-| `magit-pull-branch` | `F e` | `pull.other` | Planned R-6.2 | pull |
+| `magit-pull-from-pushremote` | `F p` | `pull.from-pushremote` | Implemented | pull |
+| `magit-pull-from-upstream` | `F u` | `pull.from-upstream` | Implemented | pull |
+| `magit-pull-branch` | `F e` | `pull.other` | Implemented | pull |
 | `magit-pull-into-upstream` | `F U` | `pull.into-upstream` | Planned R-6.2 | pull |
-| `magit-fetch-all-no-prune` | `F f` | `pull.fetch-remotes` | Planned R-6.2 | pull |
-| `magit-fetch-all-prune` | `F F` | `pull.fetch-remotes-prune` | Planned R-6.2 | pull |
+| `magit-fetch-all-no-prune` | `F f` | `pull.fetch-remotes` | Implemented | pull |
+| `magit-fetch-all-prune` | `F F` | `pull.fetch-remotes-prune` | Implemented | pull |
 | `-` | `?` | `open.dispatch` | Implemented | pull |
 | `-` | `-f` | `-` | Implemented | push |
 | `-` | `-F` | `-` | Implemented | push |
@@ -84,10 +84,10 @@
 | `-` | `-T` | `-` | Implemented | push |
 | `-` | `-t` | `-` | Implemented | push |
 | `-` | `=o` | `-` | Implemented | push |
-| `magit-push-current-to-pushremote` | `P p` | `push.to-pushremote` | Planned R-6.2 | push |
-| `magit-push-current-to-upstream` | `P u` | `push.to-upstream` | Planned R-6.2 | push |
+| `magit-push-current-to-pushremote` | `P p` | `push.to-pushremote` | Implemented | push |
+| `magit-push-current-to-upstream` | `P u` | `push.to-upstream` | Implemented | push |
 | `magit-push-current` | `P e` | `push.current` | Planned R-6.2 | push |
-| `magit-push-other` | `P o` | `push.other` | Planned R-6.2 | push |
+| `magit-push-other` | `P o` | `push.other` | Implemented | push |
 | `magit-push-refspecs` | `P r` | `push.refspecs` | Planned R-6.2 | push |
 | `magit-push-matching` | `P m` | `push.matching` | Planned R-6.2 | push |
 | `magit-push-tag` | `P T` | `push.tag` | Planned R-6.2 | push |
@@ -104,13 +104,15 @@
 | `-` | `=a` | `-` | Implemented | merge |
 | `-` | `-S` | `-` | Implemented | merge |
 | `-` | `-s` | `-` | Implemented | merge |
-| `magit-merge-plain` | `m m` | `merge.plain` | Planned R-7.1 | merge |
+| `magit-merge-plain` | `m m` | `merge.plain` | Implemented | merge |
 | `magit-merge-editmsg` | `m e` | `merge.editmsg` | Planned R-7.1 | merge |
 | `magit-merge-nocommit` | `m n` | `merge.nocommit` | Planned R-7.1 | merge |
 | `magit-merge-absorb` | `m a` | `merge.absorb` | Planned R-7.1 | merge |
 | `magit-merge-preview` | `m p` | `merge.preview` | Planned R-7.1 | merge |
 | `magit-merge-squash` | `m s` | `merge.squash` | Planned R-7.1 | merge |
 | `magit-merge-dissolve` | `m d` | `merge.dissolve` | Planned R-7.1 | merge |
+| `magit-merge-abort` | `m A` | `merge.abort` | Implemented | merge |
+| `magit-git-mergetool` | `m t` | `merge.mergetool` | Implemented | merge |
 | `-` | `?` | `open.dispatch` | Implemented | merge |
 | `-` | `r` | `notes.read` | Implemented | notes |
 | `-` | `a` | `notes.add` | Implemented | notes |
@@ -160,12 +162,12 @@
 | `magit-snapshot-index` | `z I` | `stash.snapshot-index` | Planned R-6.5 | stash |
 | `magit-snapshot-worktree` | `z W` | `stash.snapshot-worktree` | Planned R-6.5 | stash |
 | `magit-wip-commit` | `z r` | `stash.wip-commit` | Planned R-6.5 | stash |
-| `magit-stash-apply` | `z a` | `stash.apply` | Planned R-6.5 | stash |
-| `magit-stash-pop` | `z p` | `stash.pop` | Planned R-6.5 | stash |
-| `magit-stash-drop` | `z k` | `stash.drop` | Planned R-6.5 | stash |
-| `magit-stash-list` | `z l` | `stash.list` | Planned R-6.5 | stash |
-| `magit-stash-show` | `z v` | `stash.show` | Planned R-6.5 | stash |
-| `magit-stash-branch` | `z b` | `stash.branch` | Planned R-6.5 | stash |
+| `magit-stash-apply` | `z a` | `stash.apply` | Implemented | stash |
+| `magit-stash-pop` | `z p` | `stash.pop` | Implemented | stash |
+| `magit-stash-drop` | `z k` | `stash.drop` | Implemented | stash |
+| `magit-stash-list` | `z l` | `stash.list` | Implemented | stash |
+| `magit-stash-show` | `z v` | `stash.show` | Implemented | stash |
+| `magit-stash-branch` | `z b` | `stash.branch` | Implemented | stash |
 | `magit-stash-branch-here` | `z B` | `stash.branch-here` | Planned R-6.5 | stash |
 | `magit-stash-format-patch` | `z f` | `stash.format-patch` | Planned R-6.5 | stash |
 | `-` | `?` | `open.dispatch` | Implemented | stash |
@@ -246,15 +248,15 @@
 | `-` | `-R` | `-` | Implemented | submodule |
 | `-` | `-M` | `-` | Implemented | submodule |
 | `-` | `-U` | `-` | Implemented | submodule |
-| `magit-submodule-add` | `o a` | `submodule.add` | Planned R-8.2 | submodule |
-| `magit-submodule-register` | `o r` | `submodule.register` | Planned R-8.2 | submodule |
-| `magit-submodule-populate` | `o p` | `submodule.populate` | Planned R-8.2 | submodule |
-| `magit-submodule-update` | `o u` | `submodule.update` | Planned R-8.2 | submodule |
-| `magit-submodule-synchronize` | `o s` | `submodule.synchronize` | Planned R-8.2 | submodule |
-| `magit-submodule-unpopulate` | `o d` | `submodule.unpopulate` | Planned R-8.2 | submodule |
-| `magit-submodule-remove` | `o k` | `submodule.remove` | Planned R-8.2 | submodule |
-| `magit-list-submodules` | `o l` | `submodule.list` | Planned R-8.2 | submodule |
-| `magit-fetch-modules` | `o f` | `submodule.fetch` | Planned R-8.2 | submodule |
+| `magit-submodule-add` | `o a` | `submodule.add` | Implemented | submodule |
+| `magit-submodule-register` | `o r` | `submodule.register` | Implemented | submodule |
+| `magit-submodule-populate` | `o p` | `submodule.populate` | Implemented | submodule |
+| `magit-submodule-update` | `o u` | `submodule.update` | Implemented | submodule |
+| `magit-submodule-synchronize` | `o s` | `submodule.synchronize` | Implemented | submodule |
+| `magit-submodule-unpopulate` | `o d` | `submodule.unpopulate` | Implemented | submodule |
+| `magit-submodule-remove` | `o k` | `submodule.remove` | Implemented | submodule |
+| `magit-list-submodules` | `o l` | `submodule.list` | Implemented | submodule |
+| `magit-fetch-modules` | `o f` | `submodule.fetch` | Implemented | submodule |
 | `-` | `?` | `open.dispatch` | Implemented | submodule |
 | `magit-worktree-checkout` | `Z b` | `worktree.checkout` | Planned R-8.2 | worktree |
 | `magit-worktree-branch` | `Z c` | `worktree.create` | Planned R-8.2 | worktree |
@@ -347,11 +349,11 @@
 | `-` | `-s` | `-` | Implemented | patch-apply |
 | `magit-am-apply-maildir` | `w m` | `patch.apply-maildir` | Planned R-8.2 | patch-apply |
 | `magit-am-apply-patches` | `w w` | `patch.apply-patches` | Planned R-8.2 | patch-apply |
-| `magit-patch-apply` | `w a` | `patch.apply-plain` | Planned R-8.2 | patch-apply |
+| `magit-patch-apply` | `w a` | `patch.apply-plain` | Implemented | patch-apply |
 | `-` | `?` | `open.dispatch` | Implemented | patch-apply |
 | `magit-patch-create` | `W c` | `patch.create` | Planned R-8.2 | patch-create |
 | `magit-am` | `W w` | `open.patch-apply` | Implemented | patch-create |
-| `magit-patch-apply` | `W a` | `patch.apply-plain` | Planned R-8.2 | patch-create |
+| `magit-patch-apply` | `W a` | `patch.apply-plain` | Implemented | patch-create |
 | `magit-patch-save` | `W s` | `patch.save` | Planned R-8.2 | patch-create |
 | `magit-request-pull` | `W r` | `patch.request-pull` | Planned R-8.2 | patch-create |
 | `-` | `?` | `open.dispatch` | Implemented | patch-create |

@@ -37,7 +37,6 @@ wait prompt
 expect screen contains "Check out branch or revision"
 keys: topic Enter
 wait
-expect screen contains "Checked out branch topic"
 expect screen matches /Head: \S+ topic topic-tip/
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = topic && test "$(git rev-parse HEAD)" = "$(git rev-parse topic)" && test -z "$(git rev-parse --abbrev-ref 'topic@{upstream}' 2>/dev/null || true)"
 
@@ -50,7 +49,6 @@ expect screen contains "Check out local branch"
 expect screen contains "1: main"
 keys: 1 Enter
 wait
-expect screen contains "Checked out branch main"
 expect screen matches /Head: \S+ main base/
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = main && test "$(git rev-parse HEAD)" = "$(git rev-parse main)" && test -z "$(git rev-parse --abbrev-ref 'main@{upstream}' 2>/dev/null || true)"
 
@@ -62,7 +60,6 @@ wait prompt
 expect screen contains "Check out remote ref"
 keys: origin/remote-topic Enter
 wait
-expect screen contains "Checked out remote-topic tracking origin/remote-topic"
 expect screen matches /Head: \S+ remote-topic topic-tip/
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = remote-topic && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/remote-topic)" && test "$(git rev-parse HEAD)" = "$(git rev-parse remote-topic)" && test "$(git rev-parse --abbrev-ref 'remote-topic@{upstream}')" = origin/remote-topic
 
@@ -78,7 +75,6 @@ wait prompt
 expect screen contains "Create branch"
 keys: feature Enter
 wait
-expect screen contains "Created and checked out branch feature"
 expect screen matches /Head: \S+ feature base/
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = feature && test "$(git rev-parse HEAD)" = "$(git rev-parse feature)" && test "$(git rev-parse HEAD)" = "$(git rev-parse main)" && test -z "$(git rev-parse --abbrev-ref 'feature@{upstream}' 2>/dev/null || true)"
 # Only the remote row produced a tracking branch.

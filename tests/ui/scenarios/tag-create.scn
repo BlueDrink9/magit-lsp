@@ -13,6 +13,6 @@ wait prompt
 expect screen contains "Tag revision"
 keys: Enter
 wait
-expect screen contains "Created tag v1"
+expect screen matches /Tag: \S+ v1 /
 sh: test "$(git tag --list)" = v1
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = main

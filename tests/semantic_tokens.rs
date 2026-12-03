@@ -781,6 +781,118 @@ fn line_roles(tree: &Tree, line: usize) -> Vec<&str> {
 }
 
 #[test]
+fn status_view_publishes_line_tints_for_added_and_removed_lines() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, repo) = RepoFixture::new()
+        .commit("tint fixture", [("f.txt", TEN_LINES)])
+        .modify_standard()
+        .build();
+    let mut server = TestServer::spawn(&[(magit_lsp::logging::LEVEL_ENV, "warn")]);
+    server.initialize(json!({}));
+
+    server.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "view/open",
+        "params": {
+            "kind": "status",
+            "args": {"repo_path": tmp.path().to_string_lossy()},
+            "viewport": {"cols": 80, "rows": 24},
+        },
+    }));
+    let opened = server.response_with_id(2);
+    let view_id = opened["result"]["id"]
+        .as_str()
+        .expect("view id")
+        .to_string();
+    let uri = opened["result"]["uri"]
+        .as_str()
+        .expect("view uri")
+        .to_string();
+
+    // Poll the server-owned render until the status acquisition installs its
+    // contents (the same readiness pattern the token test above uses).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut resync_id = 4;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "status view {view_id} did not publish acquired contents"
+        );
+        server.send(json!({
+            "jsonrpc": "2.0",
+            "id": resync_id,
+            "method": "view/resync",
+            "params": {"viewId": view_id},
+        }));
+        let resync = server.response_with_id(resync_id);
+        let lines = resync["result"]["text"]
+            .as_array()
+            .unwrap_or_else(|| panic!("full status resync: {resync}"));
+        if !lines.is_empty()
+            && !lines.iter().any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.contains("Loading repository status"))
+            })
+        {
+            break;
+        }
+        resync_id += 1;
+    }
+
+    // The acquired status opens with its sections closed; expand them so the
+    // published tree carries the hunk lines.
+    server.send(json!({"jsonrpc":"2.0","id":1000,"method":"view/invoke",
+        "params":{"viewId":view_id,"command":"common.show-all"}}));
+    let opened_all = server.response_with_id(1000);
+    assert!(opened_all["error"].is_null(), "{opened_all}");
+
+    server.send(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "magit/lineTints",
+        "params": {"textDocument": {"uri": uri}},
+    }));
+    let response = server.response_with_id(3);
+    let tints = response["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no tint entries: {response}"));
+
+    // Expected lines come from the canonical status tree's diff markers, never
+    // from the rendered text; the server render prepends the key-hint line, so
+    // every hunk line sits one below the hint-less tree builder.
+    let tree = status_view::build(&repo.status().expect("status"));
+    let expected: Vec<(u64, &str)> = tree
+        .line_nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(line, node)| match node.marker {
+            Some('+') => Some((line as u64 + 1, "added")),
+            Some('-') => Some((line as u64 + 1, "removed")),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        expected.iter().any(|(_, kind)| *kind == "added")
+            && expected.iter().any(|(_, kind)| *kind == "removed"),
+        "fixture must render both added and removed lines: {expected:?}"
+    );
+    let actual: Vec<(u64, &str)> = tints
+        .iter()
+        .map(|tint| {
+            (
+                tint["line"].as_u64().expect("tint line"),
+                tint["kind"].as_str().expect("tint kind"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "tints must cover exactly the added and removed lines, with no context or header line"
+    );
+}
+
+#[test]
 fn an_unknown_uri_returns_no_tokens() {
     magit_lsp_test_support::cargo_server_binary!();
     let mut server = TestServer::spawn(&[(magit_lsp::logging::LEVEL_ENV, "warn")]);

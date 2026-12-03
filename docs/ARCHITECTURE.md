@@ -169,6 +169,7 @@ and `prepare_prompt`, `execution` and `resume_prompt` in `src/session.rs`.
 | `focusView` | `viewId` | Focus it |
 | `visitFile` | `uri`, zero-based `line`, zero-based `column` | Visit a real file at the given position |
 | `editDocument` | see §3.10 | Open it for editing in the client's own editor |
+| `openMergeTool` | `paths` (repository-relative unmerged paths) | Open the configured merge tool for those paths; unresolved state stays server-owned |
 | `clipboard` | `text` | Put the text on the system clipboard |
 | `passThrough` | `key` | Perform the key's normal editor behaviour as if unbound |
 | `quit` | — | Close all magit-lsp views of this session |

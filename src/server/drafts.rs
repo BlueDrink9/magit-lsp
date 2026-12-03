@@ -116,10 +116,12 @@ pub(super) fn draft_request(shared: &Shared, request: &Request) -> Result<Value>
                     ));
                 }
                 drop(documents);
+                let repo = editor::registry().repo_for_uri(&shared.draft_owner, &command.uri)?;
                 if !editor::registry().resolve(&command.run_id, editor::Reply::Abort) {
                     return Err(Error::new("Commit draft is no longer pending"));
                 }
                 clear_commit_lint(shared, &command.uri);
+                super::view_execution::close_draft_companion(shared, &repo, &command.run_id);
                 return serde_json::to_value(crate::protocol::EditAbortResult::Aborted {
                     run_id: command.run_id,
                     uri: command.uri,
@@ -219,6 +221,7 @@ pub(super) fn draft_request(shared: &Shared, request: &Request) -> Result<Value>
                         effects: vec![Effect::message(MessageLevel::Warn, warning)],
                     }));
             }
+            super::view_execution::close_draft_companion(shared, &repo, &p.run_id);
             EditConfirmation::Confirmed {
                 run_id: p.run_id,
                 uri: p.uri,
@@ -298,6 +301,7 @@ fn has_pending_draft(shared: &Shared, uri: &str) -> bool {
 #[cfg(unix)]
 fn finish_pending_close(shared: &Shared, uri: &str) -> Result<()> {
     let run = editor::registry().run_for_uri(&shared.draft_owner, uri)?;
+    let repo = editor::registry().repo_for_uri(&shared.draft_owner, uri)?;
     let close_confirms = shared
         .client
         .lock()
@@ -324,6 +328,7 @@ fn finish_pending_close(shared: &Shared, uri: &str) -> Result<()> {
             draft.did_close(context)
         })?;
     }
+    super::view_execution::close_draft_companion(shared, &repo, &run);
     Ok(())
 }
 

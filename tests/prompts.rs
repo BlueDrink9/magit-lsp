@@ -1040,6 +1040,75 @@ fn revision_option_values_validate_against_the_repository() {
 }
 
 #[test]
+fn ref_option_pick_groups_items_by_ref_namespace_without_mutating_repository() {
+    use magit_lsp::menu::Reader;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    tmp.git(&["tag", "v1"]);
+    let (test, _) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    let index = tmp.git(&["ls-files", "--stage"]);
+    let status = tmp.git(&["status", "--porcelain"]);
+    let pick = test
+        .session()
+        .option_pick("k", "Checkout", "flag", Reader::Ref)
+        .unwrap();
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(tmp.git(&["ls-files", "--stage"]), index);
+    assert_eq!(tmp.git(&["status", "--porcelain"]), status);
+
+    let mut items: Vec<_> = pick
+        .items
+        .iter()
+        .map(|item| (item.id.as_str(), item.label.as_str(), item.group.as_deref()))
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        [
+            ("main", "main", Some("heads")),
+            ("origin/main", "origin/main", Some("remotes")),
+            ("v1", "v1", Some("tags")),
+        ]
+    );
+}
+
+#[test]
+fn ref_option_pick_group_shape_needs_a_group_declaration() {
+    use magit_lsp::menu::Reader;
+    use magit_lsp::presentation::{PickCapabilities, RichCapabilities};
+    use magit_lsp::protocol::{KeyModifiers, KeymapDelivery};
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    tmp.git(&["tag", "v1"]);
+    let (test, _) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    let pick = test
+        .session()
+        .option_pick("k", "Checkout", "flag", Reader::Ref)
+        .unwrap();
+
+    let caps = |group: bool| RichCapabilities {
+        keys: KeymapDelivery::Dynamic,
+        modifiers: KeyModifiers::Full,
+        layout: BTreeSet::new(),
+        effects: BTreeSet::new(),
+        prompts: BTreeSet::new(),
+        pick: Some(PickCapabilities {
+            free_text: true,
+            group,
+            ..Default::default()
+        }),
+    };
+    assert!(!caps(false).allows_pick(&pick));
+    assert!(caps(true).allows_pick(&pick));
+}
+
+#[test]
 fn cancelling_a_text_document_prompt_leaves_the_option_unset() {
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])

@@ -705,7 +705,7 @@ async function run() {
         freeText: false,
         description: true,
         detail: true,
-        group: false,
+        group: true,
         preselection: true,
         fallbackView: true,
       },
@@ -1763,9 +1763,18 @@ async function run() {
     const secondRepo = createRepository();
     __test.setWorkspaceFolder(secondRepo);
     await commands.get("magit.open")();
-    await waitFor(() => store.views.size === 2, "second repository view");
-    const secondView = () =>
-      Array.from(store.views.values()).find((state) => state.repo === secondRepo);
+    // T064 closes the staged-diff companion (`descriptor.kind === "diff"`) after
+    // confirm/cancel, so none survive the draft flow. Split on the
+    // server-supplied descriptor kind, never titles or URIs. This flow runs
+    // `commit.create` 12 times before here: ten single `startDraft()` calls plus
+    // the two-iteration abort/progress-cancel loop at :1730.
+    const nonCompanionViews = () =>
+      Array.from(store.views.values()).filter((state) => state.descriptor.kind !== "diff");
+    const companionViews = () =>
+      Array.from(store.views.values()).filter((state) => state.descriptor.kind === "diff");
+    await waitFor(() => nonCompanionViews().length === 2, "second repository view");
+    assert.equal(companionViews().length, 0, "staged-diff companions closed after confirm/cancel");
+    const secondView = () => nonCompanionViews().find((state) => state.repo === secondRepo);
     await waitFor(
       () =>
         secondView() &&
@@ -1776,8 +1785,12 @@ async function run() {
       "second repository status view ready",
     );
     await commands.get("magit.invoke")({ command: "common.quit" });
-    assert.equal(store.views.size, 1, "quit removes only the originating repository view");
-    assert.equal(Array.from(store.views.values())[0].repo, repo);
+    assert.equal(
+      nonCompanionViews().length,
+      1,
+      "quit removes only the originating repository view",
+    );
+    assert.equal(nonCompanionViews()[0].repo, repo);
     __test.setWorkspaceFolder(repo);
     await commands.get("magit.open")();
     await commands.get("magit.invoke")({ command: "common.quit" });

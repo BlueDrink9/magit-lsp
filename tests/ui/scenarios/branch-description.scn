@@ -13,5 +13,5 @@ wait prompt
 # Quote the description: bare words would be split into separate literal tokens.
 keys: "tidy work" Enter
 wait
-expect screen contains "Set description for main"
+expect screen matches /Head: \S+ main /
 sh: test "$(git config branch.main.description)" = "tidy work"

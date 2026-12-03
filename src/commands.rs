@@ -7,7 +7,7 @@
 use crate::dispatch;
 use crate::editor::{self, Reply};
 use crate::errors;
-use crate::git::{GitLogOptions, GitRepo, RebaseValue};
+use crate::git::{GitLogOptions, GitRepo, NetworkOutcome, PushDefault, RebaseValue};
 use crate::keymap::Keymap;
 use crate::log_view::CommitSelection;
 use crate::menu::Menu;
@@ -23,6 +23,7 @@ use crate::Result;
 use lsp_types::Position;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 thread_local! {
@@ -148,6 +149,8 @@ pub enum EffectKind {
     EditDocument,
     /// Open a file at a location in the client.
     VisitFile,
+    /// Open the client's native merge tool for unresolved merge paths.
+    OpenMergeTool,
 }
 
 impl EffectKind {
@@ -157,6 +160,7 @@ impl EffectKind {
             EffectKind::Clipboard => "clipboard",
             EffectKind::EditDocument => "editDocument",
             EffectKind::VisitFile => "visitFile",
+            EffectKind::OpenMergeTool => "openMergeTool",
         }
     }
 }
@@ -274,6 +278,7 @@ pub fn effect_kind(effect: &crate::protocol::Effect) -> Option<EffectKind> {
         Effect::VisitFile { .. } => Some(EffectKind::VisitFile),
         Effect::EditDocument { .. } => Some(EffectKind::EditDocument),
         Effect::Clipboard { .. } => Some(EffectKind::Clipboard),
+        Effect::OpenMergeTool { .. } => Some(EffectKind::OpenMergeTool),
         _ => None,
     }
 }
@@ -330,7 +335,7 @@ impl Command {
 }
 
 /// The operation requested for a commit selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionOperation {
     /// Copy the selected commits' object IDs.
     CopyCommits,
@@ -338,10 +343,13 @@ pub enum SelectionOperation {
     PickCommit,
     /// Create a fixup commit for one selected commit.
     FixupCommit,
+    /// Create a squash commit for one selected commit.
+    SquashCommit,
     /// Run an instant autosquash for one selected commit.
     InstantAutosquash(crate::instant_rebase::InstantAutosquashKind),
-    /// Use one selected commit as the exclusive base for an initial rebase.
-    InitialRebase,
+    /// Use one selected commit as the exclusive base for an initial rebase,
+    /// carrying the `git rebase` arguments captured from the rebase menu.
+    InitialRebase(Vec<String>),
 }
 
 /// Request to open a commit-selection view for a typed operation.
@@ -411,6 +419,10 @@ pub enum PromptAction {
     },
     /// Resolve a revision for the originating selection view.
     Revision,
+    /// Merge the answered branch or revision into the current branch.
+    MergePlain,
+    /// Apply the plain patch file at the answered path.
+    PatchApplyPlain,
     /// New branch flow: the answered starting point, then the name.
     BranchCreateStart,
     /// Second half of a create: create at this validated startpoint.
@@ -451,6 +463,11 @@ pub enum PromptAction {
     },
     /// Delete the answered branch.
     BranchDelete,
+    /// Create a branch from the stash entry at this stable commit.
+    StashBranch {
+        /// The stash commit selected when the prompt opened.
+        commit: String,
+    },
     /// Set a description on the answered branch.
     BranchDescription,
     /// Second half of a description set: store it for this validated branch.
@@ -468,11 +485,29 @@ pub enum PromptAction {
         branch: Option<String>,
     },
     /// Create a tag with the answered name.
-    TagCreate,
-    /// Create the named lightweight tag at the answered revision.
+    TagCreate {
+        /// The tag menu's `-a` selection.
+        annotate: bool,
+        /// The tag menu's `-f` selection.
+        force: bool,
+    },
+    /// Create the named tag at the answered revision.
     TagCreateRevision {
         /// The tag name answered at the first prompt.
         name: String,
+        /// The tag menu's `-a` selection.
+        annotate: bool,
+        /// The tag menu's `-f` selection.
+        force: bool,
+    },
+    /// Create the annotated tag with the answered message.
+    TagCreateMessage {
+        /// The tag name answered at the first prompt.
+        name: String,
+        /// The validated revision answered at the second prompt.
+        revision: String,
+        /// The tag menu's `-f` selection.
+        force: bool,
     },
     /// Delete the answered tag.
     TagDelete,
@@ -543,6 +578,16 @@ pub enum PromptAction {
     },
     /// Prune stale tracking branches of the answered remote.
     RemotePrune,
+    /// Push the current branch to the answered remote.
+    PushOther {
+        /// Git switches resolved from the push menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Pull the current branch from the answered remote.
+    PullOther {
+        /// Git switches resolved from the pull menu before the prompt opened.
+        switches: Vec<String>,
+    },
     /// Reset HEAD and the index to the answered revision.
     ResetMixed,
     /// Move HEAD to the answered revision.
@@ -560,6 +605,32 @@ pub enum PromptAction {
     },
     /// Reset HEAD and the index to the answered revision, keeping local changes.
     ResetKeep,
+    /// Run the answered whitespace-separated git arguments in the repository root.
+    RunCommand,
+    /// Ask for the path of a new submodule, then its URL.
+    SubmoduleAdd {
+        /// Git switches resolved from the submodule menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Add the submodule at the answered path from this URL.
+    SubmoduleAddUrl {
+        /// The repository-relative path answered at the previous prompt.
+        path: String,
+        /// Git switches resolved from the submodule menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Confirm removing the submodule at point from the worktree and index.
+    SubmoduleRemoveConfirm {
+        /// The repository-relative path of the module under the cursor.
+        path: String,
+    },
+    /// Confirm deinitializing the submodule at point, keeping its configuration.
+    SubmoduleUnpopulateConfirm {
+        /// The repository-relative path of the module under the cursor.
+        path: String,
+        /// Whether the menu selected `--force`; a prompt only opens without it.
+        force: bool,
+    },
 }
 
 /// Notes operation selected before asking for its explicit commit target.
@@ -757,6 +828,55 @@ pub fn resume_prompt(
             };
             Ok(CommandOutcome {
                 selected_commits: Some(vec![oid]),
+                ..Default::default()
+            })
+        }
+        PromptAction::MergePlain => merge_plain_answered(ctx, answer),
+        PromptAction::PatchApplyPlain => {
+            let Some(path) = prompt_text(answer) else {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a patch file to apply",
+                ));
+                return Ok(CommandOutcome {
+                    refresh: true,
+                    ..Default::default()
+                });
+            };
+            let repo = GitRepo::open(ctx.repo_path)?;
+            apply_plain_patch(ctx, &repo, &path)
+        }
+        PromptAction::RunCommand => {
+            let PromptValue::Text(text) = answer else {
+                return Err(crate::Error::new("Expected git arguments"));
+            };
+            let args: Vec<&str> = text.split_whitespace().collect();
+            if args.is_empty() {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a git command to run",
+                ));
+                return Ok(CommandOutcome::default());
+            }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            match repo.run_command(&args) {
+                Ok(stdout) => {
+                    let stdout = stdout.trim_end();
+                    if stdout.is_empty() {
+                        ctx.info(format!("Ran git {}", args.join(" ")));
+                    } else {
+                        ctx.info(format!("Ran git {}\n{stdout}", args.join(" ")));
+                    }
+                }
+                Err(err) => ctx.effects.push(Effect::Message {
+                    level: MessageLevel::Warn,
+                    text: err.to_string(),
+                    hint: None,
+                    detail: None,
+                }),
+            }
+            Ok(CommandOutcome {
+                refresh: true,
                 ..Default::default()
             })
         }
@@ -958,6 +1078,23 @@ pub fn resume_prompt(
                 ctx,
                 |repo| repo.delete_branch(&name),
                 format!("Deleted branch {name}"),
+            )
+        }
+        PromptAction::StashBranch { commit } => {
+            let PromptValue::Text(name) = answer else {
+                return Err(crate::Error::new("Expected a branch name"));
+            };
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                ctx.info("A branch name is required");
+                return Ok(CommandOutcome::default());
+            }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            report_stash_result(
+                ctx,
+                &repo,
+                repo.stash_branch(&commit, &name),
+                format!("Created branch {name} from stash"),
             )
         }
         PromptAction::BranchDescription => {
@@ -1409,7 +1546,7 @@ pub fn resume_prompt(
                 ..Default::default()
             })
         }
-        PromptAction::TagCreate => {
+        PromptAction::TagCreate { annotate, force } => {
             let PromptValue::Text(name) = answer else {
                 return Err(crate::Error::new("Expected a tag name"));
             };
@@ -1417,18 +1554,54 @@ pub fn resume_prompt(
             Ok(CommandOutcome {
                 prompt: Some((
                     branch_name_prompt("Tag revision", "HEAD", "Revision"),
-                    PromptAction::TagCreateRevision { name },
+                    PromptAction::TagCreateRevision {
+                        name,
+                        annotate,
+                        force,
+                    },
                 )),
                 ..Default::default()
             })
         }
-        PromptAction::TagCreateRevision { name } => {
+        PromptAction::TagCreateRevision {
+            name,
+            annotate,
+            force,
+        } => {
             let PromptValue::Text(revision) = answer else {
                 return Err(crate::Error::new("Expected a revision"));
             };
+            let revision = revision.trim().to_owned();
+            if annotate {
+                return Ok(CommandOutcome {
+                    prompt: Some((
+                        branch_name_prompt("Tag message", "", "Tag message"),
+                        PromptAction::TagCreateMessage {
+                            name,
+                            revision,
+                            force,
+                        },
+                    )),
+                    ..Default::default()
+                });
+            }
             branch_action(
                 ctx,
-                |repo| repo.create_lightweight_tag(&name, revision.trim()),
+                |repo| repo.create_tag_at(&name, &revision, None, force),
+                format!("Created tag {name}"),
+            )
+        }
+        PromptAction::TagCreateMessage {
+            name,
+            revision,
+            force,
+        } => {
+            let PromptValue::Text(message) = answer else {
+                return Err(crate::Error::new("Expected a tag message"));
+            };
+            branch_action(
+                ctx,
+                |repo| repo.create_tag_at(&name, &revision, Some(&message), force),
                 format!("Created tag {name}"),
             )
         }
@@ -1572,6 +1745,8 @@ pub fn resume_prompt(
                 format!("Pruned remote {name}"),
             )
         }
+        PromptAction::PushOther { switches } => push_to_answered_remote(ctx, answer, &switches),
+        PromptAction::PullOther { switches } => pull_from_answered_remote(ctx, answer, &switches),
         PromptAction::ResetMixed => reset_answered(ctx, answer, ResetMode::Mixed),
         PromptAction::ResetSoft => reset_answered(ctx, answer, ResetMode::Soft),
         PromptAction::ResetHard => reset_answered(ctx, answer, ResetMode::Hard),
@@ -1598,6 +1773,44 @@ pub fn resume_prompt(
                 |repo| repo.reset_hard(&commit),
                 format!("Reset to {label} (hard)"),
             )
+        }
+        PromptAction::SubmoduleAdd { switches } => {
+            let Some(path) = prompt_text(answer) else {
+                ctx.info("Submodule add cancelled");
+                return Ok(CommandOutcome::default());
+            };
+            Ok(CommandOutcome {
+                prompt: Some((
+                    branch_name_prompt(&format!("URL for submodule {path}"), "", "URL"),
+                    PromptAction::SubmoduleAddUrl { path, switches },
+                )),
+                ..Default::default()
+            })
+        }
+        PromptAction::SubmoduleAddUrl { path, switches } => {
+            let Some(url) = prompt_text(answer) else {
+                ctx.info("Submodule add cancelled");
+                return Ok(CommandOutcome::default());
+            };
+            let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_add(&url, &path, &switches)?;
+            report_merge_outcome(ctx, outcome, format!("Added submodule {path}"))
+        }
+        PromptAction::SubmoduleRemoveConfirm { path } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                ctx.info(format!("Removal of submodule {path} cancelled"));
+                return Ok(CommandOutcome::default());
+            }
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_remove(&path)?;
+            report_merge_outcome(ctx, outcome, format!("Removed submodule {path}"))
+        }
+        PromptAction::SubmoduleUnpopulateConfirm { path, force } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                ctx.info(format!("Unpopulating submodule {path} cancelled"));
+                return Ok(CommandOutcome::default());
+            }
+            let outcome = GitRepo::open(ctx.repo_path)?.submodule_unpopulate(&path, force)?;
+            report_merge_outcome(ctx, outcome, format!("Unpopulated submodule {path}"))
         }
     }
 }
@@ -2068,6 +2281,14 @@ fn build() -> Registry {
             "R-8.2",
         ),
         command! {
+            id: "patch.apply-plain",
+            scope: Scope::MenuAction,
+            doc: "Apply a plain patch file",
+            status: CommandStatus::Implemented,
+            run: patch_apply_plain,
+            effects: &[],
+        },
+        command! {
             id: "open.dispatch",
             scope: Scope::Common,
             doc: "Show the dispatch menu",
@@ -2092,6 +2313,9 @@ fn build() -> Registry {
             run: commit_create,
             effects: &[EffectKind::EditDocument],
         },
+        command! { id: "merge.plain", scope: Scope::MenuAction, doc: "Merge a branch or revision", status: CommandStatus::Implemented, run: merge_plain, effects: &[] },
+        command! { id: "merge.abort", scope: Scope::MenuAction, doc: "Abort the merge in progress", status: CommandStatus::Implemented, run: merge_abort, effects: &[] },
+        command! { id: "merge.mergetool", scope: Scope::MenuAction, doc: "Open the native merge tool for unresolved conflicts", status: CommandStatus::Implemented, run: merge_tool, effects: &[EffectKind::OpenMergeTool] },
         command! { id: "rebase.continue", scope: Scope::MenuAction, doc: "Continue rebase", status: CommandStatus::Implemented, run: rebase_continue, effects: &[] },
         command! { id: "rebase.skip", scope: Scope::MenuAction, doc: "Skip rebase commit", status: CommandStatus::Implemented, run: rebase_skip, effects: &[] },
         command! { id: "rebase.abort", scope: Scope::MenuAction, doc: "Abort rebase", status: CommandStatus::Implemented, run: rebase_abort, effects: &[] },
@@ -2142,6 +2366,14 @@ fn build() -> Registry {
             effects: &[],
         },
         command! {
+            id: "commit.squash",
+            scope: Scope::MenuAction,
+            doc: "Create a squash commit",
+            status: CommandStatus::Implemented,
+            run: commit_squash,
+            effects: &[],
+        },
+        command! {
             id: "commit.absorb",
             scope: Scope::MenuAction,
             doc: "Absorb staged changes with git-absorb",
@@ -2171,6 +2403,14 @@ fn build() -> Registry {
             doc: "Instantly squash into a selected commit",
             status: CommandStatus::Implemented,
             run: commit_instant_squash,
+            effects: &[],
+        },
+        command! {
+            id: "commit.reword-past",
+            scope: Scope::MenuAction,
+            doc: "Reword a selected past commit",
+            status: CommandStatus::Implemented,
+            run: commit_reword_past,
             effects: &[],
         },
         menu("open.branch", "Open the branch menu", open_branch),
@@ -2204,11 +2444,28 @@ fn build() -> Registry {
         },
         menu("open.diff", "Open the diff menu", open_diff),
         menu("open.fetch", "Open the fetch menu", open_fetch),
+        command! { id: "fetch.from-pushremote", scope: Scope::MenuAction, doc: "Fetch from the current branch's push remote", status: CommandStatus::Implemented, run: fetch_from_pushremote, effects: &[] },
+        command! { id: "fetch.from-upstream", scope: Scope::MenuAction, doc: "Fetch from the current branch's upstream remote", status: CommandStatus::Implemented, run: fetch_from_upstream, effects: &[] },
+        command! { id: "fetch.all", scope: Scope::MenuAction, doc: "Fetch every configured remote", status: CommandStatus::Implemented, run: fetch_all, effects: &[] },
+        command! { id: "pull.fetch-remotes", scope: Scope::MenuAction, doc: "Fetch every configured remote", status: CommandStatus::Implemented, run: pull_fetch_remotes, effects: &[] },
+        command! { id: "pull.fetch-remotes-prune", scope: Scope::MenuAction, doc: "Fetch every configured remote and prune stale refs", status: CommandStatus::Implemented, run: pull_fetch_remotes_prune, effects: &[] },
+        command! { id: "pull.from-pushremote", scope: Scope::MenuAction, doc: "Pull the current branch from its push remote", status: CommandStatus::Implemented, run: pull_from_pushremote, effects: &[] },
+        command! { id: "pull.from-upstream", scope: Scope::MenuAction, doc: "Pull the current branch from its upstream branch", status: CommandStatus::Implemented, run: pull_from_upstream, effects: &[] },
+        command! { id: "pull.other", scope: Scope::MenuAction, doc: "Pull the current branch from another remote", status: CommandStatus::Implemented, run: pull_other, effects: &[] },
+        command! { id: "push.to-pushremote", scope: Scope::MenuAction, doc: "Push the current branch to its push remote", status: CommandStatus::Implemented, run: push_to_pushremote, destructive: true, effects: &[] },
+        command! { id: "push.to-upstream", scope: Scope::MenuAction, doc: "Push the current branch to its upstream branch", status: CommandStatus::Implemented, run: push_to_upstream, destructive: true, effects: &[] },
+        command! { id: "push.other", scope: Scope::MenuAction, doc: "Push the current branch to another remote", status: CommandStatus::Implemented, run: push_other, destructive: true, effects: &[] },
         menu("open.pull", "Open the pull menu", open_pull),
         menu("open.push", "Open the push menu", open_push),
         menu("open.merge", "Open the merge menu", open_merge),
         menu("open.rebase", "Open the rebase menu", open_rebase),
         menu("open.stash", "Open the stash menu", open_stash),
+        command! { id: "stash.list", scope: Scope::MenuAction, doc: "List stashes", status: CommandStatus::Implemented, run: stash_list, effects: &[] },
+        command! { id: "stash.show", scope: Scope::MenuAction, doc: "Show the stash at point", status: CommandStatus::Implemented, run: stash_show, effects: &[] },
+        command! { id: "stash.apply", scope: Scope::MenuAction, doc: "Apply the stash at point", status: CommandStatus::Implemented, run: stash_apply, effects: &[] },
+        command! { id: "stash.pop", scope: Scope::MenuAction, doc: "Pop the stash at point", status: CommandStatus::Implemented, run: stash_pop, effects: &[] },
+        command! { id: "stash.drop", scope: Scope::MenuAction, doc: "Drop the stash at point", status: CommandStatus::Implemented, run: stash_drop, destructive: true, effects: &[] },
+        command! { id: "stash.branch", scope: Scope::MenuAction, doc: "Create a branch from the stash at point", status: CommandStatus::Implemented, run: stash_branch, effects: &[] },
         menu("open.tag", "Open the tag menu", open_tag),
         menu("open.reset", "Open the reset menu", open_reset),
         menu("open.revert", "Open the revert menu", open_revert),
@@ -2220,6 +2477,15 @@ fn build() -> Registry {
         menu("open.bisect", "Open the bisect menu", open_bisect),
         menu("open.remote", "Open the remote menu", open_remote),
         menu("open.submodule", "Open the submodule menu", open_submodule),
+        command! { id: "submodule.list", scope: Scope::MenuAction, doc: "List modules", status: CommandStatus::Implemented, run: submodule_list, effects: &[] },
+        command! { id: "submodule.populate", scope: Scope::MenuAction, doc: "Initialize a submodule", status: CommandStatus::Implemented, run: submodule_populate, effects: &[] },
+        command! { id: "submodule.update", scope: Scope::MenuAction, doc: "Update a submodule to its recorded commit", status: CommandStatus::Implemented, run: submodule_update, effects: &[] },
+        command! { id: "submodule.synchronize", scope: Scope::MenuAction, doc: "Synchronize a submodule's URL", status: CommandStatus::Implemented, run: submodule_synchronize, effects: &[] },
+        command! { id: "submodule.fetch", scope: Scope::MenuAction, doc: "Fetch every populated submodule", status: CommandStatus::Implemented, run: submodule_fetch, effects: &[] },
+        command! { id: "submodule.add", scope: Scope::MenuAction, doc: "Add a submodule", status: CommandStatus::Implemented, run: submodule_add, effects: &[] },
+        command! { id: "submodule.register", scope: Scope::MenuAction, doc: "Register a configured submodule", status: CommandStatus::Implemented, run: submodule_register, effects: &[] },
+        command! { id: "submodule.unpopulate", scope: Scope::MenuAction, doc: "Deinitialize a submodule", status: CommandStatus::Implemented, run: submodule_unpopulate, effects: &[] },
+        command! { id: "submodule.remove", scope: Scope::MenuAction, doc: "Remove a submodule", status: CommandStatus::Implemented, run: submodule_remove, effects: &[] },
         menu("open.worktree", "Open the worktree menu", open_worktree),
         menu("open.ignore", "Open the ignore menu", open_ignore),
         menu("open.notes", "Open the Notes menu", open_notes),
@@ -2246,13 +2512,22 @@ fn build() -> Registry {
             open_patch_create,
         ),
         planned("open.refs", Scope::Status, "Open the refs view", "R-5.3"),
-        planned(
-            "open.cherries",
-            Scope::Status,
-            "Open the cherry view",
-            "R-7.2",
-        ),
-        planned("open.run", Scope::Status, "Run a Git command", "R-8.2"),
+        command! {
+            id: "open.cherries",
+            scope: Scope::Status,
+            doc: "Open the cherry view",
+            status: CommandStatus::Implemented,
+            run: open_cherries,
+            effects: &[],
+        },
+        command! {
+            id: "open.run",
+            scope: Scope::Status,
+            doc: "Run a Git command",
+            status: CommandStatus::Implemented,
+            run: open_run,
+            effects: &[],
+        },
         command! {
             id: "open.process-log",
             scope: Scope::Status,
@@ -2396,7 +2671,10 @@ fn rebase_edit_todo(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
-fn rebase_initial(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+fn rebase_initial(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = rebase_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
     Ok(CommandOutcome {
         open_selection: Some(SelectionRequest {
             options: crate::git::GitLogOptions::default(),
@@ -2406,7 +2684,7 @@ fn rebase_initial(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
                 multi: false,
                 allow_free_text: false,
             },
-            operation: SelectionOperation::InitialRebase,
+            operation: SelectionOperation::InitialRebase(switches),
         }),
         ..Default::default()
     })
@@ -2508,12 +2786,20 @@ fn rebase_todo_move_before(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 }
 
 fn rebase_todo_submit(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
-    match ctx
+    let view = ctx
         .view
         .rebase_todo_mut()
-        .ok_or_else(|| crate::Error::new("rebase todo view unavailable"))?
-        .submit()
-    {
+        .ok_or_else(|| crate::Error::new("rebase todo view unavailable"))?;
+    if let Some(plan) = view.prepared_plan() {
+        return Ok(CommandOutcome {
+            pop: true,
+            commit: Some(crate::git::RepositoryOperation::PreparedRebase(Box::new(
+                plan,
+            ))),
+            ..Default::default()
+        });
+    }
+    match view.submit(&[]) {
         Ok(crate::rebase_todo_view::SubmitOutcome::Saved) => Ok(CommandOutcome {
             pop: true,
             ..Default::default()
@@ -2658,6 +2944,235 @@ fn rebase_action(
     })
 }
 
+/// Ask for the branch or revision to merge into the current branch.
+fn merge_plain(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Merge branch or revision", "", "Branch or revision"),
+            PromptAction::MergePlain,
+        )),
+        ..Default::default()
+    })
+}
+
+/// Merge the answered target and report the classified outcome.
+fn merge_plain_answered(ctx: &mut CommandCtx<'_>, answer: PromptValue) -> Result<CommandOutcome> {
+    let Some(target) = prompt_text(answer) else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Enter a branch or revision to merge",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let outcome = repo
+        .merge_operation("Check the branch or revision name, then try again.", || {
+            repo.merge(&target)
+        })?;
+    report_merge_outcome(ctx, outcome, format!("Merged {target}"))
+}
+
+/// Apply the plain patch file named at the prompt.
+fn patch_apply_plain(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Apply plain patch", "", "Patch file"),
+            PromptAction::PatchApplyPlain,
+        )),
+        ..Default::default()
+    })
+}
+
+/// Resolve a prompt-supplied patch path to a readable file inside the repository.
+///
+/// Option-like and out-of-repo paths are refused here, before Git sees them.
+fn resolve_patch_path(root: &Path, input: &str) -> std::result::Result<PathBuf, &'static str> {
+    if input.starts_with('-') {
+        return Err("the path must not start with '-'");
+    }
+    let candidate = if Path::new(input).is_absolute() {
+        PathBuf::from(input)
+    } else {
+        root.join(input)
+    };
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|_| "the patch file is missing or unreadable")?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| "the repository root is unreadable")?;
+    if !canonical.starts_with(&root) {
+        return Err("the patch file is outside the repository");
+    }
+    if !canonical.is_file() {
+        return Err("the patch path is not a file");
+    }
+    std::fs::File::open(&canonical).map_err(|_| "the patch file is unreadable")?;
+    Ok(canonical)
+}
+
+/// Build the warning for a patch Git refused.
+fn patch_refusal(patch: &str, err: &crate::Error) -> Effect {
+    match err.user_error() {
+        Some(user) => Effect::Message {
+            level: MessageLevel::Warn,
+            text: format!("Cannot apply patch {patch}: {}", user.summary),
+            hint: user.hint,
+            detail: user.detail,
+        },
+        None => Effect::Message {
+            level: MessageLevel::Warn,
+            text: format!("Cannot apply patch {patch}: {err}"),
+            hint: None,
+            detail: None,
+        },
+    }
+}
+
+/// `--check` the patch, then apply it; a refusal never mutates the worktree.
+fn apply_plain_patch(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    input: &str,
+) -> Result<CommandOutcome> {
+    let path = match resolve_patch_path(repo.root(), input) {
+        Ok(path) => path,
+        Err(reason) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: format!("Cannot apply patch {input}: {reason}"),
+                hint: None,
+                detail: None,
+            });
+            return Ok(CommandOutcome {
+                refresh: true,
+                ..Default::default()
+            });
+        }
+    };
+    let display = path.display().to_string();
+    let file = path.to_string_lossy();
+    if let Err(err) = repo.run_command(&["apply", "--check", "--", file.as_ref()]) {
+        if err.git.is_none() {
+            return Err(err);
+        }
+        ctx.effects.push(patch_refusal(&display, &err));
+        return Ok(CommandOutcome {
+            refresh: true,
+            ..Default::default()
+        });
+    }
+    match repo.run_command(&["apply", "--", file.as_ref()]) {
+        Ok(_) => ctx.info(format!("Applied patch {display}")),
+        Err(err) if err.git.is_some() && repo.has_unmerged_paths().unwrap_or(false) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: errors::CONFLICT_SUMMARY.to_string(),
+                hint: Some(errors::CONFLICT_HINT.to_string()),
+                detail: None,
+            });
+        }
+        Err(err) if err.git.is_some() => ctx.effects.push(patch_refusal(&display, &err)),
+        Err(err) => return Err(err),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// Abort the merge in progress, refusing when no merge owns the worktree.
+fn merge_abort(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.merge_state()?.is_none() {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "No merge is in progress.".to_string(),
+            hint: Some("Start a merge from the merge menu, then abort it.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    }
+    let outcome = repo.merge_operation("Check for local changes, then try again.", || {
+        repo.merge_abort()
+    })?;
+    report_merge_outcome(ctx, outcome, "Aborted merge".to_string())
+}
+
+/// Open the native merge tool for the unresolved paths of the merge in progress.
+///
+/// Refuses without a merge and when the merge has no unresolved conflicts,
+/// leaving `MERGE_HEAD` and the index untouched.
+fn merge_tool(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(state) = repo.merge_state()? else {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "No merge is in progress.".to_string(),
+            hint: Some("Start a merge from the merge menu, then open the merge tool.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    };
+    if !state.conflicted {
+        ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "The merge has no unresolved conflicts.".to_string(),
+            hint: Some("Continue or abort the merge from the merge menu.".to_string()),
+            detail: None,
+        });
+        return Ok(CommandOutcome::default());
+    }
+    let status = repo.status()?;
+    let mut paths: Vec<String> = status
+        .unstaged
+        .iter()
+        .filter(|file| file.status == "U")
+        .map(|file| file.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    ctx.effects.push(Effect::OpenMergeTool { paths });
+    Ok(CommandOutcome::default())
+}
+
+/// Report a merge outcome: success refreshes, a refusal keeps its hint, and a
+/// conflicted result points at resolving the conflicts or aborting the merge.
+fn report_merge_outcome(
+    ctx: &mut CommandCtx<'_>,
+    outcome: NetworkOutcome,
+    success: String,
+) -> Result<CommandOutcome> {
+    match outcome {
+        NetworkOutcome::Clean => ctx.info(success),
+        NetworkOutcome::Refused(user) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: user.summary,
+            hint: user.hint,
+            detail: user.detail,
+        }),
+        NetworkOutcome::Conflicted(_) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: crate::errors::CONFLICT_SUMMARY.to_string(),
+            hint: Some(crate::errors::CONFLICT_HINT.to_string()),
+            detail: None,
+        }),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// The trimmed text of a prompt answer, unless it is empty or not text.
+fn prompt_text(answer: PromptValue) -> Option<String> {
+    let PromptValue::Text(text) = answer else {
+        return None;
+    };
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Run a branch operation, reporting the Git result as a readable message.
 fn branch_action(
     ctx: &mut CommandCtx<'_>,
@@ -2688,6 +3203,647 @@ fn report_git_result(
         refresh: true,
         ..Default::default()
     })
+}
+
+/// Report a stash mutation, reusing the Git failure mapping so a refusal keeps
+/// its hint and a conflicted apply or pop uses the shared conflict advice. The
+/// view always refreshes: entries renumber on push/pop/drop and a conflict
+/// leaves markers in the worktree.
+fn report_stash_result(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    result: Result<()>,
+    success: String,
+) -> Result<CommandOutcome> {
+    match result {
+        Ok(()) => ctx.info(success),
+        Err(err) if err.git.is_some() && repo.has_unmerged_paths().unwrap_or(false) => {
+            ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: crate::errors::CONFLICT_SUMMARY.to_string(),
+                hint: Some(crate::errors::CONFLICT_HINT.to_string()),
+                detail: None,
+            });
+        }
+        Err(err) => match err.user_error() {
+            Some(user) => ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: user.summary,
+                hint: user.hint,
+                detail: user.detail,
+            }),
+            None => ctx.effects.push(Effect::Message {
+                level: MessageLevel::Warn,
+                text: err.to_string(),
+                hint: None,
+                detail: None,
+            }),
+        },
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// Fetch from the current branch's upstream remote.
+fn fetch_from_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Fetching from upstream needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.branch_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    fetch_named_remote(ctx, &repo, &remote)
+}
+
+/// Fetch from the current branch's effective push remote.
+fn fetch_from_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Fetching from the push remote needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    fetch_named_remote(ctx, &repo, &remote)
+}
+
+/// Fetch one named remote through the network seam.
+fn fetch_named_remote(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    remote: &str,
+) -> Result<CommandOutcome> {
+    let Some(switches) = fetch_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = repo.network_operation(remote, || repo.fetch(remote, &switches))?;
+    report_network_outcome(ctx, outcome, format!("Fetched from {remote}"))
+}
+
+/// Fetch every configured remote, reporting the first refusal after all
+/// remotes have been attempted.
+fn fetch_all(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = fetch_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    fetch_all_remotes(ctx, &switches)
+}
+
+/// Fetch every configured remote with `switches`, reporting the first refusal
+/// after all remotes have been attempted.
+fn fetch_all_remotes(ctx: &mut CommandCtx<'_>, switches: &[&str]) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let remotes = repo.remote_names()?;
+    if remotes.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "No remotes are configured",
+        ));
+        return Ok(CommandOutcome::default());
+    }
+    let mut refused = None;
+    for remote in &remotes {
+        match repo.network_operation(remote, || repo.fetch(remote, switches))? {
+            NetworkOutcome::Clean => {}
+            NetworkOutcome::Refused(user) => {
+                refused.get_or_insert(user);
+            }
+            NetworkOutcome::Conflicted(state) => {
+                return report_network_outcome(
+                    ctx,
+                    NetworkOutcome::Conflicted(state),
+                    String::new(),
+                );
+            }
+        }
+    }
+    match refused {
+        Some(user) => report_network_outcome(ctx, NetworkOutcome::Refused(user), String::new()),
+        None => report_network_outcome(ctx, NetworkOutcome::Clean, "Fetched all remotes".into()),
+    }
+}
+
+/// Fetch every configured remote without pruning, from the pull menu.
+fn pull_fetch_remotes(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    fetch_all_remotes(ctx, &[])
+}
+
+/// Fetch every configured remote and prune stale tracking refs, from the pull
+/// menu.
+fn pull_fetch_remotes_prune(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    fetch_all_remotes(ctx, &["--prune"])
+}
+
+/// Read the fetch menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn fetch_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<&'static str>>> {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected fetch switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-p" => "--prune",
+            "-t" => "--tags",
+            "-u" => "--unshallow",
+            "-F" => "--force",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("fetch does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch);
+    }
+    if !args.options.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "fetch does not support option values: {}",
+                args.options.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+        return Ok(None);
+    }
+    Ok(Some(switches))
+}
+
+/// Report a network outcome as a readable message: success refreshes quietly, a
+/// refusal keeps the seam's summary and hint, and a conflicted result points at
+/// the existing rebase continue/abort commands.
+fn report_network_outcome(
+    ctx: &mut CommandCtx<'_>,
+    outcome: NetworkOutcome,
+    success: String,
+) -> Result<CommandOutcome> {
+    match outcome {
+        NetworkOutcome::Clean => ctx.info(success),
+        NetworkOutcome::Refused(user) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: user.summary,
+            hint: user.hint,
+            detail: user.detail,
+        }),
+        NetworkOutcome::Conflicted(_) => ctx.effects.push(Effect::Message {
+            level: MessageLevel::Warn,
+            text: "Git stopped with conflicts.".to_string(),
+            hint: Some(
+                "Resolve them, then continue with rebase.continue or stop with rebase.abort."
+                    .to_string(),
+            ),
+            detail: None,
+        }),
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        ..Default::default()
+    })
+}
+
+/// Parse the transient arguments of the menu that invoked `command`.
+fn menu_args(ctx: &CommandCtx<'_>, command: &str) -> Result<crate::menu::Args> {
+    match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected {command} switches and option values: {error}"
+            ))
+        }),
+        None => Ok(crate::menu::Args::default()),
+    }
+}
+
+/// Read the push menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn push_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "push")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-f" => "--force-with-lease",
+            "-F" => "--force",
+            "-h" => "--no-verify",
+            "-n" => "--dry-run",
+            "-u" => "--set-upstream",
+            "-T" => "--tags",
+            "-t" => "--follow-tags",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("push does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        match key.as_str() {
+            "=o" if !value.is_empty()
+                && !value.starts_with('-')
+                && !value.contains(['\n', '\r', '\0']) =>
+            {
+                switches.push(format!("--push-option={value}"));
+            }
+            "=o" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Enter a push option value without a leading dash or line breaks",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("push does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(switches))
+}
+
+/// Read the pull menu's switches as Git arguments, warning instead of silently
+/// dropping one this action cannot honour.
+fn pull_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "pull")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let switch = match key.as_str() {
+            "-f" => "--ff-only",
+            "-A" => "--autostash",
+            "-F" => "--force",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("pull does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        match key.as_str() {
+            "=r" if matches!(value.as_str(), "true" | "false" | "merges" | "interactive") => {
+                switches.push(format!("--rebase={value}"));
+            }
+            "=r" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "Choose true, false, merges or interactive for --rebase",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("pull does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(switches))
+}
+
+/// Read the rebase menu's switches as `git rebase` arguments, warning instead
+/// of silently dropping one the prepared interactive path cannot honour.
+fn rebase_switches(ctx: &mut CommandCtx<'_>) -> Result<Option<Vec<String>>> {
+    let args = menu_args(ctx, "rebase")?;
+    let mut switches = Vec::new();
+    for key in args.switches {
+        // Preserve-merges was removed upstream, and autosquash and interactive
+        // contradict the prepared plan.
+        if let Some(long) = match key.as_str() {
+            "-p" => Some("--preserve-merges"),
+            "-A" => Some("--autosquash"),
+            "-i" => Some("--interactive"),
+            _ => None,
+        } {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("rebase does not support the selected argument: {key} ({long})"),
+            ));
+            return Ok(None);
+        }
+        let switch = match key.as_str() {
+            "-k" => "--keep-empty",
+            "-r" => "--rebase-merges",
+            "-u" => "--update-refs",
+            "-f" => "--force-rebase",
+            "-d" => "--committer-date-is-author-date",
+            "-t" => "--ignore-date",
+            "-S" => "--autostash",
+            "-h" => "--no-verify",
+            "-s" => "--signoff",
+            "-g" => "--gpg-sign",
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("rebase does not support the selected argument: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        switches.push(switch.to_owned());
+    }
+    for (key, value) in args.options {
+        let flag = match key.as_str() {
+            "=s" => "--strategy",
+            "=X" => "--strategy-option",
+            "=a" => "--diff-algorithm",
+            "=x" => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    "rebase does not support the selected argument: =x (--exec)",
+                ));
+                return Ok(None);
+            }
+            other => {
+                ctx.effects.push(Effect::message(
+                    MessageLevel::Warn,
+                    format!("rebase does not support option values: {other}"),
+                ));
+                return Ok(None);
+            }
+        };
+        if value.is_empty() || value.starts_with('-') || value.contains(['\n', '\r', '\0']) {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("Enter a {flag} value without a leading dash or line breaks"),
+            ));
+            return Ok(None);
+        }
+        switches.push(format!("{flag}={value}"));
+    }
+    Ok(Some(switches))
+}
+
+/// The current branch, its configured upstream remote and the upstream branch
+/// name, or a warning when the action has no destination. The action never
+/// invents a branch or remote.
+fn upstream_destination(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    action: &str,
+) -> Result<Option<(String, String, String)>> {
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("{action} needs a checked-out branch"),
+        ));
+        return Ok(None);
+    };
+    let Some(upstream) = repo.branch_upstream(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream branch is configured for {branch}"),
+        ));
+        return Ok(None);
+    };
+    let Some(remote) = repo.branch_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No upstream remote is configured for {branch}"),
+        ));
+        return Ok(None);
+    };
+    let target = upstream
+        .strip_prefix(&format!("{remote}/"))
+        .unwrap_or(&upstream)
+        .to_owned();
+    Ok(Some((branch, remote, target)))
+}
+
+/// The branch a push-remote action targets: the configured upstream branch
+/// when `push.default = upstream`, otherwise the current branch's own name.
+fn push_remote_target(repo: &GitRepo, branch: &str) -> Result<String> {
+    if !matches!(repo.push_default()?, Some(PushDefault::Upstream)) {
+        return Ok(branch.to_owned());
+    }
+    Ok(repo
+        .branch_upstream(branch)?
+        .and_then(|upstream| upstream.rsplit_once('/').map(|(_, name)| name.to_owned()))
+        .unwrap_or_else(|| branch.to_owned()))
+}
+
+/// Push `branch` to `remote` as `target` through the network seam.
+fn push_current(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    branch: &str,
+    remote: &str,
+    target: &str,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let refspec = format!("{branch}:{target}");
+    let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+    let outcome =
+        repo.network_operation(remote, || repo.push(remote, &[refspec.as_str()], &switches))?;
+    report_network_outcome(
+        ctx,
+        outcome,
+        format!("Pushed {branch} to {remote}/{target}"),
+    )
+}
+
+/// Pull `target` from `remote` into `branch` through the network seam.
+fn pull_current(
+    ctx: &mut CommandCtx<'_>,
+    repo: &GitRepo,
+    branch: &str,
+    remote: &str,
+    target: &str,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let switches: Vec<&str> = switches.iter().map(String::as_str).collect();
+    let outcome = repo.network_operation(remote, || repo.pull(remote, target, &switches))?;
+    report_network_outcome(
+        ctx,
+        outcome,
+        format!("Pulled {remote}/{target} into {branch}"),
+    )
+}
+
+/// Push the current branch to its configured upstream branch.
+fn push_to_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some((branch, remote, target)) = upstream_destination(ctx, &repo, "Pushing")? else {
+        return Ok(CommandOutcome::default());
+    };
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Push the current branch to its effective push remote.
+fn push_to_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pushing needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let target = push_remote_target(&repo, &branch)?;
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Prompt for a remote to push the current branch to.
+fn push_other(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Push to remote", "", "Remote name"),
+            PromptAction::PushOther { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Push the current branch to the remote answered at the prompt.
+fn push_to_answered_remote(
+    ctx: &mut CommandCtx<'_>,
+    answer: PromptValue,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let Some(remote) = answered_remote(ctx, answer) else {
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pushing needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    push_current(ctx, &repo, &branch, &remote, &branch, switches)
+}
+
+/// Pull the current branch from its configured upstream branch.
+fn pull_from_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some((branch, remote, target)) = upstream_destination(ctx, &repo, "Pulling")? else {
+        return Ok(CommandOutcome::default());
+    };
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Pull the current branch from its effective push remote.
+fn pull_from_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pulling needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let Some(remote) = repo.effective_push_remote(&branch)? else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!("No push remote is configured for {branch}"),
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    let target = push_remote_target(&repo, &branch)?;
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &target, &switches)
+}
+
+/// Prompt for a remote to pull the current branch from.
+fn pull_other(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = pull_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Pull from remote", "", "Remote name"),
+            PromptAction::PullOther { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Pull the current branch from the remote answered at the prompt.
+fn pull_from_answered_remote(
+    ctx: &mut CommandCtx<'_>,
+    answer: PromptValue,
+    switches: &[String],
+) -> Result<CommandOutcome> {
+    let Some(remote) = answered_remote(ctx, answer) else {
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let Some(branch) = repo.current_branch() else {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            "Pulling needs a checked-out branch",
+        ));
+        return Ok(CommandOutcome::default());
+    };
+    pull_current(ctx, &repo, &branch, &remote, &branch, switches)
+}
+
+/// The remote answered at a push/pull prompt, or a warning for an empty answer.
+fn answered_remote(ctx: &mut CommandCtx<'_>, answer: PromptValue) -> Option<String> {
+    let PromptValue::Text(remote) = answer else {
+        return None;
+    };
+    let remote = remote.trim().to_owned();
+    if remote.is_empty() {
+        ctx.effects
+            .push(Effect::message(MessageLevel::Warn, "Enter a remote name"));
+        return None;
+    }
+    Some(remote)
 }
 
 /// Which `git reset` mode an answered revision applies with.
@@ -3088,15 +4244,45 @@ fn refuse_unsupported_args(ctx: &mut CommandCtx<'_>, command: &str) -> Result<bo
     Ok(true)
 }
 
-/// Prompt for the name of a lightweight tag, then its target revision.
+/// Prompt for the tag name, then its target revision.
+///
+/// `-a`/`--annotate` continues to a message prompt; `-f`/`--force` replaces an
+/// existing tag. Signing switches are refused without prompting or mutating,
+/// because this command never invokes GPG.
 fn tag_create(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
-    if refuse_unsupported_args(ctx, "tag.create")? {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected tag.create switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    let mut annotate = false;
+    let mut force = false;
+    let mut refused = Vec::new();
+    for key in args.switches {
+        match key.as_str() {
+            "-a" | "--annotate" => annotate = true,
+            "-f" | "--force" => force = true,
+            _ => refused.push(key),
+        }
+    }
+    refused.extend(args.options.into_keys());
+    if !refused.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "tag.create does not support the selected arguments: {}",
+                refused.join(", ")
+            ),
+        ));
         return Ok(CommandOutcome::default());
     }
     Ok(CommandOutcome {
         prompt: Some((
             branch_name_prompt("Create tag", "", "New tag name"),
-            PromptAction::TagCreate,
+            PromptAction::TagCreate { annotate, force },
         )),
         ..Default::default()
     })
@@ -3699,6 +4885,27 @@ fn commit_fixup(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
+fn commit_squash(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.status_listing()?.head.is_none() {
+        ctx.info("Cannot create a squash commit in a repository with no commits");
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        open_selection: Some(SelectionRequest {
+            options: crate::session::log_options_from_args(None)?,
+            settings: CommitSelection {
+                purpose: "squash commit".into(),
+                prompt: "Select commit to squash".into(),
+                multi: false,
+                allow_free_text: false,
+            },
+            operation: SelectionOperation::SquashCommit,
+        }),
+        ..Default::default()
+    })
+}
+
 fn commit_instant_fixup(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Fixup)
 }
@@ -3739,12 +4946,23 @@ fn commit_instant_squash(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Squash)
 }
 
+/// Reword a selected past commit through the managed commit-message draft.
+fn commit_reword_past(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    if repo.status_listing()?.head.is_none() {
+        ctx.info("Cannot reword a past commit in a repository with no commits");
+        return Ok(CommandOutcome::default());
+    }
+    commit_instant_autosquash(crate::instant_rebase::InstantAutosquashKind::Reword)
+}
+
 fn commit_instant_autosquash(
     kind: crate::instant_rebase::InstantAutosquashKind,
 ) -> Result<CommandOutcome> {
     let purpose = match kind {
         crate::instant_rebase::InstantAutosquashKind::Fixup => "instant fixup",
         crate::instant_rebase::InstantAutosquashKind::Squash => "instant squash",
+        crate::instant_rebase::InstantAutosquashKind::Reword => "instant reword",
     };
     Ok(CommandOutcome {
         open_selection: Some(SelectionRequest {
@@ -3752,7 +4970,9 @@ fn commit_instant_autosquash(
             settings: CommitSelection {
                 purpose: purpose.into(),
                 prompt: format!("Select commit for {purpose}"),
-                multi: false,
+                // A reword's managed message draft needs exactly one target, but
+                // the picker permits marks so the session can refuse multiples.
+                multi: kind == crate::instant_rebase::InstantAutosquashKind::Reword,
                 allow_free_text: false,
             },
             operation: SelectionOperation::InstantAutosquash(kind),
@@ -4043,6 +5263,42 @@ fn open_process_log(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
+/// Prompt for whitespace-separated git arguments to run in the repository root.
+fn open_run(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if refuse_unsupported_args(ctx, "open.run")? {
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Run a Git command", "", "git arguments"),
+            PromptAction::RunCommand,
+        )),
+        ..Default::default()
+    })
+}
+
+/// Open the `git cherry` view between refs.
+///
+/// The optional `upstream` and `head` arguments select the compared refs; Git
+/// defaults to the current branch's upstream and `HEAD`. The read is validated
+/// here so a failure (for example an unknown upstream) is a readable message
+/// with no view pushed, instead of a request error.
+fn open_cherries(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let args = ctx.args.and_then(Value::as_object);
+    let arg = |name: &str| args.and_then(|args| args.get(name)).and_then(Value::as_str);
+    if let Err(err) = GitRepo::open(ctx.repo_path)?.cherry(arg("upstream"), arg("head")) {
+        let effect = Effect::from_error(&err)
+            .unwrap_or_else(|| Effect::message(MessageLevel::Error, err.to_string()));
+        ctx.effects.push(effect);
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("cherries".to_string()), Placement::Main)),
+        open_args: ctx.args.cloned(),
+        ..Default::default()
+    })
+}
+
 /// Open the current repository's server-rendered commit log.
 fn open_current_log(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     // The menu arguments are interpreted by the log view using its typed
@@ -4272,6 +5528,342 @@ menu_opener!(open_push, "push");
 menu_opener!(open_merge, "merge");
 menu_opener!(open_rebase, "rebase");
 menu_opener!(open_stash, "stash");
+
+/// Open the repository's server-rendered stash list view.
+fn stash_list(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("stash".to_string()), Placement::Main)),
+        ..Default::default()
+    })
+}
+
+/// Refresh the status view so its structured Modules section lists the modules.
+///
+/// The read here distinguishes an empty repository, which reports a message
+/// instead of refreshing to an unchanged status, from a populated one whose
+/// module rows are the structured result.
+fn submodule_list(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let modules = GitRepo::open(ctx.repo_path)?.submodule_list()?;
+    if modules.is_empty() {
+        ctx.info("No submodules");
+        return Ok(CommandOutcome::default());
+    }
+    Ok(CommandOutcome {
+        refresh: true,
+        cursor_nodes: vec!["section:modules".to_string()],
+        ..Default::default()
+    })
+}
+
+/// Submodule menu switches `git submodule update` accepts, mapped to Git flags.
+const SUBMODULE_UPDATE_SWITCHES: &[(&'static str, &'static str)] = &[
+    ("-f", "--force"),
+    ("-r", "--recursive"),
+    ("-N", "--no-fetch"),
+    ("-C", "--checkout"),
+    ("-R", "--rebase"),
+    ("-M", "--merge"),
+    ("-U", "--remote"),
+];
+
+/// The only submodule menu switch `git submodule sync` and `foreach` accept.
+const SUBMODULE_RECURSIVE_SWITCHES: &[(&'static str, &'static str)] = &[("-r", "--recursive")];
+
+/// Submodule menu switches `git submodule add` accepts, mapped to Git flags.
+const SUBMODULE_ADD_SWITCHES: &[(&'static str, &'static str)] = &[("-f", "--force")];
+
+/// The destructive submodule actions' `--force` switch.
+const SUBMODULE_FORCE_SWITCHES: &[(&'static str, &'static str)] = &[("-f", "--force")];
+
+/// Update the module at point to the commit the superproject records.
+fn submodule_update(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.update", SUBMODULE_UPDATE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_update(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Updated submodule {path}"))
+}
+
+/// Initialize and update the module at point.
+fn submodule_populate(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.populate", SUBMODULE_UPDATE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_populate(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Populated submodule {path}"))
+}
+
+/// Synchronize the module at point's configured URL.
+fn submodule_synchronize(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) =
+        submodule_switches(ctx, "submodule.synchronize", SUBMODULE_RECURSIVE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_sync(&path, &switches)?;
+    report_merge_outcome(ctx, outcome, format!("Synchronized submodule {path}"))
+}
+
+/// Fetch in every populated module through `git submodule foreach`.
+fn submodule_fetch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = submodule_switches(ctx, "submodule.fetch", SUBMODULE_RECURSIVE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let outcome = GitRepo::open(ctx.repo_path)?.submodule_fetch(&switches)?;
+    report_merge_outcome(ctx, outcome, "Fetched modules".to_string())
+}
+
+/// Add a new submodule, asking for its path and URL before mutating anything.
+fn submodule_add(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = submodule_switches(ctx, "submodule.add", SUBMODULE_ADD_SWITCHES)? else {
+        return Ok(CommandOutcome::default());
+    };
+    let switches = switches.into_iter().map(str::to_string).collect();
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Submodule path", "", "Path"),
+            PromptAction::SubmoduleAdd { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Register the configured module at point in `.git/config`.
+fn submodule_register(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(_switches) = submodule_switches(ctx, "submodule.register", &[])? else {
+        return Ok(CommandOutcome::default());
+    };
+    let result = GitRepo::open(ctx.repo_path)?.submodule_register(&path);
+    report_git_result(ctx, result, format!("Registered submodule {path}"))
+}
+
+/// Deinitialize the module at point after confirmation or `--force`.
+fn submodule_unpopulate(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.unpopulate", SUBMODULE_FORCE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    let force = switches.contains(&"--force");
+    if force {
+        let outcome = GitRepo::open(ctx.repo_path)?.submodule_unpopulate(&path, true)?;
+        return report_merge_outcome(ctx, outcome, format!("Unpopulated submodule {path}"));
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            head_commit_prompt(
+                &format!("Unpopulate submodule '{path}'?"),
+                Some("This removes the submodule worktree but keeps its configuration."),
+            ),
+            PromptAction::SubmoduleUnpopulateConfirm { path, force },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Remove the module at point after confirmation or `--force`.
+fn submodule_remove(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(path) = submodule_at_point(ctx) else {
+        return Ok(submodule_selection_refusal(ctx));
+    };
+    let Some(switches) = submodule_switches(ctx, "submodule.remove", SUBMODULE_FORCE_SWITCHES)?
+    else {
+        return Ok(CommandOutcome::default());
+    };
+    if switches.contains(&"--force") {
+        let outcome = GitRepo::open(ctx.repo_path)?.submodule_remove(&path)?;
+        return report_merge_outcome(ctx, outcome, format!("Removed submodule {path}"));
+    }
+    Ok(CommandOutcome {
+        prompt: Some((
+            head_commit_prompt(
+                &format!("Remove submodule '{path}'?"),
+                Some("This deletes the submodule worktree, its index entry and its .gitmodules section."),
+            ),
+            PromptAction::SubmoduleRemoveConfirm { path },
+        )),
+        ..Default::default()
+    })
+}
+
+/// The repository-relative path of the module row under the cursor, resolved
+/// through the acknowledged tree rather than the rendered text.
+fn submodule_at_point(ctx: &CommandCtx<'_>) -> Option<String> {
+    let cursor = ctx.cursor?;
+    let source = ctx
+        .view
+        .command_source_tree()
+        .unwrap_or_else(|| ctx.view.tree());
+    source
+        .line_nodes
+        .get(cursor.line)
+        .filter(|line| line.section.as_deref() == Some("modules"))
+        .and_then(|line| line.path.clone())
+}
+
+/// Refuse a per-module action when the cursor is not on a Modules row.
+fn submodule_selection_refusal(ctx: &mut CommandCtx<'_>) -> CommandOutcome {
+    ctx.effects.push(Effect::Message {
+        level: MessageLevel::Warn,
+        text: "No submodule at point.".to_string(),
+        hint: Some("Place the cursor on a row in the Modules section, then try again.".to_string()),
+        detail: None,
+    });
+    CommandOutcome::default()
+}
+
+/// Read the submodule menu's switches as Git arguments for `command`.
+///
+/// Only the switches `allowed` maps are forwarded; one this action cannot honour
+/// is a warning instead of being silently dropped.
+fn submodule_switches(
+    ctx: &mut CommandCtx<'_>,
+    command: &str,
+    allowed: &[(&'static str, &'static str)],
+) -> Result<Option<Vec<&'static str>>> {
+    let args: crate::menu::Args = match ctx.args.filter(|value| !value.is_null()) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            crate::Error::new(format!(
+                "Expected {command} switches and option values: {error}"
+            ))
+        })?,
+        None => crate::menu::Args::default(),
+    };
+    if !args.options.is_empty() {
+        ctx.effects.push(Effect::message(
+            MessageLevel::Warn,
+            format!(
+                "{command} does not support option values: {}",
+                args.options.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+        return Ok(None);
+    }
+    let mut switches = Vec::new();
+    for key in args.switches {
+        let Some(switch) = allowed
+            .iter()
+            .find_map(|(short, long)| (*short == key.as_str()).then_some(*long))
+        else {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                format!("{command} does not support the selected argument: {key}"),
+            ));
+            return Ok(None);
+        };
+        switches.push(switch);
+    }
+    Ok(Some(switches))
+}
+
+/// The stash commit under the cursor: the row's stable identity.
+///
+/// Resolution reads the same server tree the row was rendered from, so a
+/// command never reconstructs identity from text or a positional `stash@{n}`.
+fn stash_commit_at_point(ctx: &CommandCtx<'_>) -> Option<String> {
+    let source = ctx
+        .view
+        .command_source_tree()
+        .unwrap_or_else(|| ctx.view.tree());
+    let cursor = ctx.cursor?;
+    source
+        .line_nodes
+        .get(cursor.line)
+        .and_then(|line| source.node(&line.node))
+        .filter(|node| node.kind == NodeKind::Commit)
+        .and_then(|node| node.commit.clone())
+}
+
+/// Open the stash entry at point in a revision view, leaving the selection alone.
+fn stash_show(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(oid) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to show it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+        open_args: Some(serde_json::json!({ "oid": oid })),
+        ..Default::default()
+    })
+}
+
+/// Apply the stash entry at point, keeping it in the list.
+fn stash_apply(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to apply it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_apply(&commit),
+        "Applied stash".to_string(),
+    )
+}
+
+/// Pop the stash entry at point, removing it only on a clean apply.
+fn stash_pop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to pop it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_pop(&commit),
+        "Popped stash".to_string(),
+    )
+}
+
+/// Drop the stash entry at point.
+fn stash_drop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to drop it");
+        return Ok(CommandOutcome::default());
+    };
+    let repo = GitRepo::open(ctx.repo_path)?;
+    report_stash_result(
+        ctx,
+        &repo,
+        repo.stash_drop(&commit),
+        "Dropped stash".to_string(),
+    )
+}
+
+/// Prompt for a branch name, then create it from the stash entry at point.
+fn stash_branch(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(commit) = stash_commit_at_point(ctx) else {
+        ctx.info("Place the cursor on a stash entry to branch from it");
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            branch_name_prompt("Stash branch", "", "New branch name"),
+            PromptAction::StashBranch { commit },
+        )),
+        ..Default::default()
+    })
+}
+
 menu_opener!(open_tag, "tag");
 menu_opener!(open_reset, "reset");
 menu_opener!(open_revert, "revert");

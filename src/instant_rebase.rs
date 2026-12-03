@@ -31,6 +31,7 @@ pub enum InstantRebaseOutcome {
 pub enum InstantAutosquashKind {
     Fixup,
     Squash,
+    Reword,
 }
 
 /// Exact repository authority captured for one future instant autosquash operation.
@@ -45,6 +46,7 @@ pub struct InstantRebaseAuthority {
     repository: String,
     index: String,
     staged_patch: String,
+    target_message: String,
 }
 
 impl InstantRebaseAuthority {
@@ -76,10 +78,14 @@ impl InstantRebaseAuthority {
         {
             return stopped(String::new());
         }
+        if self.kind == InstantAutosquashKind::Reword {
+            return self.execute_reword(repo, executable, editor_env);
+        }
         let target = self.target.clone();
         let marker_prefix = match self.kind {
             InstantAutosquashKind::Fixup => "fixup!",
             InstantAutosquashKind::Squash => "squash!",
+            InstantAutosquashKind::Reword => unreachable!("handled above"),
         };
         let marker_message = format!("{marker_prefix} {target}");
         let marker_arg = format!("--message={marker_message}");
@@ -116,6 +122,87 @@ impl InstantRebaseAuthority {
             SequenceEditorPolicy::PreserveAutosquash,
             executable,
             editor_env,
+            &[],
+        ) {
+            Ok(()) => InstantRebaseOutcome::Completed {
+                marker,
+                warning: commit.warning,
+            },
+            Err(error) => InstantRebaseOutcome::RebaseStopped {
+                marker,
+                phase: "autosquash".into(),
+                error: error.to_string(),
+            },
+        }
+    }
+
+    /// Create the message-bearing reword marker through the scoped editor draft.
+    fn execute_reword(
+        &self,
+        repo: &GitRepo,
+        executable: &Path,
+        editor_env: &[(&str, &str)],
+    ) -> InstantRebaseOutcome {
+        let cancel = runner::current_cancel();
+        let stopped = |marker: String| InstantRebaseOutcome::RebaseStopped {
+            marker,
+            phase: "cancelled".into(),
+            error: "operation cancelled".into(),
+        };
+        if !editor_env.iter().any(|(key, _)| *key == "GIT_EDITOR") {
+            return InstantRebaseOutcome::Refused(
+                "reword requires the managed commit-message editor".into(),
+            );
+        }
+        let directory = match tempfile::Builder::new()
+            .prefix("magit-lsp-reword-")
+            .tempdir()
+        {
+            Ok(directory) => directory,
+            Err(error) => return InstantRebaseOutcome::MarkerFailed(error.to_string()),
+        };
+        let template = directory.path().join("message");
+        let body = format!("amend! {}\n\n{}", self.target, self.target_message);
+        if let Err(error) = std::fs::write(&template, body) {
+            return InstantRebaseOutcome::MarkerFailed(error.to_string());
+        }
+        let template_arg = format!("--template={}", template.display());
+        let args = ["--allow-empty", "--only", template_arg.as_str()];
+        let commit = match repo.commit(&args, editor_env) {
+            Ok(outcome) => outcome,
+            Err(error) => return InstantRebaseOutcome::MarkerFailed(error.to_string()),
+        };
+        let marker = match repo.head_identity() {
+            Ok((head, _)) => head,
+            Err(error) => {
+                return InstantRebaseOutcome::RebaseStopped {
+                    marker: String::new(),
+                    phase: "marker verification".into(),
+                    error: error.to_string(),
+                }
+            }
+        };
+        let expected = format!("amend! {}", self.target);
+        if let Err(error) = repo.verify_autosquash_marker(&marker, &self.head, &expected) {
+            return InstantRebaseOutcome::RebaseStopped {
+                marker,
+                phase: "marker verification".into(),
+                error: error.to_string(),
+            };
+        }
+        if cancel
+            .as_ref()
+            .is_some_and(runner::CancelHandle::was_requested)
+        {
+            return stopped(marker);
+        }
+        match repo.launch_interactive_rebase_with_env(
+            &self.base,
+            None,
+            SequenceEditorPolicy::PreserveAutosquash,
+            executable,
+            editor_env,
+            &[],
         ) {
             Ok(()) => InstantRebaseOutcome::Completed {
                 marker,
@@ -137,7 +224,14 @@ impl InstantRebaseAuthority {
         let base = repo
             .resolve_commit(&format!("{target}^"))
             .map_err(|_| Error::new("instant autosquash target must have a parent"))?;
-        let state = repo.instant_rebase_preconditions()?;
+        let state = match kind {
+            InstantAutosquashKind::Reword => repo.instant_reword_preconditions()?,
+            _ => repo.instant_rebase_preconditions()?,
+        };
+        let target_message = match kind {
+            InstantAutosquashKind::Reword => repo.commit_message(&target)?,
+            _ => String::new(),
+        };
         repo.linear_replay_membership(&target, &head)?;
         let membership = repo.linear_replay_membership(&base, &head)?;
         if membership.first() != Some(&target) {
@@ -155,6 +249,7 @@ impl InstantRebaseAuthority {
             repository,
             index: state.index,
             staged_patch: state.staged_patch,
+            target_message,
         })
     }
 
@@ -176,7 +271,10 @@ impl InstantRebaseAuthority {
                 "HEAD attachment changed since instant autosquash preparation",
             ));
         }
-        let state = repo.instant_rebase_preconditions()?;
+        let state = match self.kind {
+            InstantAutosquashKind::Reword => repo.instant_reword_preconditions()?,
+            _ => repo.instant_rebase_preconditions()?,
+        };
         if state.index != self.index || state.staged_patch != self.staged_patch {
             return Err(Error::new(
                 "index changed since instant autosquash preparation",

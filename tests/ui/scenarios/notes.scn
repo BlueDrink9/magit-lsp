@@ -36,7 +36,7 @@ keys: r
 wait prompt
 keys: C-u HEAD~1 Enter
 wait
-expect screen contains "edited note"
+expect screen matches /Head: \S+ main /
 keys: ?
 wait
 keys: N

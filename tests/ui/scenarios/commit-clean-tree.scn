@@ -8,6 +8,6 @@ keys: c
 wait
 keys: c
 wait
-expect screen contains "Nothing to commit"
+expect screen contains "Working tree clean"
 expect screen not-contains "Committing"
 snapshot: clean-commit

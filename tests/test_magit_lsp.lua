@@ -336,6 +336,52 @@ local function setup_child(opts)
           return vim.uv.now() - since >= 50
         end)
       end,
+      --- Whole-line tint extmarks on the status buffer, with the group and the
+      --- rendered text of each tinted row.
+      ---@return table[]
+      tint_state = function()
+        local ns = vim.api.nvim_get_namespaces()['magit-lsp-line-tints']
+        local out = {}
+        if not ns then
+          return out
+        end
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(STATUS.buf, ns, 0, -1, { details = true })) do
+          out[#out + 1] = {
+            line = mark[2],
+            group = mark[4] and mark[4].line_hl_group or nil,
+            text = vim.api.nvim_buf_get_lines(STATUS.buf, mark[2], mark[2] + 1, false)[1],
+          }
+        end
+        return out
+      end,
+      --- The server's own tint entries for the status document.
+      ---@return table[]|nil
+      server_tints = function()
+        local client = vim.lsp.get_client_by_id(STATUS.client_id)
+        local done, result
+        client:request('magit/lineTints', { textDocument = { uri = STATUS.uri } }, function(err, value)
+          result = err and nil or value
+          done = true
+        end, STATUS.buf)
+        vim.wait(5000, function()
+          return done
+        end, 10)
+        return result
+      end,
+      --- Link targets of the tint groups and of the foreground token roles.
+      ---@return table<string, string|nil>
+      tint_links = function()
+        local out = {}
+        for _, name in ipairs({
+          'MagitLspTintAdded',
+          'MagitLspTintRemoved',
+          '@lsp.type.added.magit-lsp',
+          '@lsp.type.removed.magit-lsp',
+        }) do
+          out[name] = vim.api.nvim_get_hl(0, { name = name, link = true }).link
+        end
+        return out
+      end,
     }
   ]])
 end
@@ -1521,6 +1567,95 @@ T["tokens are refreshed after a mutation"] = function()
   )
 end
 
+T["line tints stay off by default"] = function()
+  setup_child()
+  open_section("Unstaged changes (1)")
+  open_body("  M f.txt")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_idle()"),
+    true,
+    "the expanded render settles"
+  )
+  MiniTest.expect.equality(child.lua_get("HELPERS.tint_state()"), {}, "no tint extmarks by default")
+end
+
+T["line tints paint added and removed status lines when enabled"] = function()
+  setup_child({ line_tints = true })
+  open_section("Unstaged changes (1)")
+  open_body("  M f.txt")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_for(function() return #HELPERS.tint_state() > 0 end)"),
+    true,
+    "tint extmarks are painted"
+  )
+
+  local marks = child.lua_get("HELPERS.tint_state()")
+  local server = child.lua_get("HELPERS.server_tints()")
+  MiniTest.expect.equality(type(server), "table", "the server publishes tints")
+  local want = {}
+  for _, tint in ipairs(server) do
+    want[tint.line] = tint.kind
+  end
+  MiniTest.expect.equality(#marks, #server, "one extmark per server tint line")
+
+  local kinds = {}
+  for _, mark in ipairs(marks) do
+    local kind = want[mark.line]
+    MiniTest.expect.equality(
+      type(kind),
+      "string",
+      "every extmark sits on a server tint line: " .. tostring(mark.line)
+    )
+    MiniTest.expect.equality(
+      mark.group,
+      kind == "added" and "MagitLspTintAdded" or "MagitLspTintRemoved",
+      "the tint group matches kind on line " .. tostring(mark.line)
+    )
+    local marker = kind == "added" and "+" or "-"
+    local stripped = (mark.text or ""):gsub("^%s+", "")
+    MiniTest.expect.equality(
+      stripped:sub(1, 1),
+      marker,
+      "the tinted row is a diff row: " .. tostring(mark.text)
+    )
+    kinds[kind] = true
+  end
+  MiniTest.expect.equality(kinds.added, true, "an added line is tinted")
+  MiniTest.expect.equality(kinds.removed, true, "a removed line is tinted")
+
+  -- The tint groups carry the theme's diff background; the foreground token
+  -- roles keep their own links.
+  local links = child.lua_get("HELPERS.tint_links()")
+  MiniTest.expect.equality(links.MagitLspTintAdded, "DiffAdded", "added tint links to DiffAdded")
+  MiniTest.expect.equality(
+    links.MagitLspTintRemoved,
+    "DiffDelete",
+    "removed tint links to DiffDelete"
+  )
+  MiniTest.expect.equality(
+    links["@lsp.type.added.magit-lsp"],
+    "Added",
+    "added token link unchanged"
+  )
+  MiniTest.expect.equality(
+    links["@lsp.type.removed.magit-lsp"],
+    "Removed",
+    "removed token link unchanged"
+  )
+
+  -- Collapsing the section removes the diff rows; the repaint must leave no
+  -- tint from the previous render behind.
+  local line = child.lua_get(string.format("HELPERS.line_of(%q)", "Unstaged changes (1)"))
+  child.lua(string.format("vim.api.nvim_win_set_cursor(0, {%d, 0})", line))
+  child.type_keys(50, "<Tab>")
+  MiniTest.expect.equality(
+    child.lua_get("HELPERS.wait_idle()"),
+    true,
+    "the collapse render settles"
+  )
+  MiniTest.expect.equality(child.lua_get("HELPERS.tint_state()"), {}, "stale tints are cleared")
+end
+
 T["tokens are not requested for an unacknowledged render"] = function()
   --- Hold the view/invoke response so the render arrives while the request is in
   --- flight and the acknowledgement is held; the token refresh must wait too.
@@ -2437,9 +2572,9 @@ T["buffers renders that beat the view/open response"] = function()
     "the render beat the view/open response"
   )
 
-  -- The buffered render already includes the timed expansion; the point is
-  -- that it reached the buffer before the delayed view/open response. The
-  -- fresh render carries the enriched Head line (`Head: <short> main init`).
+  -- The buffered render reached the buffer before the delayed view/open
+  -- response. The fresh render carries the enriched Head line
+  -- (`Head: <short> main init`).
   MiniTest.expect.equality(
     child.lua_get([[ (function()
       for _, line in ipairs(HELPERS.lines()) do
@@ -2450,6 +2585,9 @@ T["buffers renders that beat the view/open response"] = function()
     true,
     "the buffered render carries the enriched Head line"
   )
+  -- The timed background expansion can still be in flight when `setup_child`
+  -- settles on the first render, so wait for it before asserting its content.
+  wait_expanded()
   assert_line("Unstaged changes (1)")
   assert_line("  M f.txt")
   assert_line("    +NEW line")
@@ -3134,6 +3272,61 @@ T["native commit buffer close refuses dirty text and recovers a rejected saved c
     assert(vim.api.nvim_get_current_buf() == STATUS.buf)
   ]])
   MiniTest.expect.equality(git_out({ "log", "-1", "--format=%s" }), "init\n")
+end
+
+T["commit.create keeps the draft focused beside its staged-diff companion"] = function()
+  setup_child()
+  git_out({ "add", "f.txt" })
+  child.lua([[
+    EDIT = require('magit-lsp.edit')
+    VIEW.invoke('commit.create', {}, STATUS.key)
+    assert(vim.wait(5000, function()
+      local current = VIEW.current()
+      return current ~= nil and current.document == true
+    end, 10), vim.inspect(vim.fn.execute('messages')))
+    DOC = VIEW.current()
+    COMPANION = nil
+    for _, record in pairs(VIEW.views) do
+      if not record.document and record.placement == 'bottom' then
+        COMPANION = record
+      end
+    end
+    FOCUSED = vim.api.nvim_get_current_buf() == DOC.buf
+      and vim.api.nvim_get_current_win() == DOC.win
+    COMPANION_VISIBLE = COMPANION ~= nil and COMPANION.win ~= nil
+      and vim.api.nvim_win_is_valid(COMPANION.win)
+      and vim.api.nvim_win_get_buf(COMPANION.win) == COMPANION.buf
+      and COMPANION.win ~= DOC.win
+    WINDOWS = #vim.api.nvim_list_wins()
+    vim.api.nvim_win_set_cursor(DOC.win, { 1, 0 })
+    vim.api.nvim_feedkeys(
+      vim.api.nvim_replace_termcodes('ggOtyped into the draft<Esc>', true, false, true), 'xn', false)
+    TYPED = vim.wait(5000, function()
+      return vim.tbl_contains(vim.api.nvim_buf_get_lines(DOC.buf, 0, -1, false),
+        'typed into the draft')
+    end, 10)
+    DRAFT_FILE = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())
+      :match('COMMIT_EDITMSG$') ~= nil
+    EDIT.cancel(DOC.key)
+    local idle = vim.wait(5000, function() return require('magit-lsp.debug').idle() end, 10)
+    assert(idle, vim.inspect({ messages = vim.fn.execute('messages') }))
+    RETURNED = vim.api.nvim_get_current_buf() == STATUS.buf
+    assert(RETURNED, vim.inspect({
+      current = vim.api.nvim_get_current_buf(), current_name = vim.api.nvim_buf_get_name(0),
+      status = STATUS.buf, status_name = vim.api.nvim_buf_get_name(STATUS.buf),
+      status_valid = vim.api.nvim_buf_is_valid(STATUS.buf), views = VIEW.order,
+      messages = vim.fn.execute('messages') }))
+  ]])
+  MiniTest.expect.equality(child.lua_get("FOCUSED"), true, "the commit draft keeps focus")
+  MiniTest.expect.equality(
+    child.lua_get("COMPANION_VISIBLE"),
+    true,
+    "the companion stays visible beside the draft"
+  )
+  MiniTest.expect.equality(child.lua_get("WINDOWS"), 2, "draft and companion windows")
+  MiniTest.expect.equality(child.lua_get("TYPED"), true, "typing lands in COMMIT_EDITMSG")
+  MiniTest.expect.equality(child.lua_get("DRAFT_FILE"), true, "COMMIT_EDITMSG is the typed buffer")
+  MiniTest.expect.equality(child.lua_get("RETURNED"), true, "abort returns to the status view")
 end
 
 T["descriptor queues, deferred renders and resync preserve client identity and text mode"] = function()

@@ -262,6 +262,66 @@ fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(8)]
 }
 
+/// Inlay hints annotating each visible line of a real file with its last commit.
+///
+/// The URI is decoded to a local path and its repository is discovered from
+/// that path, so this does not depend on an open view. A URI outside the
+/// filesystem or outside any repository yields `None`, and content Git cannot
+/// blame yields an empty list, matching [`crate::git::GitRepo::blame`] rather
+/// than an error.
+fn blame_inlay_hints(
+    shared: &Shared,
+    uri: &str,
+    range: lsp_types::Range,
+) -> Option<Vec<lsp_types::InlayHint>> {
+    let path = crate::file_uri::path_from_uri(uri)?;
+    let path = crate::path::canonical(&path).ok()?;
+    let repo = crate::git::GitRepo::discover(&path).ok().flatten()?;
+    let relative = path.strip_prefix(repo.root()).ok()?;
+    let relative = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let encoding = shared
+        .client
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .encoding;
+    let lines = repo.blame(&relative, None).unwrap_or_default();
+    Some(
+        lines
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                let line = *index as u32;
+                range.start.line <= line && line <= range.end.line
+            })
+            .map(|(index, line)| lsp_types::InlayHint {
+                position: lsp_types::Position::new(index as u32, line_end(&line.content, encoding)),
+                label: lsp_types::InlayHintLabel::String(format!(
+                    "{} {}",
+                    short_oid(&line.oid),
+                    line.author
+                )),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: None,
+            })
+            .collect(),
+    )
+}
+
+/// Length of `text` in the negotiated position-encoding units.
+fn line_end(text: &str, encoding: Encoding) -> u32 {
+    match encoding {
+        Encoding::Utf8 => text.len() as u32,
+        Encoding::Utf16 => text.encode_utf16().count() as u32,
+        Encoding::Utf32 => text.chars().count() as u32,
+    }
+}
+
 fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
     let params = request.params.clone();
     match request.method.as_str() {
@@ -562,6 +622,12 @@ fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
             };
             Ok(Dispatched::value(serde_json::to_value(hover)?))
         }
+        "textDocument/inlayHint" => {
+            let p: lsp_types::InlayHintParams = from_params(params)?;
+            let uri = p.text_document.uri.as_str();
+            let hints = blame_inlay_hints(shared, uri, p.range);
+            Ok(Dispatched::value(serde_json::to_value(hints)?))
+        }
         "textDocument/foldingRange" => {
             let p: lsp_types::FoldingRangeParams = from_params(params)?;
             let uri = p.text_document.uri.as_str();
@@ -600,6 +666,15 @@ fn dispatch(request: &Request, shared: &Shared) -> Result<Dispatched> {
             };
             let result = serde_json::to_value(SemanticTokensResult::Tokens(tokens))?;
             Ok(Dispatched::value(result))
+        }
+        LineTintsRequest::METHOD => {
+            let p: LineTintsParams = from_params(params)?;
+            let uri = p.text_document.uri.as_str();
+            if shared.is_text_uri(uri) {
+                return Ok(Dispatched::value(Value::Null));
+            }
+            let tints = tree_for_positional_request(shared, uri).map(|tree| tree.line_tints());
+            Ok(Dispatched::value(serde_json::to_value(tints)?))
         }
         other => Err(Error::new(format!("unknown method: {other}"))),
     }

@@ -255,6 +255,10 @@ export namespace Effect {
          * @format int32
          */
         version: number;
+      }
+    | {
+        paths: string[];
+        type: "openMergeTool";
       };
 
   /**
@@ -787,6 +791,10 @@ export namespace ViewInvokeResponse {
          * @format int32
          */
         version: number;
+      }
+    | {
+        paths: string[];
+        type: "openMergeTool";
       };
 
   /**
@@ -1031,6 +1039,10 @@ export namespace ViewEffectsParams {
          * @format int32
          */
         version: number;
+      }
+    | {
+        paths: string[];
+        type: "openMergeTool";
       };
 
   /**

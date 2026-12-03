@@ -4,7 +4,8 @@
 //! only replace buffer lines and never compose the view themselves.
 
 use crate::git::{
-    FileEntry, GitRepo, RebaseState, RenameOrigins, StashEntry, Status, StatusCommit,
+    AmState, BisectState, CherryPickState, ConflictState, FileEntry, GitRepo, MergeState,
+    RebaseState, RenameOrigins, RevertState, StashEntry, Status, StatusCommit, SubmoduleEntry,
 };
 use crate::patch::Hunk;
 use crate::tree::{
@@ -121,7 +122,10 @@ enum StatusState {
     Failed(String),
     Ready {
         status: Status,
-        rebase: Option<RebaseState>,
+        paused: Option<ConflictState>,
+        bisect: Option<BisectState>,
+        /// Configured submodules and their working-tree state for this read.
+        submodules: Vec<SubmoduleEntry>,
     },
 }
 
@@ -129,7 +133,9 @@ enum StatusState {
 pub struct FreshStatus {
     generation: u64,
     status: Status,
-    rebase: Option<RebaseState>,
+    paused: Option<ConflictState>,
+    bisect: Option<BisectState>,
+    submodules: Vec<SubmoduleEntry>,
     /// Rename origins for this status read, scanned once per side.
     renames: RenameMaps,
 }
@@ -196,16 +202,28 @@ fn default_visibility() -> Visibility {
     for section in ["staged", "unstaged", "untracked", "stash"] {
         visibility.set(format!("section:{section}"), VisibilityState::Collapsed);
     }
-    // The rebase and commit sections have no files to fetch, so their rows open
-    // with the view: an opening must not hide them behind a background fetch
-    // that only ever loads file bodies.
-    visibility.set("section:rebase", VisibilityState::Expanded);
-    visibility.set("section:unpushed", VisibilityState::Expanded);
-    visibility.set("section:recent", VisibilityState::Expanded);
-    // Older unpushed commits and the already-pushed list load lazily: both stay
-    // closed until the user asks for them.
+    // The paused-operation, bisect and commit sections have no files to fetch,
+    // so their rows open with the view: an opening must not hide them behind a
+    // background fetch that only ever loads file bodies. Modules rows are read
+    // alongside the status, so they open with it too.
+    for section in [
+        "rebase",
+        "merge",
+        "cherry-pick",
+        "revert",
+        "am",
+        "bisect",
+        "modules",
+        "unpushed",
+        "recent",
+    ] {
+        visibility.set(format!("section:{section}"), VisibilityState::Expanded);
+    }
+    // Older unpushed commits, the already-pushed list and the commits only the
+    // upstream carries load lazily: all stay closed until the user asks.
     visibility.set("section:unpushed:more", VisibilityState::Collapsed);
     visibility.set("section:pushed", VisibilityState::Collapsed);
+    visibility.set("section:unpulled", VisibilityState::Collapsed);
     visibility
 }
 
@@ -306,7 +324,9 @@ impl StatusView {
             serde_json::json!({ "duration_ms": status_started.elapsed().as_secs_f64() * 1000.0 }),
         );
         let rebase_started = std::time::Instant::now();
-        let rebase = repo.rebase_state_from_status(&status)?;
+        let paused = repo.paused_state_from_status(&status)?;
+        let bisect = repo.bisect_state_from_status(&status)?;
+        let submodules = repo.submodule_list()?;
         crate::runner::trace_current(
             "phase_rebase_state",
             serde_json::json!({ "duration_ms": rebase_started.elapsed().as_secs_f64() * 1000.0 }),
@@ -314,7 +334,9 @@ impl StatusView {
         Ok(FreshStatus {
             generation,
             status,
-            rebase,
+            paused,
+            bisect,
+            submodules,
             renames: RenameMaps::default(),
         })
     }
@@ -326,7 +348,9 @@ impl StatusView {
         }
         self.state = StatusState::Ready {
             status: fresh.status,
-            rebase: fresh.rebase,
+            paused: fresh.paused,
+            bisect: fresh.bisect,
+            submodules: fresh.submodules,
         };
         // Each install starts a new snapshot: drop hunks loaded for the old
         // Git state so the next render reloads them from the current one.
@@ -498,7 +522,13 @@ impl StatusView {
                 .push(Node::new("status:error", NodeKind::Message, message, 0));
             return tree;
         }
-        let StatusState::Ready { status, rebase } = &self.state else {
+        let StatusState::Ready {
+            status,
+            paused,
+            bisect,
+            submodules,
+        } = &self.state
+        else {
             let branch = match &self.state {
                 StatusState::Loading { branch } => branch.clone(),
                 _ => None,
@@ -566,11 +596,12 @@ impl StatusView {
         }
         let visibility = &self.visibility;
         let hunks = &mut self.hunks;
-        let mut tree = build_with_limit(
+        let mut tree = build_with_modules_limit(
             status,
+            submodules,
             visibility,
             self.section_line_limit,
-            |section, file| {
+            &mut |section, file| {
                 if section == "untracked" {
                     return Vec::new();
                 }
@@ -579,7 +610,7 @@ impl StatusView {
                 hunks.get(&key).cloned().unwrap_or_default()
             },
         );
-        add_rebase(&mut tree, *rebase);
+        attach_paused(&mut tree, *paused, *bisect);
         tree
     }
 
@@ -640,9 +671,16 @@ impl StatusView {
             VisibilityState::Collapsed
         };
         for section in [
+            "rebase",
+            "merge",
+            "cherry-pick",
+            "revert",
+            "am",
+            "bisect",
             "staged",
             "unstaged",
             "untracked",
+            "modules",
             "stash",
             "unpushed",
             "pushed",
@@ -1276,6 +1314,145 @@ pub fn build(status: &Status) -> Tree {
     })
 }
 
+/// Add the section for the paused operation that owns the worktree.
+///
+/// Rebase keeps its existing operation rows; the other sequencer owners surface
+/// their conflict flag in the section header until their commands exist.
+fn add_paused(tree: &mut Tree, paused: Option<ConflictState>) {
+    let Some(paused) = paused else {
+        return;
+    };
+    let (id, label, conflicted) = match paused {
+        ConflictState::Rebase(state) => return add_rebase(tree, Some(state)),
+        ConflictState::Merge(MergeState { conflicted }) => ("section:merge", "Merge", conflicted),
+        ConflictState::CherryPick(CherryPickState { conflicted }) => {
+            ("section:cherry-pick", "Cherry-pick", conflicted)
+        }
+        ConflictState::Revert(RevertState { conflicted }) => {
+            ("section:revert", "Revert", conflicted)
+        }
+        ConflictState::Am(AmState { conflicted }) => ("section:am", "Am", conflicted),
+    };
+    let line = tree.lines.len();
+    let text = if conflicted {
+        format!("{label} (conflicted)")
+    } else {
+        format!("{label} (active)")
+    };
+    tree.lines.push(text);
+    tree.line_nodes.push(LineNode::new(id, NodeKind::Section));
+    let mut section = Node::new(id, NodeKind::Section, label, line);
+    section.section = Some(label.to_lowercase());
+    tree.nodes.push(section);
+}
+
+/// Add the section for an active `git bisect` workflow.
+///
+/// Bisect is a persistent workflow mode rather than a paused operation, so it
+/// renders its own section beside the paused owner instead of through
+/// `add_paused`.
+fn add_bisect(tree: &mut Tree, bisect: Option<BisectState>) {
+    let Some(bisect) = bisect else {
+        return;
+    };
+    let id = "section:bisect";
+    let label = "Bisecting";
+    let line = tree.lines.len();
+    let text = if bisect.conflicted {
+        format!("{label} (conflicted)")
+    } else {
+        format!("{label} (active)")
+    };
+    tree.lines.push(text);
+    tree.line_nodes.push(LineNode::new(id, NodeKind::Section));
+    let mut section = Node::new(id, NodeKind::Section, label, line);
+    section.section = Some("bisect".to_string());
+    tree.nodes.push(section);
+}
+
+/// Move the paused-operation and bisect sections ahead of the file and commit
+/// sections, directly after the header.
+fn attach_paused(tree: &mut Tree, paused: Option<ConflictState>, bisect: Option<BisectState>) {
+    let mut prefix = Tree {
+        version: 0,
+        lines: Vec::new(),
+        nodes: Vec::new(),
+        line_nodes: Vec::new(),
+        tokens: Vec::new(),
+        symbols: Vec::new(),
+        links: Vec::new(),
+    };
+    add_paused(&mut prefix, paused);
+    add_bisect(&mut prefix, bisect);
+    splice_after_header(tree, prefix);
+}
+
+/// Splice `prefix` in after `tree`'s leading header lines.
+///
+/// The prefix's line anchors are local to it, so they move to the insertion
+/// point; the rest of the tree shifts down by the inserted line count, keeping
+/// section, token, symbol and link ranges aligned with their text.
+fn splice_after_header(tree: &mut Tree, mut prefix: Tree) {
+    let shift = prefix.lines.len();
+    if shift == 0 {
+        return;
+    }
+    let line_at = tree
+        .line_nodes
+        .iter()
+        .take_while(|node| node.kind == NodeKind::Header)
+        .count();
+    let node_at = tree
+        .nodes
+        .iter()
+        .take_while(|node| node.kind == NodeKind::Header)
+        .count();
+
+    shift_tree(&mut prefix, line_at);
+    for node in &mut tree.nodes[node_at..] {
+        node.start_line += shift;
+        node.end_line += shift;
+    }
+    for token in &mut tree.tokens {
+        token.line += shift;
+    }
+    shift_symbols(&mut tree.symbols, shift);
+    for link in &mut tree.links {
+        link.line += shift;
+    }
+
+    tree.lines.splice(line_at..line_at, prefix.lines);
+    tree.line_nodes.splice(line_at..line_at, prefix.line_nodes);
+    tree.nodes.splice(node_at..node_at, prefix.nodes);
+    tree.tokens.splice(0..0, prefix.tokens);
+    tree.symbols.splice(0..0, prefix.symbols);
+    tree.links.splice(0..0, prefix.links);
+}
+
+/// Shift every line-anchored structure in `tree` down by `by` lines.
+fn shift_tree(tree: &mut Tree, by: usize) {
+    for node in &mut tree.nodes {
+        node.start_line += by;
+        node.end_line += by;
+    }
+    for token in &mut tree.tokens {
+        token.line += by;
+    }
+    shift_symbols(&mut tree.symbols, by);
+    for link in &mut tree.links {
+        link.line += by;
+    }
+}
+
+/// Shift a symbol list and its descendants down by `by` lines.
+fn shift_symbols(symbols: &mut [Symbol], by: usize) {
+    for symbol in symbols {
+        symbol.start_line += by;
+        symbol.end_line += by;
+        shift_symbols(&mut symbol.children, by);
+    }
+}
+
 fn add_rebase(tree: &mut Tree, state: Option<RebaseState>) {
     let Some(state) = state else {
         return;
@@ -1335,12 +1512,26 @@ pub fn build_with_limit<F>(
     status: &Status,
     visibility: &Visibility,
     limit: Option<usize>,
-    mut load: F,
+    load: F,
 ) -> Tree
 where
     F: FnMut(&str, &FileEntry) -> Vec<Hunk>,
 {
-    let full = Builder::new(visibility, &mut load, &HashMap::new()).build(status);
+    build_with_modules_limit(status, &[], visibility, limit, &mut { load })
+}
+
+/// Build with the configured submodules the status view read alongside `status`.
+fn build_with_modules_limit<F>(
+    status: &Status,
+    modules: &[SubmoduleEntry],
+    visibility: &Visibility,
+    limit: Option<usize>,
+    load: &mut F,
+) -> Tree
+where
+    F: FnMut(&str, &FileEntry) -> Vec<Hunk>,
+{
+    let full = Builder::new(visibility, load, &HashMap::new(), modules).build(status);
     let Some(limit) = limit else {
         return full;
     };
@@ -1359,7 +1550,7 @@ where
     if summaries.is_empty() {
         return full;
     }
-    let mut builder = Builder::new(visibility, &mut load, &summaries);
+    let mut builder = Builder::new(visibility, load, &summaries, modules);
     builder.populate(status);
     builder.finish()
 }
@@ -1444,6 +1635,7 @@ struct Builder<'a, F> {
     visibility: &'a Visibility,
     load: &'a mut F,
     summaries: &'a HashMap<String, usize>,
+    modules: &'a [SubmoduleEntry],
 }
 
 impl<'a, F> Builder<'a, F>
@@ -1454,6 +1646,7 @@ where
         visibility: &'a Visibility,
         load: &'a mut F,
         summaries: &'a HashMap<String, usize>,
+        modules: &'a [SubmoduleEntry],
     ) -> Self {
         Self {
             tree: Tree {
@@ -1468,6 +1661,7 @@ where
             visibility,
             load,
             summaries,
+            modules,
         }
     }
 
@@ -1484,6 +1678,7 @@ where
         if status.staged.is_empty() && status.unstaged.is_empty() && status.untracked.is_empty() {
             self.message();
         }
+        self.modules_section();
         self.stash_section(&status.stashes);
         let (unpushed_title, unpushed_suffix) = Self::unpushed_heading(status);
         self.commit_section(
@@ -1622,6 +1817,101 @@ where
                 .collect::<Vec<_>>();
             self.tree.nodes[index].children = children;
         }
+    }
+
+    /// Render the configured submodules and their working-tree states.
+    ///
+    /// The section appears only when the repository has modules, so a normal
+    /// status keeps its existing shape. A module Git has not checked out still
+    /// renders an `uninitialized` row rather than failing the status read.
+    fn modules_section(&mut self) {
+        if self.modules.is_empty() {
+            return;
+        }
+        let section_id = "section:modules";
+
+        self.tree.lines.push(String::new());
+        self.tree
+            .line_nodes
+            .push(LineNode::new(section_id, NodeKind::Blank));
+
+        let line = self.tree.lines.len();
+        let title = "Modules";
+        let text = format!("{title} ({})", self.modules.len());
+        self.tree.lines.push(text.clone());
+
+        let mut entry = LineNode::new(section_id, NodeKind::Section);
+        entry.section = Some("modules".to_string());
+        self.tree.line_nodes.push(entry);
+
+        let index = self.tree.nodes.len();
+        let mut section = Node::new(section_id, NodeKind::Section, title, line);
+        section.section = Some("modules".to_string());
+        self.tree.nodes.push(section);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 0,
+            length: title.len(),
+            token_type: "heading".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: title.len() + 1,
+            length: text.len() - title.len() - 1,
+            token_type: "muted".to_string(),
+            modifiers: Vec::new(),
+        });
+
+        if self.visibility.is_expanded(section_id) {
+            let children = self
+                .modules
+                .iter()
+                .map(|module| self.module_row(module))
+                .collect::<Vec<_>>();
+            self.tree.nodes[index].children = children;
+        }
+    }
+
+    /// One module row: its state label and repository-relative path.
+    ///
+    /// Identity is the path, never the row position, and the row carries no
+    /// mutation identity so file actions refuse it.
+    fn module_row(&mut self, module: &SubmoduleEntry) -> String {
+        let entry_id = format!("modules/{}", module.path);
+        let line = self.tree.lines.len();
+        let state = module.state.as_str();
+        let text = format!("  {state} {}", module.path);
+        self.tree.lines.push(text);
+
+        let mut entry = LineNode::new(&entry_id, NodeKind::Message);
+        entry.section = Some("modules".to_string());
+        entry.path = Some(module.path.clone());
+        entry.status = Some(state.to_string());
+        self.tree.line_nodes.push(entry);
+
+        let mut node = Node::new(&entry_id, NodeKind::Message, module.path.clone(), line);
+        node.section = Some("modules".to_string());
+        node.path = Some(module.path.clone());
+        node.status = Some(state.to_string());
+        self.tree.nodes.push(node);
+
+        self.tree.tokens.push(Token {
+            line,
+            start: 2,
+            length: state.len(),
+            token_type: "identifier".to_string(),
+            modifiers: Vec::new(),
+        });
+        self.tree.tokens.push(Token {
+            line,
+            start: 2 + state.len() + 1,
+            length: module.path.len(),
+            token_type: "path".to_string(),
+            modifiers: Vec::new(),
+        });
+        entry_id
     }
 
     fn stash_section(&mut self, stashes: &[StashEntry]) {

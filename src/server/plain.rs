@@ -314,6 +314,36 @@ pub(super) fn refresh_pending_views(shared: &Shared, repo: &str) -> Result<Vec<V
     Ok(renders)
 }
 
+/// Re-render only the views still carrying a pending-draft row for `repo`.
+///
+/// The abort path needs a finished run's row dropped once its registry entry is
+/// gone, but a failed operation left the repository unchanged: every view
+/// without that row is already accurate, so it must not pay for a re-read.
+pub(super) fn refresh_pending_draft_rows(shared: &Shared, repo: &str) -> Result<Vec<ViewRender>> {
+    let Some(handle) = shared.session(repo) else {
+        return Ok(Vec::new());
+    };
+    let mut session = handle.lock().unwrap_or_else(|p| p.into_inner());
+    let ids: Vec<String> = session
+        .views()
+        .iter()
+        .filter(|view| {
+            view.tree()
+                .nodes
+                .iter()
+                .any(|node| node.section.as_deref() == Some("pending-drafts"))
+        })
+        .map(|view| view.descriptor().id.clone())
+        .collect();
+    let mut renders = Vec::new();
+    for id in ids {
+        if let Some(render) = session.refresh(&id)? {
+            renders.push(render);
+        }
+    }
+    Ok(renders)
+}
+
 pub(super) fn report_pending_refresh_error(shared: &Shared, error: Error) {
     tracing::warn!(%error, "failed to refresh pending commit draft rows");
     let effects = errors::effects_for_result(Err(error))

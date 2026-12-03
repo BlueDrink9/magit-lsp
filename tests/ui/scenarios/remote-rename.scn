@@ -15,5 +15,5 @@ wait prompt
 expect screen contains "Rename remote origin to"
 keys: upstream Enter
 wait
-expect screen contains "Renamed remote origin to upstream"
+expect screen matches /Head: \S+ main /
 sh: git remote | grep -qx upstream

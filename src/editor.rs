@@ -1222,6 +1222,23 @@ pub fn execute_operation_scoped(
                 authority.execute(&repo, executable, &env),
             ))
         }
+        crate::git::RepositoryOperation::PreparedRebase(plan) => {
+            let repo = crate::runner::with_cancel(None, || GitRepo::open(repo_path))?;
+            let env = match scope {
+                Some(scope) => scoped_editor_environment(scope, socket, executable),
+                None => Vec::new(),
+            };
+            let env = env
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect::<Vec<_>>();
+            let result = match plan.launch_outcome(&repo, executable, &env)? {
+                crate::rebase_plan::LaunchOutcome::Started(result) => result,
+            };
+            Ok(crate::git::RepositoryOperationOutcome::PreparedRebase(
+                result,
+            ))
+        }
     }
 }
 

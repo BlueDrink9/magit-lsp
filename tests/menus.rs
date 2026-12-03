@@ -380,6 +380,23 @@ fn static_menu_actions_match_the_independent_magit_key_audit_both_ways() {
             local_command: command.to_string(),
         });
     }
+    // Magit's merge-abort lives in the in-progress-only action group, which
+    // `magit-keys.txt` excludes as a static reference; this project exposes it
+    // as a static menu key, so the audit gains one project-local row here.
+    reference.push(AuditAction {
+        menu: "merge".to_string(),
+        key: "A".to_string(),
+        magit_command: "magit-merge-abort".to_string(),
+        local_command: "merge.abort".to_string(),
+    });
+    // Magit exposes the merge tool under its run and Ediff transients, not the
+    // merge transient; this project offers it as a merge-menu action.
+    reference.push(AuditAction {
+        menu: "merge".to_string(),
+        key: "t".to_string(),
+        magit_command: "magit-git-mergetool".to_string(),
+        local_command: "merge.mergetool".to_string(),
+    });
     let expected = definition_actions();
     validate_audit(&expected, &reference).unwrap_or_else(|error| panic!("{error}"));
     let aliases = [
@@ -628,6 +645,26 @@ fn commit_fixup_action_is_implemented() {
         menu.item("f"),
         Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
             if command == "commit.fixup" && label == "Fixup"
+    ));
+}
+
+#[test]
+fn commit_squash_action_is_implemented() {
+    let menu = magit_lsp::menus::named("commit").expect("commit menu");
+    assert!(matches!(
+        menu.item("s"),
+        Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
+            if command == "commit.squash" && label == "Squash"
+    ));
+}
+
+#[test]
+fn commit_reword_past_action_is_implemented() {
+    let menu = magit_lsp::menus::named("commit").expect("commit menu");
+    assert!(matches!(
+        menu.item("R"),
+        Some(Item::Action { command, label, status: MenuStatus::Implemented, .. })
+            if command == "commit.reword-past" && label == "Reword past"
     ));
 }
 

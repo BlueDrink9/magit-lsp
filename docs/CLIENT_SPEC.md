@@ -179,7 +179,7 @@ check. No declaration keeps the legacy unrestricted behavior.
 | `initialized` | client → server notification | Standard lifecycle. |
 | `shutdown` / `exit` | client → server request / notification | Standard lifecycle; pending drafts and processes are cancelled on connection shutdown or disconnect. |
 | `workspace/didChangeConfiguration` | client → server notification | Triggers configuration reload; do not assume its settings payload is ingested. |
-| `view/open` | client → server request | `{kind,args?,placement?,viewport}` → `ViewDescriptor`; the status repository is in `args.repo_path`. |
+| `view/open` | client → server request | `{kind,args?,placement?,viewport}` → `ViewDescriptor`; the status repository is in `args.repo_path`, or resolved from the initialize workspace roots when omitted. |
 | `view/close` | client → server request | `{viewId}`; closes a view. |
 | `view/invoke` | client → server request | Command and optional args, cursor, selection and version → `{effects}`. |
 | `view/key` | client → server request | One canonical key step plus editor mode, cursor, selection? and version → `{effects}`. |
@@ -233,11 +233,12 @@ remaining fields and their accepted values are:
   undeclared placement falls back to `main` without changing the view
   descriptor identity.
 - `effects`: the optional effects the client can handle. The accepted names are
-  `visitFile`, `clipboard` and `editDocument`; core effects need no
-  declaration. An undeclared optional effect becomes a readable warning-message
-  effect. A client that omits `editDocument` cannot receive commit drafts and
-  must not enable commit commands; one that omits `visitFile` must not route
-  visit actions.
+  `visitFile`, `clipboard`, `editDocument` and `openMergeTool`; core effects
+  need no declaration. An undeclared optional effect becomes a readable
+  warning-message effect. A client that omits `editDocument` cannot receive
+  commit drafts and must not enable commit commands; one that omits `visitFile`
+  must not route visit actions; one that omits `openMergeTool` cannot open the
+  native merge tool.
 - `prompts`: the prompt kinds the client can show natively. The accepted names
   are `confirm`, `text`, `choice`, `multiChoice` and `secret`. Secret input
   needs both its kind (for example `text`) and `secret` declared; an
@@ -327,8 +328,11 @@ mode, scope and capture state (`src/view.rs`).
 The server keeps one session per repository root. It discovers candidate roots
 from the initialize `workspaceFolders` (falling back to `rootUri`) and from
 document ancestry; several candidates with no single answer produce a message
-and no render rather than a guess. A status view names its repository in
-`args.repo_path`, and every later view message is routed to its session through
+and no render rather than a guess. A status view may name its repository in
+`args.repo_path`; when it is omitted the server resolves the repository from the
+same initialize workspace roots, opening the sole candidate exactly like an
+explicit open and refusing an ambiguous or empty result with a request error
+instead of guessing. Every later view message is routed to its session through
 the view identity. How several simultaneous clients on one repository share or
 isolate sessions and locks is an open question recorded in
 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
@@ -436,7 +440,7 @@ repair echo does not replay the command.
 Eligibility is server-side: only a command that is implemented, non-destructive
 and bound in the active profile runs. Destructive commands (`status.discard`,
 `branch.delete`, `tag.delete`, `reset.hard`, `commit.extend`, `remote.remove`,
-`notes.remove`, and the planned `stash.drop`) are excluded and stay reachable
+`notes.remove`, and `stash.drop`) are excluded and stay reachable
 only through their explicit code actions. Plain-key recovery adds no confirmation
 of its own and never auto-confirms or skips an existing prompt; a multi-key
 paste, a planned command, and a document that changed since display are refused
@@ -554,11 +558,12 @@ prompt arrives, answer with `cancelled:true`.
 ### Effects
 
 Effects serialize with camelCase `type` discriminators, for example `pushView`,
-`popView`, `focusView`, `visitFile`, `editDocument`, `passThrough`, `clipboard`,
-`message` and `quit`; not Rust enum variant names. Messages carry level and
-text, and optionally hint and detail. Visit-file uses a resolved file URI and a
-zero-based location. Rendering is not an effect. Implement each effect used by
-enabled commands, with readable errors.
+`popView`, `focusView`, `visitFile`, `editDocument`, `openMergeTool`,
+`passThrough`, `clipboard`, `message` and `quit`; not Rust enum variant names.
+Messages carry level and text, and optionally hint and detail. Visit-file uses
+a resolved file URI and a zero-based location. `openMergeTool` carries the
+repository-relative unresolved paths. Rendering is not an effect. Implement
+each effect used by enabled commands, with readable errors.
 
 ## Current real-file commit editing
 

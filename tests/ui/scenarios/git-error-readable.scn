@@ -5,7 +5,7 @@ keys: c
 wait
 keys: c
 wait
-expect screen contains "`git commit` failed."
+wait screen contains "`git commit` failed."
 expect screen not-contains "{\""
 expect screen not-contains "processLogId"
 snapshot: readable-git-error

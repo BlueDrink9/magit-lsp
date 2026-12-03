@@ -400,7 +400,12 @@ fn notes_git_write_failure_is_readable_and_preserves_existing_note() {
         panic!("expected completion");
     };
     let messages = message_texts(&result.effects);
-    assert!(messages.contains(&"`git notes` failed."), "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .any(|text| text.starts_with("`git notes` failed.")),
+        "{messages:?}"
+    );
     assert!(!messages.iter().any(|text| text.contains("Note updated")));
     assert_eq!(
         tmp.git(&["notes", "--ref=refs/notes/custom", "show", &target])
@@ -1560,6 +1565,159 @@ fn branch_create_and_checkout_conflicting_dirty_refused_and_permitted_dirty_pres
     assert!(!test.session.has_pending_prompt());
 }
 
+/// Invoke `tag.create` with `switches`, answering the name, revision and,
+/// when `message` is given, the annotated tag's message prompt.
+fn tag_create_with_switches(
+    test: &mut TestSession,
+    switches: &[&str],
+    name: &str,
+    revision: &str,
+    message: Option<&str>,
+) -> magit_lsp::session::InvokeResult {
+    use magit_lsp::protocol::{PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+    let Execution::Prompt(mut prompt) = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: "tag.create".into(),
+            version: Some(test.version()),
+            cursor: None,
+            selection: None,
+            args: Some(serde_json::json!({ "switches": switches, "options": {} })),
+        })
+        .unwrap()
+    else {
+        panic!("tag.create: expected a tag name prompt");
+    };
+    let mut answers = vec![name.to_string(), revision.to_string()];
+    if let Some(message) = message {
+        answers.push(message.to_string());
+    }
+    for (index, answer) in answers.iter().enumerate() {
+        let last = index + 1 == answers.len();
+        let execution = test
+            .session
+            .resume_prompt(&prompt.prompt_id, Some(PromptValue::Text(answer.clone())))
+            .unwrap();
+        if last {
+            let Execution::Done(result) = execution else {
+                panic!("tag.create: expected completion after {answer}");
+            };
+            return result;
+        }
+        let Execution::Prompt(next) = execution else {
+            panic!("tag.create: expected a follow-up prompt after {answer}");
+        };
+        prompt = next;
+    }
+    unreachable!("the name and revision answers are never empty")
+}
+
+#[test]
+fn tag_create_annotate_records_supplied_message_at_selected_revision() {
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .commit("second", [("base.txt", "second\n")])
+        .build();
+    let selected = tmp.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let head = tmp.git(&["rev-parse", "HEAD"]);
+    tmp.git(&["config", "tag.gpgSign", "true"]);
+    tmp.git(&["config", "gpg.program", "false"]);
+    let config = tmp.git(&["config", "--list", "--local"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let result =
+        tag_create_with_switches(&mut test, &["-a"], "release", "HEAD^", Some("Release 1.0"));
+    assert!(
+        message_texts(&result.effects).contains(&"Created tag release"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["cat-file", "-t", "release"]).trim(),
+        "tag",
+        "an annotate selection must create an annotated tag object"
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "release^{commit}"]).trim(),
+        selected,
+        "the annotated tag must point at the chosen revision"
+    );
+    assert!(
+        tmp.git(&["cat-file", "-p", "release"])
+            .contains("Release 1.0"),
+        "the annotated tag must carry the supplied message"
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "HEAD"]),
+        head,
+        "creating a tag must not move HEAD"
+    );
+    assert_eq!(
+        tmp.git(&["config", "--list", "--local"]),
+        config,
+        "creating an annotated tag must not change local configuration"
+    );
+    assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
+fn tag_create_force_replaces_existing_tag_and_plain_duplicate_is_refused() {
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .commit("second", [("base.txt", "second\n")])
+        .build();
+    let older = tmp.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    tmp.git(&["tag", "-a", "release", "-m", "existing", "HEAD"]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    tag_create_with_switches(&mut test, &["-f"], "release", "HEAD^", None);
+    assert_eq!(
+        tmp.git(&["cat-file", "-t", "release"]).trim(),
+        "commit",
+        "-f must replace an annotated tag with the requested lightweight one"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "release"]).trim(), older);
+    let result =
+        tag_create_with_switches(&mut test, &["-a", "-f"], "release", "HEAD", Some("moved"));
+    assert!(
+        message_texts(&result.effects).contains(&"Created tag release"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["cat-file", "-t", "release"]).trim(),
+        "tag",
+        "-a -f must replace a lightweight tag with an annotated one"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "release^{commit}"]).trim(), head);
+    assert!(tmp.git(&["cat-file", "-p", "release"]).contains("moved"));
+    let refs = tmp.git(&["show-ref"]);
+    let result = tag_create_with_switches(&mut test, &[], "release", "HEAD^", None);
+    let messages = message_texts(&result.effects);
+    assert!(
+        messages
+            .iter()
+            .any(|text| !text.is_empty() && !text.starts_with('{')),
+        "a duplicate tag without -f must warn: {:?}",
+        result.effects
+    );
+    assert!(
+        !messages.iter().any(|text| text.starts_with("Created tag")),
+        "a duplicate tag without -f must not report success: {:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["show-ref"]),
+        refs,
+        "a duplicate tag without -f must not move the ref"
+    );
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), head);
+    assert!(!test.session.has_pending_prompt());
+}
+
 #[test]
 fn tag_create_prompts_and_creates_tag_at_head() {
     use magit_lsp::protocol::{PromptValue, ViewInvokeParams};
@@ -1647,7 +1805,7 @@ fn tag_create_refuses_selected_menu_arguments() {
             version: Some(test.version()),
             cursor: None,
             selection: None,
-            args: Some(serde_json::json!({"switches": ["-s"], "options": {"=u": "Alice"}})),
+            args: Some(serde_json::json!({"switches": ["-a", "-s"], "options": {"=u": "Alice"}})),
         })
         .unwrap()
     else {

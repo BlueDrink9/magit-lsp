@@ -12,5 +12,5 @@ wait prompt
 expect screen contains "Reset to"
 keys: HEAD~1 Enter
 wait
-expect screen contains "Reset to HEAD~1 (mixed)"
+expect screen matches /Head: \S+ main initial/
 sh: test "$(git rev-parse HEAD)" = "$(cat .git/first)" && test -f second.txt && test "$(cat second.txt)" = second

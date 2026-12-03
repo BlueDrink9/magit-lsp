@@ -33,7 +33,7 @@ keys: i "After progress cancellation"
 keys: Escape
 keys standard: C-Enter
 keys vim: Z Z
-wait screen contains "Committed"
+wait screen contains "Working tree clean"
 wait
 expect screen contains "Staged changes (0)"
 expect screen not-contains "Committing"

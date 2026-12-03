@@ -7,7 +7,7 @@ use common::*;
 use expect_test::expect;
 use lsp_types::{Position, SymbolKind};
 use magit_lsp::config::Profile;
-use magit_lsp::git::{diff_invocation_count, FileEntry, Status};
+use magit_lsp::git::{diff_invocation_count, FileEntry, GitRepo, Status};
 use magit_lsp::patch::{DiffLine, Hunk};
 use magit_lsp::protocol::Cursor;
 use magit_lsp::status_view::{self, StatusOpening, StatusView};
@@ -143,6 +143,69 @@ fn line_of(tree: &Tree, text: &str) -> usize {
         .iter()
         .position(|line| line == text)
         .unwrap_or_else(|| panic!("missing line {text:?} in {:?}", tree.lines))
+}
+
+/// The ids of the tree's section nodes, in document order.
+fn section_ids(tree: &Tree) -> Vec<&str> {
+    tree.nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Section)
+        .map(|node| node.id.as_str())
+        .collect()
+}
+
+/// Render a fresh deferred opening seeded from the standard visibility
+/// defaults, which is the state a newly opened status view publishes.
+fn fresh_view(repo: GitRepo) -> StatusView {
+    let mut view = StatusView::loading_with_branch(repo, "main");
+    let fresh = view.acquire_fresh_state().expect("fresh state");
+    assert!(view.install_fresh_state(fresh));
+    view
+}
+
+/// Render a view at the default viewport with no pending drafts.
+fn render_tree(view: &mut StatusView) -> Tree {
+    view.render(&Ctx {
+        viewport: Viewport::default(),
+        pending: &[],
+    })
+}
+
+/// Run a Git command that is expected to stop on a conflict.
+fn failing_git(dir: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git command");
+    assert!(
+        !output.status.success(),
+        "git {args:?} unexpectedly succeeded"
+    );
+}
+
+/// Create `topic` and `main` commits that conflict on `f.txt`.
+fn conflicting_history(dir: &std::path::Path) {
+    git(dir, &["checkout", "-b", "topic"]);
+    write(&dir.join("f.txt"), "topic\n");
+    git(dir, &["commit", "-am", "topic"]);
+    git(dir, &["checkout", "main"]);
+    write(&dir.join("f.txt"), "main\n");
+    git(dir, &["commit", "-am", "main"]);
+}
+
+/// Assert a paused section is the first section and follows the header.
+fn assert_paused_before_files(tree: &Tree, id: &str) {
+    let sections = section_ids(tree);
+    assert_eq!(
+        sections.first().copied(),
+        Some(id),
+        "{id} must be the first section: {sections:?}"
+    );
+    assert!(
+        tree.node("header").expect("header").start_line < tree.node(id).expect(id).start_line,
+        "{id} must follow the header"
+    );
 }
 
 fn has_token(tree: &Tree, line: usize, start: usize, length: usize, token_type: &str) -> bool {
@@ -1133,10 +1196,11 @@ fn folding_matches_the_old_parser() {
     assert_eq!(ranges, vec![(4, 10), (12, 13), (5, 10)]);
 }
 
-/// A1: a status with stashes orders staged, unstaged, untracked, stash and
-/// then rebase, with the stash entries rendered under the stash header.
+/// A1: a status with stashes places the in-progress rebase before the file
+/// sections and the stash after them, with the stash entries rendered under the
+/// stash header.
 #[test]
-fn status_render_orders_stash_between_untracked_and_rebase() {
+fn status_render_places_rebase_before_file_sections_and_stash_after_them() {
     let (tmp, _repo) = RepoFixture::new()
         .commit("init", [("f.txt", TEN_LINES)])
         .build();
@@ -1179,13 +1243,13 @@ fn status_render_orders_stash_between_untracked_and_rebase() {
     assert_eq!(
         sections,
         [
+            "section:rebase",
             "section:staged",
             "section:unstaged",
             "section:untracked",
             "section:stash",
             "section:unpushed",
             "section:recent",
-            "section:rebase",
         ]
     );
 
@@ -1204,6 +1268,213 @@ fn status_render_orders_stash_between_untracked_and_rebase() {
         "the entry line shows its position and message: {:?}",
         tree.lines[entry.start_line]
     );
+}
+
+/// A fixture with one clean submodule, plus the parent tempdir that holds the
+/// origin repository it was cloned from.
+fn fixture_with_module() -> (tempfile::TempDir, RepoFixture, GitRepo) {
+    let origin_parent = tempfile::TempDir::new().expect("origin parent");
+    let (fixture, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let origin = origin_parent.path().join("origin");
+    std::fs::create_dir_all(&origin).expect("create origin");
+    git(&origin, &["init", "-q"]);
+    write(&origin.join("lib.txt"), "one\n");
+    git(&origin, &["add", "lib.txt"]);
+    git(&origin, &["commit", "-qm", "origin"]);
+    fixture.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        origin.to_str().expect("origin path"),
+        "vendor/lib",
+    ]);
+    fixture.git(&["commit", "-qm", "add submodule"]);
+    (origin_parent, fixture, repo)
+}
+
+/// A1: every paused operation and the bisect state render before the file
+/// sections, directly after the header.
+#[test]
+fn every_paused_operation_and_bisect_render_before_the_file_sections() {
+    // Rebase, cherry-pick and revert share one conflicting history.
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    conflicting_history(tmp.path());
+    let main_commit = tmp.git(&["rev-parse", "main"]).trim().to_owned();
+    let topic_commit = tmp.git(&["rev-parse", "topic"]).trim().to_owned();
+
+    tmp.git(&["checkout", "topic"]);
+    failing_git(tmp.path(), &["rebase", "main"]);
+    let tree = render_tree(&mut fresh_view(repo.clone()));
+    assert_paused_before_files(&tree, "section:rebase");
+    assert!(
+        !tree.node("section:rebase").unwrap().children.is_empty(),
+        "a fresh view keeps the rebase actions expanded"
+    );
+    tmp.git(&["rebase", "--abort"]);
+
+    tmp.git(&["checkout", "main"]);
+    failing_git(tmp.path(), &["cherry-pick", &topic_commit]);
+    let tree = render_tree(&mut fresh_view(repo.clone()));
+    assert_paused_before_files(&tree, "section:cherry-pick");
+    tmp.git(&["cherry-pick", "--abort"]);
+
+    write(&tmp.path().join("f.txt"), "later\n");
+    tmp.git(&["commit", "-am", "later"]);
+    failing_git(tmp.path(), &["revert", "--no-edit", &main_commit]);
+    let tree = render_tree(&mut fresh_view(repo.clone()));
+    assert_paused_before_files(&tree, "section:revert");
+    tmp.git(&["revert", "--abort"]);
+
+    // Merge and am get their own histories so the earlier operations leave no
+    // state behind.
+    let (merge_tmp, merge_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    conflicting_history(merge_tmp.path());
+    failing_git(merge_tmp.path(), &["merge", "topic"]);
+    let tree = render_tree(&mut fresh_view(merge_repo));
+    assert_paused_before_files(&tree, "section:merge");
+    merge_tmp.git(&["merge", "--abort"]);
+
+    let (am_tmp, am_repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    conflicting_history(am_tmp.path());
+    let patch = std::process::Command::new("git")
+        .args(["format-patch", "--stdout", "main..topic"])
+        .current_dir(am_tmp.path())
+        .output()
+        .expect("format-patch");
+    assert!(patch.status.success());
+    std::fs::write(am_tmp.path().join("patch"), patch.stdout).unwrap();
+    am_tmp.git(&["checkout", "main"]);
+    failing_git(am_tmp.path(), &["am", "--3way", "patch"]);
+    let tree = render_tree(&mut fresh_view(am_repo));
+    assert_paused_before_files(&tree, "section:am");
+    am_tmp.git(&["am", "--abort"]);
+
+    // Bisect is a persistent workflow beside the paused owner.
+    let (bisect_tmp, bisect_repo) = RepoFixture::new()
+        .commit("one", [("f.txt", "one\n")])
+        .commit("two", [("f.txt", "two\n")])
+        .commit("three", [("f.txt", "three\n")])
+        .build();
+    let root = bisect_tmp
+        .git(&["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_owned();
+    bisect_tmp.git(&["bisect", "start"]);
+    bisect_tmp.git(&["bisect", "bad", "HEAD"]);
+    bisect_tmp.git(&["bisect", "good", &root]);
+    let tree = render_tree(&mut fresh_view(bisect_repo));
+    assert_paused_before_files(&tree, "section:bisect");
+    bisect_tmp.git(&["bisect", "reset"]);
+}
+
+/// A1/A2: a fresh view places the modules section between the change sections
+/// and the stash and opens it expanded.
+#[test]
+fn modules_section_renders_between_changes_and_stash_and_starts_expanded() {
+    let (_origin, _tmp, repo) = fixture_with_module();
+    let mut view = fresh_view(repo);
+    let tree = render_tree(&mut view);
+    let sections = section_ids(&tree);
+    let position = |id: &str| {
+        sections
+            .iter()
+            .position(|section| *section == id)
+            .unwrap_or_else(|| panic!("missing {id} in {sections:?}"))
+    };
+    assert!(position("section:untracked") < position("section:modules"));
+    assert!(position("section:modules") < position("section:stash"));
+    assert!(
+        tree.node("modules/vendor/lib").is_some(),
+        "a fresh view opens the module rows: {:?}",
+        tree.lines
+    );
+}
+
+/// A3: show-less folds and show-all reveals every section, including the
+/// modules section, whose id must take part in level cycling.
+#[test]
+fn show_less_folds_and_show_all_reveals_modules() {
+    let (_origin, _tmp, repo) = fixture_with_module();
+    let mut view = fresh_view(repo);
+    let tree = render_tree(&mut view);
+    assert!(tree.node("modules/vendor/lib").is_some());
+
+    assert!(view.set_visibility(&tree, None, VisibilityCommand::HideAll));
+    let folded = render_tree(&mut view);
+    assert!(
+        folded.node("modules/vendor/lib").is_none(),
+        "show-less must fold the modules section: {:?}",
+        folded.lines
+    );
+
+    assert!(view.set_visibility(&folded, None, VisibilityCommand::ShowAll));
+    let shown = render_tree(&mut view);
+    assert!(
+        shown.node("modules/vendor/lib").is_some(),
+        "show-all must reveal the modules section"
+    );
+}
+
+/// A1/A2: the commit sections render unpushed, pushed, unpulled then recent,
+/// and a fresh view opens pushed and unpulled collapsed.
+#[test]
+fn commit_sections_keep_order_and_fresh_view_folds_pushed_and_unpulled() {
+    let (tmp, repo) = RepoFixture::new().commit("c0", [("f.txt", "0\n")]).build();
+    for index in 1..=3 {
+        write(&tmp.path().join("f.txt"), &format!("{index}\n"));
+        tmp.git(&["commit", "-am", &format!("c{index}")]);
+    }
+    let fork_base = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    tmp.git(&["branch", "fork", &fork_base]);
+    tmp.git(&["checkout", "-b", "up"]);
+    write(&tmp.path().join("f.txt"), "up\n");
+    tmp.git(&["commit", "-am", "up"]);
+    tmp.git(&["checkout", "fork"]);
+    write(&tmp.path().join("f.txt"), "fork\n");
+    tmp.git(&["commit", "-am", "fork"]);
+    let fork_tip = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    tmp.git(&["checkout", "main"]);
+    write(&tmp.path().join("f.txt"), "main\n");
+    tmp.git(&["commit", "-am", "main"]);
+    tmp.git(&["branch", "--set-upstream-to=up", "main"]);
+    tmp.git(&["remote", "add", "fork", "."]);
+    tmp.git(&["fetch", "fork"]);
+    tmp.git(&["update-ref", "refs/remotes/fork/main", &fork_tip]);
+    tmp.git(&["config", "branch.main.pushRemote", "fork"]);
+
+    let status = repo.status().expect("status");
+    assert!(
+        !status.unpushed.is_empty() && !status.pushed.is_empty() && !status.unpulled.is_empty(),
+        "fixture must populate every commit section"
+    );
+    let mut view = fresh_view(repo);
+    let tree = render_tree(&mut view);
+    let sections = section_ids(&tree);
+    let position = |id: &str| {
+        sections
+            .iter()
+            .position(|section| *section == id)
+            .unwrap_or_else(|| panic!("missing {id} in {sections:?}"))
+    };
+    assert!(position("section:unpushed") < position("section:pushed"));
+    assert!(position("section:pushed") < position("section:unpulled"));
+    assert!(position("section:unpulled") < position("section:recent"));
+    for id in ["section:pushed", "section:unpulled"] {
+        assert!(
+            tree.node(id).expect(id).children.is_empty(),
+            "a fresh view starts {id} closed"
+        );
+    }
 }
 
 /// A3: an empty stash list renders the stash header folded with count 0.

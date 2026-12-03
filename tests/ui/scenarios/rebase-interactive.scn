@@ -87,6 +87,9 @@ keys: d
 wait
 sh: printf 'pick %s two\npick %s one\ndrop %s three\n' "$(git rev-parse --short=12 HEAD~1)" "$(git rev-parse --short=12 HEAD~2)" "$(git rev-parse --short=12 HEAD)" > .git/prepared-submit-expected && nvim --headless --server "$MAGIT_LSP_UI_SOCKET" --remote-expr "writefile(getline(1,'$'), '.git/prepared-submit-actual')" >/dev/null && cmp .git/prepared-submit-expected .git/prepared-submit-actual
 keys: C-s
+# The completion message is info-level and silenced client-side (f50a1e2), so
+# wait for the refreshed status: dropping the fourth commit leaves three.
+wait screen contains "Recent commits (3)"
 wait screen contains "Unstaged changes"
 expect view_stack.count == 1
 sh: git log --format=%s --reverse "$(cat .git/initial-base)..HEAD" > .git/actual-history && printf 'two\none\n' > .git/expected-history && cmp .git/expected-history .git/actual-history

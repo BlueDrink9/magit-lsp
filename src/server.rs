@@ -50,7 +50,8 @@ use view_execution::{
 
 use plain::{
     close_plain, deliver_plain_close_outcome, handle_plain_key, plain_change,
-    reconcile_rich_prompt, refresh_pending_views, report_pending_refresh_error,
+    reconcile_rich_prompt, refresh_pending_draft_rows, refresh_pending_views,
+    report_pending_refresh_error,
 };
 use plain::{deliver_plain_effects, deliver_render, route_plain_render, schedule_plain_open};
 use requests::{handle_request, Dispatched};
@@ -2258,6 +2259,7 @@ fn capabilities(encoding: Encoding) -> Result<Value> {
             work_done_progress_options: Default::default(),
         }),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
@@ -2313,8 +2315,10 @@ fn is_request_method(method: &str) -> bool {
             | "textDocument/definition"
             | "textDocument/documentLink"
             | "textDocument/hover"
+            | "textDocument/inlayHint"
             | "textDocument/foldingRange"
             | "textDocument/semanticTokens/full"
+            | LineTintsRequest::METHOD
             | ViewOpenRequest::METHOD
             | ViewCloseRequest::METHOD
             | ViewInvokeRequest::METHOD

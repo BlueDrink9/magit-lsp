@@ -904,7 +904,7 @@ fn names(list: &[&str]) -> Value {
 fn shared_capability_lists_match_the_typed_constants() {
     assert_eq!(
         names(OPTIONAL_EFFECTS),
-        serde_json::json!(["visitFile", "clipboard", "editDocument"]),
+        serde_json::json!(["visitFile", "clipboard", "editDocument", "openMergeTool"]),
         "the typed optional effects are the wire contract"
     );
     assert_eq!(
@@ -970,7 +970,9 @@ fn shared_client_lists_are_generated_from_the_typed_constants() {
     );
     let lua = &files[0].text;
     assert!(
-        lua.contains("local optional_effects = { \"visitFile\", \"clipboard\", \"editDocument\" }"),
+        lua.contains(
+            "local optional_effects = { \"visitFile\", \"clipboard\", \"editDocument\", \"openMergeTool\" }"
+        ),
         "the Lua module carries the typed optional effects"
     );
     assert!(
@@ -990,7 +992,8 @@ fn shared_client_lists_are_generated_from_the_typed_constants() {
     );
     let javascript = &files[1].text;
     assert!(
-        javascript.contains("\"visitFile\",\n  \"clipboard\",\n  \"editDocument\""),
+        javascript
+            .contains("\"visitFile\",\n  \"clipboard\",\n  \"editDocument\",\n  \"openMergeTool\""),
         "the JavaScript module carries the typed optional effects"
     );
     assert!(
@@ -1746,7 +1749,7 @@ fn standalone_worked_exchanges_include_provenance_and_examples() {
         );
     }
     let artifacts = generate_schema::schema_markdown::worked_exchanges_artifacts().unwrap();
-    assert_eq!(artifacts.len(), 4);
+    assert_eq!(artifacts.len(), 6);
     assert!(artifacts.iter().all(|(_, text)| text.len() < 100_000));
     let source = example_recordings::recordings(std::path::Path::new("docs/examples"))
         .expect("load grouped source recordings");

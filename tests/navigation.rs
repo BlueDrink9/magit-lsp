@@ -998,3 +998,112 @@ fn log_links_and_hover_resolve_through_full_commit_identity() {
     let status = server.finish(std::time::Duration::from_secs(10));
     assert!(status.success(), "server exited: {status:?}");
 }
+
+#[test]
+fn initialize_advertises_inlay_hints() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let mut server = TestServer::spawn(&[]);
+    server.auto_respond_to_progress_create();
+    let initialized = server.initialize_rich(json!({}));
+    assert!(initialized["error"].is_null(), "{initialized}");
+    assert_eq!(
+        initialized["result"]["capabilities"]["inlayHintProvider"],
+        json!(true),
+        "the server advertises inlay hints for real file buffers"
+    );
+    server.shutdown_and_exit();
+    let status = server.finish(std::time::Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+#[test]
+fn inlay_hints_annotate_real_file_buffers_from_blame() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("first line", [("f.txt", "one\n")])
+        .commit("second line", [("f.txt", "one\ntwo\n")])
+        .build();
+    let base = tmp.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let author = tmp.git(&["log", "-1", "--format=%an"]).trim().to_string();
+
+    let mut server = TestServer::spawn(&[]);
+    server.auto_respond_to_progress_create();
+    let initialized = server.initialize_rich(json!({}));
+    assert!(initialized["error"].is_null(), "{initialized}");
+
+    let uri = file_uri(&tmp.path().to_string_lossy(), "f.txt");
+    server.send(
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{"textDocument":{"uri":uri},
+            "range":{"start":{"line":0,"character":0},"end":{"line":1,"character":3}}}}),
+    );
+    let response = server.response_with_id(2);
+    assert!(response["error"].is_null(), "{response}");
+    let hints = response["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tracked file has an inlay hint array: {response}"));
+    assert_eq!(hints.len(), 2, "one hint per blamed line: {hints:?}");
+    for (hint, (line, oid, content)) in hints.iter().zip([(0, &base, "one"), (1, &head, "two")]) {
+        assert_eq!(hint["position"]["line"], json!(line), "{hint}");
+        assert_eq!(
+            hint["position"]["character"],
+            json!(content.len()),
+            "hint sits at end of line: {hint}"
+        );
+        let label = hint["label"].as_str().expect("string label");
+        assert!(
+            label.contains(&oid[..8]),
+            "label carries the line's short hash: {label}"
+        );
+        assert!(
+            label.contains(&author),
+            "label carries the line's author: {label}"
+        );
+    }
+
+    // An untracked file is blameable to nothing: empty or null, never an error.
+    write(&tmp.path().join("untracked.txt"), "new\n");
+    let untracked = file_uri(&tmp.path().to_string_lossy(), "untracked.txt");
+    server.send(
+        json!({"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint",
+        "params":{"textDocument":{"uri":untracked},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}}),
+    );
+    let response = server.response_with_id(3);
+    assert!(response["error"].is_null(), "{response}");
+    assert!(
+        response["result"].is_null() || response["result"].as_array().is_some_and(Vec::is_empty),
+        "untracked file has no hints: {response}"
+    );
+
+    // An unknown repository-relative path and a URI outside any repository are
+    // equally hintless and errorless.
+    let missing = file_uri(&tmp.path().to_string_lossy(), "missing.txt");
+    server.send(
+        json!({"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint",
+        "params":{"textDocument":{"uri":missing},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}}),
+    );
+    let response = server.response_with_id(4);
+    assert!(response["error"].is_null(), "{response}");
+    assert!(
+        response["result"].is_null() || response["result"].as_array().is_some_and(Vec::is_empty),
+        "missing file has no hints: {response}"
+    );
+    server.send(
+        json!({"jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint",
+        "params":{"textDocument":{"uri":"file:///nonexistent/outside.txt"},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}}),
+    );
+    let outside = server.response_with_id(5);
+    assert!(outside["error"].is_null(), "{outside}");
+    assert!(
+        outside["result"].is_null() || outside["result"].as_array().is_some_and(Vec::is_empty),
+        "outside a repository there are no hints: {outside}"
+    );
+
+    server.shutdown_and_exit();
+    let status = server.finish(std::time::Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}

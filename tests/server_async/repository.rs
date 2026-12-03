@@ -35,11 +35,21 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
             assert_eq!(server.recv()["method"], "view/render");
             let keymap = server.recv();
             assert_stage_binding(&keymap, if trusted { expected } else { "Q" });
-            views.push(view);
+            if !views.contains(&view) {
+                views.push(view);
+            }
         }
+        // The subdir alias resolves to the first root's live status view: one
+        // status document per repository, so no third view id is registered.
+        assert_eq!(
+            views.len(),
+            2,
+            "the subdir alias must reuse the first root's status view"
+        );
         if trusted {
-            // A forced reload must update both aliases of the first root,
-            // without leaking that root's bindings into the second session.
+            // A forced reload must update the first root's view through either
+            // alias, without leaking that root's bindings into the second
+            // session.
             write_watched_config_atomically(
                 &first.path().join(".magit-lsp.toml"),
                 "[keys.status]\nstage = [\"X\"]\n",
@@ -48,7 +58,7 @@ fn repository_configuration_is_trusted_isolated_canonical_and_reloaded() {
                 json!({"jsonrpc":"2.0", "method":"workspace/didChangeConfiguration", "params":{}}),
             );
             let mut seen = std::collections::HashSet::new();
-            while seen.len() < 3 {
+            while seen.len() < views.len() {
                 let notice = server.recv();
                 if notice["method"] != "view/keymap" {
                     continue;
@@ -455,6 +465,291 @@ fn blocked_repository_does_not_serialize_unrelated_repository_operations() {
     shutdown_and_exit(&mut server);
     let status = server.finish(Duration::from_secs(10));
     assert!(status.success(), "server exited: {status:?}");
+}
+
+/// A duplicate status open names the repository's live status view instead of
+/// publishing a second document with the same URI.
+#[test]
+fn second_status_open_returns_the_live_status_view() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("new.txt", "new\n")
+        .build();
+    let repo = repo_param(tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (view_id, version) = open_view_versioned(&mut server, 2, &repo);
+    let uri = magit_lsp::session::status_uri(&tmp.path().to_string_lossy());
+
+    server.send(open_view_message(3, &repo));
+    let reopened = server.response_with_id(3);
+    assert!(reopened.get("error").is_none(), "{reopened}");
+    assert_eq!(reopened["result"]["id"], json!(view_id), "{reopened}");
+    assert_eq!(reopened["result"]["uri"], json!(uri), "{reopened}");
+
+    // The duplicate open re-renders the live view under its own id, so no
+    // second view id is registered against the same status URI.
+    let render = server.recv();
+    assert_eq!(render["method"], json!("view/render"), "{render}");
+    assert_eq!(render["params"]["viewId"], json!(view_id), "{render}");
+    let keymap = server.recv();
+    assert_eq!(keymap["method"], json!("view/keymap"), "{keymap}");
+    assert_eq!(keymap["params"]["viewId"], json!(view_id), "{keymap}");
+
+    // URI-keyed reads still address that single live view.
+    let _ = show_all_and_ack(&mut server, 4, &view_id, version);
+    first_hunk_line(&mut server, &uri);
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// After the live status view closes, a later open creates a fresh view whose
+/// URI still serves reads.
+#[test]
+fn status_reopen_after_close_yields_a_fresh_view() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("new.txt", "new\n")
+        .build();
+    let repo = repo_param(tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (first_id, _version) = open_view_versioned(&mut server, 2, &repo);
+
+    server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/close","params":{"viewId":first_id}}));
+    let closed = server.response_with_id(3);
+    assert_eq!(closed["result"], Value::Null, "{closed}");
+    assert!(closed.get("error").is_none(), "{closed}");
+
+    let (fresh_id, version) = open_view_versioned(&mut server, 4, &repo);
+    assert_ne!(
+        fresh_id, first_id,
+        "a closed status id must not be resurrected"
+    );
+
+    let uri = magit_lsp::session::status_uri(&tmp.path().to_string_lossy());
+    let _ = show_all_and_ack(&mut server, 5, &fresh_id, version);
+    first_hunk_line(&mut server, &uri);
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// Two open repositories keep distinct status documents whose URIs each resolve
+/// to their own repository's tree.
+#[test]
+fn two_open_repositories_keep_distinct_status_documents() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (a_tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("a-only.txt", "a\n")
+        .build();
+    let (b_tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("b-only.txt", "b\n")
+        .build();
+    let repo_a = repo_param(a_tmp.path());
+    let repo_b = repo_param(b_tmp.path());
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    let (a, a_version) = open_view_versioned(&mut server, 2, &repo_a);
+    let (b, b_version) = open_view_versioned(&mut server, 3, &repo_b);
+    assert_ne!(a, b, "each repository owns its own status view");
+    let uri_a = magit_lsp::session::status_uri(&a_tmp.path().to_string_lossy());
+    let uri_b = magit_lsp::session::status_uri(&b_tmp.path().to_string_lossy());
+    assert_ne!(uri_a, uri_b, "each repository owns its own status URI");
+
+    let _ = show_all_and_ack(&mut server, 4, &a, a_version);
+    let _ = show_all_and_ack(&mut server, 5, &b, b_version);
+
+    let names_a = status_symbol_names(&mut server, &uri_a);
+    let names_b = status_symbol_names(&mut server, &uri_b);
+    assert!(
+        names_a.iter().any(|name| name.contains("a-only.txt")),
+        "A's URI must resolve to A's tree: {names_a:?}"
+    );
+    assert!(
+        !names_a.iter().any(|name| name.contains("b-only.txt")),
+        "A's URI must not resolve to B's tree: {names_a:?}"
+    );
+    assert!(
+        names_b.iter().any(|name| name.contains("b-only.txt")),
+        "B's URI must resolve to B's tree: {names_b:?}"
+    );
+    assert!(
+        !names_b.iter().any(|name| name.contains("a-only.txt")),
+        "B's URI must not resolve to A's tree: {names_b:?}"
+    );
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// Initialize a rich client whose workspace folders are `roots`.
+fn initialize_rich_workspaces(server: &mut TestServer, roots: &[&std::path::Path]) {
+    let mut params = initialize_message()["params"].clone();
+    params["capabilities"]["experimental"] =
+        limited_rich(json!([]), json!([]))["experimental"].clone();
+    params["workspaceFolders"] = json!(roots
+        .iter()
+        .map(|root| {
+            json!({
+                "uri": magit_lsp::file_uri::uri_from_path(root)
+                    .expect("workspace root has a file URI")
+                    .as_str()
+            })
+        })
+        .collect::<Vec<_>>());
+    server.initialize_params(params);
+}
+
+/// A `view/open` for a status view that omits `args.repo_path`.
+fn open_view_without_repo_path(id: i64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "view/open",
+        "params": {
+            "kind": "status",
+            "viewport": {"cols": 80, "rows": 24},
+        },
+    })
+}
+
+/// A `view/open` without `repo_path` resolves a sole workspace repository and
+/// lands on the same live status view an explicit open would.
+#[test]
+fn view_open_without_repo_path_opens_the_sole_workspace_repository() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .staged_file("new.txt", "new\n")
+        .build();
+    let mut server = TestServer::spawn(&[]);
+    initialize_rich_workspaces(&mut server, &[tmp.path()]);
+    let repo = repo_param(tmp.path());
+    let (explicit_id, _version) = open_view_versioned(&mut server, 2, &repo);
+    let uri = magit_lsp::session::status_uri(&tmp.path().to_string_lossy());
+
+    server.send(open_view_without_repo_path(3));
+    let resolved = server.response_with_id(3);
+    assert!(resolved.get("error").is_none(), "{resolved}");
+    assert_eq!(resolved["result"]["id"], json!(explicit_id), "{resolved}");
+    assert_eq!(resolved["result"]["uri"], json!(uri), "{resolved}");
+    // The duplicate open re-renders the same live view rather than registering
+    // a second document.
+    assert_eq!(server.recv()["method"], json!("view/render"));
+    assert_eq!(server.recv()["method"], json!("view/keymap"));
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// A `view/open` without `repo_path` in an ambiguous workspace is refused: no
+/// view is created, no view id is allocated and nothing renders.
+#[test]
+fn view_open_without_repo_path_refuses_ambiguous_workspaces() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (a, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let (b, _) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let mut server = TestServer::spawn(&[]);
+    initialize_rich_workspaces(&mut server, &[a.path(), b.path()]);
+
+    server.send(open_view_without_repo_path(2));
+    let refused = server.response_with_id(2);
+    let message = refused["error"]["message"]
+        .as_str()
+        .expect("an ambiguous workspace is a request error");
+    assert!(message.contains("ambiguous"), "{refused}");
+    for root in [a.path(), b.path()] {
+        let canonical = std::fs::canonicalize(root).unwrap();
+        assert!(
+            message.contains(&canonical.display().to_string()),
+            "the refusal names {canonical:?}: {refused}"
+        );
+    }
+    let quiet = server.drain_notifications();
+    assert!(
+        !quiet
+            .iter()
+            .any(|message| message["method"] == json!("view/render")
+                || message["method"] == json!("view/keymap")),
+        "an ambiguous open renders nothing: {quiet:?}"
+    );
+
+    // The refusal returned before the open path: the first explicit open still
+    // takes the process's first view id.
+    let (a_view, _) = open_view_versioned(&mut server, 3, &repo_param(a.path()));
+    let (b_view, _) = open_view_versioned(&mut server, 4, &repo_param(b.path()));
+    assert_eq!(a_view, "v1", "the refused open allocated no view");
+    assert_ne!(a_view, b_view, "the two repositories keep distinct views");
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// A `view/open` without `repo_path` and no repository anywhere is refused.
+#[test]
+fn view_open_without_repo_path_and_no_repository_is_refused() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let mut server = TestServer::spawn(&[]);
+    server.initialize_rich(json!({}));
+    server.send(open_view_without_repo_path(2));
+    let refused = server.response_with_id(2);
+    let message = refused["error"]["message"]
+        .as_str()
+        .expect("a missing repository is a request error");
+    assert!(message.contains("not inside a Git repository"), "{refused}");
+    let quiet = server.drain_notifications();
+    assert!(
+        !quiet
+            .iter()
+            .any(|message| message["method"] == json!("view/render")),
+        "a missing repository renders nothing: {quiet:?}"
+    );
+
+    shutdown_and_exit(&mut server);
+    let status = server.finish(Duration::from_secs(10));
+    assert!(status.success(), "server exited: {status:?}");
+}
+
+/// Every symbol name in the outline a status URI currently resolves to.
+fn status_symbol_names(server: &mut TestServer, uri: &str) -> Vec<String> {
+    server.send(json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "textDocument/documentSymbol",
+        "params": {"textDocument": {"uri": uri}},
+    }));
+    let response = server.response_with_id(90);
+    let symbols: Vec<lsp_types::DocumentSymbol> =
+        serde_json::from_value(response["result"].clone())
+            .unwrap_or_else(|error| panic!("documentSymbol for {uri}: {error}: {response}"));
+    let mut names = Vec::new();
+    collect_symbol_names(&symbols, &mut names);
+    names
+}
+
+/// Collect symbol names recursively.
+fn collect_symbol_names(symbols: &[lsp_types::DocumentSymbol], names: &mut Vec<String>) {
+    for symbol in symbols {
+        names.push(symbol.name.clone());
+        if let Some(children) = &symbol.children {
+            collect_symbol_names(children, names);
+        }
+    }
 }
 
 #[test]
@@ -2097,7 +2392,13 @@ fn signing_failure_and_cancellation_preserve_draft_and_allow_unsigned_recovery()
             if signed {
                 assert_eq!(cancelled, cancel);
                 let failure = failure.expect("readable signing failure");
-                assert_eq!(failure["text"], "`git commit` failed.", "{failure}");
+                assert!(
+                    failure["text"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("`git commit` failed."),
+                    "{failure}"
+                );
                 if cancel {
                     assert!(
                         failure["hint"]

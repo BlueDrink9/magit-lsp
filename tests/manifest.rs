@@ -188,6 +188,12 @@ fn contributed_vscode_payloads_are_canonical_server_commands() {
         .as_array()
         .expect("bindings");
     for binding in bindings {
+        if binding["command"] == "magit.open" {
+            // Open Status is a VSCode-layer convenience, not a server view
+            // binding, so it legitimately bypasses `magit.invoke`.
+            assert_eq!(binding["key"], "alt+x g");
+            continue;
+        }
         assert_eq!(binding["command"], "magit.invoke");
         let id = binding["args"]["command"].as_str().expect("canonical ID");
         assert!(

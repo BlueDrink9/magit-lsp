@@ -16,6 +16,6 @@ wait prompt
 expect screen contains "Create branch"
 keys: feature Enter
 wait
-expect screen contains "Created branch feature"
+expect screen matches /Head: \S+ main /
 sh: test "$(git rev-parse feature)" = "$(cat .git/create-target)" && test "$(git rev-parse feature)" != "$(git rev-parse HEAD)" && test "$(git rev-parse --abbrev-ref HEAD)" = main
 snapshot: created

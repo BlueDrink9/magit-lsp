@@ -87,6 +87,7 @@ fn needs_capability(effects: &[EffectKind]) -> String {
             EffectKind::EditDocument => "`workspace.applyEdit`",
             EffectKind::VisitFile => "`window.showDocument.support`",
             EffectKind::Clipboard => "none (Plain)",
+            EffectKind::OpenMergeTool => "`openMergeTool` (rich clients)",
         };
         if !parts.contains(&part) {
             parts.push(part);

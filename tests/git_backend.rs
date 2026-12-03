@@ -2068,3 +2068,176 @@ fn repo_fixture_rename_rejects_windows_reserved_file_names_before_git_runs() {
     // rename is planned; `build` (and every git invocation) never happens.
     let _ = RepoFixture::new().rename("f.txt", "bad*name.txt");
 }
+
+#[test]
+fn list_worktrees_reports_main_and_linked_worktrees_with_identity() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("initial", [("tracked.txt", TEN_LINES)])
+        .build();
+    // A space keeps the path on one porcelain line; the parser must take the
+    // rest of the line rather than the first whitespace-delimited token.
+    let linked_path = repo.root().join("linked worktree");
+    git(
+        tmp.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked_path.to_str().unwrap(),
+        ],
+    );
+
+    let main_head = git(tmp.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    let main_branch = git(tmp.path(), &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    let linked_head = git(&linked_path, &["rev-parse", "HEAD"]).trim().to_string();
+    let index_path = repo.git_dir().join("index");
+    let tracked_path = repo.root().join("tracked.txt");
+    let head_before = main_head.clone();
+    let index_before = std::fs::read(&index_path).unwrap();
+    let tracked_before = std::fs::read(&tracked_path).unwrap();
+
+    let entries = repo.list_worktrees().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].path.as_path(), repo.root());
+    assert_eq!(entries[0].head.as_deref(), Some(main_head.as_str()));
+    assert_eq!(entries[0].branch.as_deref(), Some(main_branch.as_str()));
+    assert!(!entries[0].bare);
+    assert_eq!(entries[0].locked, None);
+    assert_eq!(entries[1].path, linked_path);
+    assert_eq!(entries[1].head.as_deref(), Some(linked_head.as_str()));
+    assert_eq!(entries[1].branch.as_deref(), Some("linked"));
+    assert!(!entries[1].bare);
+    assert_eq!(entries[1].locked, None);
+
+    // Listing is read-only: HEAD, index and worktree bytes are unchanged.
+    assert_eq!(
+        git(tmp.path(), &["rev-parse", "HEAD"]).trim(),
+        head_before.as_str()
+    );
+    assert_eq!(std::fs::read(&index_path).unwrap(), index_before);
+    assert_eq!(std::fs::read(&tracked_path).unwrap(), tracked_before);
+
+    // A directory with no repository surfaces a readable error, not a panic.
+    let git_dir = repo.git_dir().to_path_buf();
+    let hidden_git_dir = git_dir.with_file_name(".git.magit-lsp-listing-test");
+    std::fs::rename(&git_dir, &hidden_git_dir).unwrap();
+    let error = repo
+        .list_worktrees()
+        .expect_err("listing outside a repository must fail");
+    std::fs::rename(&hidden_git_dir, &git_dir).unwrap();
+    assert!(
+        error.message.contains("not a git repository"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn list_worktrees_reports_detached_locked_and_bare_entries() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("initial", [("tracked.txt", TEN_LINES)])
+        .build();
+
+    let locked_with_reason = repo.root().join("locked-reason");
+    git(
+        tmp.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "locked-reason",
+            locked_with_reason.to_str().unwrap(),
+        ],
+    );
+    git(
+        tmp.path(),
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "fix the build",
+            locked_with_reason.to_str().unwrap(),
+        ],
+    );
+
+    let locked_without_reason = repo.root().join("locked-noreason");
+    git(
+        tmp.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "locked-noreason",
+            locked_without_reason.to_str().unwrap(),
+        ],
+    );
+    git(
+        tmp.path(),
+        &["worktree", "lock", locked_without_reason.to_str().unwrap()],
+    );
+
+    let detached_path = repo.root().join("detached-worktree");
+    git(
+        tmp.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached_path.to_str().unwrap(),
+        ],
+    );
+    git(
+        &detached_path,
+        &["commit", "-q", "--allow-empty", "-m", "detached commit"],
+    );
+    let detached_head = git(&detached_path, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+
+    let entries = repo.list_worktrees().unwrap();
+    assert_eq!(entries.len(), 4);
+    let by_path = |path: &Path| {
+        entries
+            .iter()
+            .find(|entry| entry.path.as_path() == path)
+            .unwrap_or_else(|| panic!("no worktree entry for {path:?}"))
+    };
+
+    assert!(by_path(repo.root()).branch.is_some());
+    let locked = by_path(&locked_with_reason);
+    assert_eq!(locked.branch.as_deref(), Some("locked-reason"));
+    assert_eq!(locked.locked.as_deref(), Some("fix the build"));
+    let no_reason = by_path(&locked_without_reason);
+    assert_eq!(no_reason.locked.as_deref(), Some(""));
+    let detached = by_path(&detached_path);
+    assert_eq!(detached.branch, None);
+    assert_eq!(detached.head.as_deref(), Some(detached_head.as_str()));
+    assert!(!detached.bare);
+
+    // A bare repository's main entry has no HEAD or branch.
+    let bare_dir = tempfile::tempdir().unwrap();
+    let bare = bare_dir.path().join("bare.git");
+    git(
+        bare_dir.path(),
+        &["init", "-q", "--bare", bare.to_str().unwrap()],
+    );
+    let linked = bare_dir.path().join("bare-linked");
+    git(&bare, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    git(&linked, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let bare_repo = GitRepo::open(&linked).unwrap();
+    let bare_entries = bare_repo.list_worktrees().unwrap();
+    assert_eq!(bare_entries.len(), 2);
+    let main = &bare_entries[0];
+    assert_eq!(main.path, git_compatible_absolute(&bare));
+    assert!(main.bare);
+    assert_eq!(main.head, None);
+    assert_eq!(main.branch, None);
+    assert_eq!(main.locked, None);
+    assert!(!bare_entries[1].bare);
+}

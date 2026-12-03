@@ -1,13 +1,14 @@
 use magit_lsp_test_support as common;
 
-use common::stdio::server_binary;
-use common::{git, write, TestSession, STATUS_VIEWPORT};
+use common::stdio::{server_binary, TestServer};
+use common::{git, write, RepoFixture, TestSession, STATUS_VIEWPORT};
 use magit_lsp::config::Profile;
 use magit_lsp::git::GitRepo;
 use magit_lsp::rebase_plan::PreparedRebase;
 use magit_lsp::rebase_sequence_editor::{command_for, SequenceEditorPolicy, PLAN_FILE_ENV};
 use magit_lsp::rebase_todo::TodoAction;
 use magit_lsp::rebase_todo_view::RebaseTodoView;
+use serde_json::{json, Value};
 use std::process::Command;
 use tempfile::TempDir;
 
@@ -142,6 +143,44 @@ fn repo() -> (TempDir, GitRepo, String) {
     (dir, repo, base)
 }
 
+/// A repository whose `base..HEAD` range contains one merge commit.
+fn merged_repo() -> (TempDir, GitRepo, String) {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+    git(dir.path(), &["config", "user.name", "Test"]);
+    git(dir.path(), &["config", "user.email", "test@example.com"]);
+    write(&dir.path().join("file"), "zero\n");
+    git(dir.path(), &["add", "file"]);
+    git(dir.path(), &["commit", "-m", "zero"]);
+    let base = git(dir.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    git(dir.path(), &["checkout", "-b", "side"]);
+    write(&dir.path().join("side"), "side\n");
+    git(dir.path(), &["add", "side"]);
+    git(dir.path(), &["commit", "-m", "side"]);
+    git(dir.path(), &["checkout", "main"]);
+    write(&dir.path().join("main"), "main\n");
+    git(dir.path(), &["add", "main"]);
+    git(dir.path(), &["commit", "-m", "main"]);
+    git(
+        dir.path(),
+        &["merge", "--no-ff", "side", "-m", "merge side"],
+    );
+    let repo = GitRepo::open(dir.path()).unwrap();
+    (dir, repo, base)
+}
+
+/// Poll a detached worker's repository result until `condition` holds.
+fn wait_for_repository(condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the detached rebase worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 fn state(dir: &std::path::Path) -> (String, String, Vec<u8>, Vec<u8>, String, String, bool) {
     (
         git(dir, &["rev-parse", "HEAD"]),
@@ -154,11 +193,101 @@ fn state(dir: &std::path::Path) -> (String, String, Vec<u8>, Vec<u8>, String, St
     )
 }
 
+/// Open a tall status view and acknowledge its fresh render.
+fn open_status_view(server: &mut TestServer, id: i64, path: &std::path::Path) -> (String, u64) {
+    server.send(
+        json!({"jsonrpc":"2.0","id":id,"method":"view/open","params":{
+        "kind":"status","args":{"repo_path": path.to_string_lossy()},
+        "viewport":{"cols":100,"rows":60}}}),
+    );
+    let opened = server.response_with_id(id);
+    let view_id = opened["result"]["id"]
+        .as_str()
+        .expect("view id")
+        .to_string();
+    let render = server.recv();
+    assert_eq!(render["method"], json!("view/render"), "{render}");
+    let keymap = server.recv();
+    assert_eq!(keymap["method"], json!("view/keymap"), "{keymap}");
+    let ready = server.wait_for_view_render_after(
+        &view_id,
+        render["params"]["version"]
+            .as_u64()
+            .expect("initial render version"),
+    );
+    let version = ready["params"]["version"]
+        .as_u64()
+        .expect("ready render version");
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{
+        "viewId":view_id,"version":version}}));
+    (view_id, version)
+}
+
+/// Acknowledge a view the server pushed and return its rendered text lines.
+fn open_pushed_view(server: &mut TestServer, view: &str) -> Vec<String> {
+    let mut render = false;
+    let mut keymap = false;
+    let mut version = None;
+    let mut text = Vec::new();
+    while !render || !keymap {
+        let message = server.recv();
+        if message["params"]["viewId"] == view {
+            if message["method"] == "view/render" {
+                render = true;
+                version = message["params"]["version"].as_u64();
+                text = message["params"]["text"]
+                    .as_array()
+                    .map(|lines| {
+                        lines
+                            .iter()
+                            .filter_map(|line| line.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            keymap |= message["method"] == "view/keymap";
+        }
+    }
+    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{
+        "viewId":view,"version":version.unwrap()}}));
+    text
+}
+
+/// Press one key at `line` in `view` and return the response.
+fn press_key(
+    server: &mut TestServer,
+    id: i64,
+    view: &str,
+    version: u64,
+    key: &str,
+    line: u64,
+) -> Value {
+    server.send(
+        json!({"jsonrpc":"2.0","id":id,"method":"view/key","params":{
+        "viewId":view,"version":version,"key":key,"editorMode":"normal",
+        "cursor":{"line":line,"column":0}}}),
+    );
+    server.response_with_id(id)
+}
+
+/// The id of the view a response pushed when it acted.
+fn pushed_view(response: &Value) -> String {
+    response["result"]["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["type"] == "pushView")
+        .expect("pushView")["descriptor"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[test]
 fn exclusive_base_plan_has_full_oid_membership_and_discard_is_read_only() {
     let (dir, repo, base) = repo();
     let before = state(dir.path());
-    let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     assert_eq!(plan.entries().len(), 3);
     assert!(plan.entries().iter().all(|entry| entry.oid.len() == 40));
     let chosen = plan.entries()[1].oid.clone();
@@ -175,21 +304,15 @@ fn prepared_message_actions_refuse_before_launch_without_mutation() {
     let (dir, repo, base) = repo();
     let baseline = state(dir.path());
     for action in [TodoAction::Reword, TodoAction::Squash] {
-        let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+        let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
         let chosen = plan.entries()[1].oid.clone();
         plan.set_action(&chosen, action).unwrap();
         let entries = plan.entries().to_vec();
-        assert!(plan
-            .validate_launch(&repo)
-            .unwrap_err()
-            .to_string()
-            .contains("prepared rebase message editing is not supported yet"));
+        plan.validate_launch(&repo).unwrap();
         let error = plan
-            .launch_outcome(&repo, server_binary().as_path())
+            .launch_outcome(&repo, server_binary().as_path(), &[])
             .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("prepared rebase message editing is not supported yet"));
+        assert!(error.to_string().contains("managed commit-message editor"));
         assert_eq!(plan.entries(), entries);
         assert_eq!(state(dir.path()), baseline);
     }
@@ -198,7 +321,7 @@ fn prepared_message_actions_refuse_before_launch_without_mutation() {
 #[test]
 fn prepared_plan_rejected_edits_preserve_complete_entries() {
     let (_dir, repo, base) = repo();
-    let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     let ids = plan
         .entries()
         .iter()
@@ -240,7 +363,7 @@ fn launch_uses_edited_order_and_drop_despite_autosquash_config() {
     }
     let repo = GitRepo::open(dir.path()).unwrap();
     git(dir.path(), &["config", "rebase.autoSquash", "true"]);
-    let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     let oids = plan
         .entries()
         .iter()
@@ -273,7 +396,7 @@ fn prepared_plan_refuses_same_oid_branch_switch_and_detach() {
     magit_lsp_test_support::cargo_server_binary!();
     for detach in [false, true] {
         let (dir, repo, base) = repo();
-        let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+        let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
         let oid = plan.entries()[1].oid.clone();
         plan.set_action(&oid, TodoAction::Drop).unwrap();
         let head = git(dir.path(), &["rev-parse", "HEAD"]);
@@ -293,6 +416,10 @@ fn prepared_plan_refuses_same_oid_branch_switch_and_detach() {
 }
 
 fn conflicting_plan() -> (TempDir, GitRepo, String, PreparedRebase) {
+    conflicting_plan_with(&[])
+}
+
+fn conflicting_plan_with(arguments: &[String]) -> (TempDir, GitRepo, String, PreparedRebase) {
     let dir = TempDir::new().unwrap();
     git(dir.path(), &["init", "-b", "main"]);
     git(dir.path(), &["config", "user.name", "Test"]);
@@ -306,7 +433,7 @@ fn conflicting_plan() -> (TempDir, GitRepo, String, PreparedRebase) {
         git(dir.path(), &["commit", "-am", message]);
     }
     let repo = GitRepo::open(dir.path()).unwrap();
-    let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let mut plan = PreparedRebase::prepare(&repo, &base, arguments).unwrap();
     let entries = plan
         .entries()
         .iter()
@@ -387,7 +514,7 @@ fn intentional_edit_pause_abort_restores_original_repository() {
 fn prepared_todo_view_edits_in_memory_and_cannot_save_paused_file() {
     let (dir, repo, base) = repo();
     let before = state(dir.path());
-    let plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     let membership = plan
         .entries()
         .iter()
@@ -429,7 +556,7 @@ fn prepared_todo_view_edits_in_memory_and_cannot_save_paused_file() {
 #[test]
 fn interactive_rebase_confirmation_opens_prepared_rows_for_selected_base() {
     let (dir, repo, base) = repo();
-    let expected = PreparedRebase::prepare(&repo, &base)
+    let expected = PreparedRebase::prepare(&repo, &base, &[])
         .unwrap()
         .entries()
         .iter()
@@ -638,8 +765,8 @@ fn initial_rebase_preparation_failure_keeps_caller_usable() {
 fn invalid_and_stale_inputs_fail_without_losing_plan_or_writing_repository() {
     magit_lsp_test_support::cargo_server_binary!();
     let (dir, repo, base) = repo();
-    assert!(PreparedRebase::prepare(&repo, "not-a-revision").is_err());
-    let mut head_plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    assert!(PreparedRebase::prepare(&repo, "not-a-revision", &[]).is_err());
+    let mut head_plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     let head_edit = head_plan.entries()[0].oid.clone();
     head_plan.set_action(&head_edit, TodoAction::Edit).unwrap();
     write(&dir.path().join("file"), "head-change\n");
@@ -660,7 +787,7 @@ fn invalid_and_stale_inputs_fail_without_losing_plan_or_writing_repository() {
     assert_eq!(head_plan.entries(), head_instructions);
     assert_eq!(state(dir.path()), stale_state);
     git(dir.path(), &["reset", "--hard", "HEAD~1"]);
-    let mut plan = PreparedRebase::prepare(&repo, &base).unwrap();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &[]).unwrap();
     let chosen = plan.entries()[0].oid.clone();
     plan.set_action(&chosen, TodoAction::Edit).unwrap();
     write(&dir.path().join("file"), "external\n");
@@ -682,7 +809,7 @@ fn invalid_and_stale_inputs_fail_without_losing_plan_or_writing_repository() {
 fn merge_base_and_active_operation_are_rejected_readably() {
     let (dir, repo, _) = repo();
     let head = git(dir.path(), &["rev-parse", "HEAD"]).trim().to_owned();
-    assert!(PreparedRebase::prepare(&repo, &head)
+    assert!(PreparedRebase::prepare(&repo, &head, &[])
         .unwrap_err()
         .to_string()
         .contains("no commits"));
@@ -697,7 +824,7 @@ fn merge_base_and_active_operation_are_rejected_readably() {
         "rebase fixture: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(PreparedRebase::prepare(&repo, "HEAD~1")
+    assert!(PreparedRebase::prepare(&repo, "HEAD~1", &[])
         .unwrap_err()
         .to_string()
         .contains("operation"));
@@ -714,8 +841,516 @@ fn nonlinear_replay_range_is_rejected() {
     git(dir.path(), &["commit", "-m", "side"]);
     git(dir.path(), &["checkout", "main"]);
     git(dir.path(), &["merge", "--no-ff", "side", "-m", "merge"]);
-    assert!(PreparedRebase::prepare(&repo, &base)
+    assert!(PreparedRebase::prepare(&repo, &base, &[])
         .unwrap_err()
         .to_string()
         .contains("linear"));
+}
+
+#[test]
+fn prepared_merge_plan_accepts_topology_edits_and_rejects_identity_changes() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let flags = vec!["--rebase-merges".to_string()];
+    let (dir, repo, base) = merged_repo();
+    let merge = git(
+        dir.path(),
+        &["rev-list", "--merges", &format!("{base}..HEAD")],
+    )
+    .trim()
+    .to_owned();
+    let independent = PreparedRebase::prepare(&repo, &base, &flags)
+        .unwrap()
+        .entries()
+        .iter()
+        .filter(|entry| entry.oid != merge)
+        .map(|entry| entry.oid.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(independent.len(), 2);
+
+    // Reordering commits around the merge keeps its identity and topology.
+    let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
+    plan.move_before(&independent[1], Some(&independent[0]))
+        .unwrap();
+    plan.validate_launch(&repo).unwrap();
+    plan.launch(&repo, server_binary().as_path()).unwrap();
+    assert_eq!(
+        git(
+            dir.path(),
+            &["rev-list", "--count", "--merges", &format!("{base}..HEAD")]
+        )
+        .trim(),
+        "1"
+    );
+    assert!(git(
+        dir.path(),
+        &["log", "--merges", "--format=%s", &format!("{base}..HEAD")]
+    )
+    .contains("merge side"));
+
+    // A merge identity cannot be dropped, retargeted or reordered past a parent.
+    let (dir, repo, base) = merged_repo();
+    let merge = git(
+        dir.path(),
+        &["rev-list", "--merges", &format!("{base}..HEAD")],
+    )
+    .trim()
+    .to_owned();
+    let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
+    let before = plan.entries().to_vec();
+    for action in [TodoAction::Drop, TodoAction::Edit] {
+        assert!(plan.set_action(&merge, action).is_err());
+        assert_eq!(plan.entries(), before);
+    }
+    let first = plan.entries()[0].oid.clone();
+    plan.move_before(&merge, Some(&first)).unwrap();
+    assert!(plan
+        .validate_launch(&repo)
+        .unwrap_err()
+        .to_string()
+        .contains("merge parent ordering"));
+    assert_eq!(dir.path().join(".git/rebase-merge").exists(), false);
+}
+
+#[test]
+fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _) = RepoFixture::new()
+        .commit("base", [("base", "base\n")])
+        .commit("one", [("one", "1\n")])
+        .commit("two", [("two", "2\n")])
+        .commit("three", [("three", "3\n")])
+        .build();
+    let base = tmp.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+    let mut server = TestServer::spawn(&[]);
+    assert!(server.initialize_rich(json!({}))["error"].is_null());
+    let (status, status_version) = open_status_view(&mut server, 2, tmp.path());
+
+    // Toggle the rebase menu's --signoff switch, then pick the interactive action.
+    let menu = pushed_view(&press_key(&mut server, 3, &status, status_version, "r", 0));
+    let menu_text = open_pushed_view(&mut server, &menu);
+    if menu_text
+        .iter()
+        .any(|line| line.contains("arguments hidden"))
+    {
+        press_key(&mut server, 4, &menu, 1, "-", 0);
+    }
+    press_key(&mut server, 5, &menu, 1, "-", 0);
+    press_key(&mut server, 6, &menu, 1, "s", 0);
+    let selected = press_key(&mut server, 7, &menu, 1, "i", 0);
+    let selector = pushed_view(&selected);
+    open_pushed_view(&mut server, &selector);
+
+    // Pick the exclusive base by its server-owned object id.
+    let mut base_line = None;
+    for line in 0..200 {
+        let id = 100 + line as i64;
+        server.send(
+            json!({"jsonrpc":"2.0","id":id,"method":"view/invoke","params":{
+            "viewId":selector,"command":"common.copy-value","version":1,
+            "cursor":{"line":line,"column":0}}}),
+        );
+        let copied = server.response_with_id(id);
+        if copied["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["type"] == "clipboard" && effect["text"] == base)
+        {
+            base_line = Some(line);
+            break;
+        }
+    }
+    let base_line = base_line.expect("server-owned base identity");
+    server.send(
+        json!({"jsonrpc":"2.0","id":400,"method":"view/invoke","params":{
+        "viewId":selector,"command":"common.confirm","version":1,
+        "cursor":{"line":base_line,"column":0}}}),
+    );
+    let confirmed = server.response_with_id(400);
+    let todo = pushed_view(&confirmed);
+    open_pushed_view(&mut server, &todo);
+
+    // Edit the plan (drop the last commit) and submit it.
+    press_key(&mut server, 500, &todo, 1, "d", 2);
+    let submitted = press_key(&mut server, 501, &todo, 1, "ctrl+s", 0);
+    let effects = submitted["result"]["effects"].as_array().unwrap();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect["type"] == "popView" && effect["viewId"] == todo),
+        "{submitted}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect["type"] == "focusView" && effect["viewId"] == status),
+        "{submitted}"
+    );
+    wait_for_repository(|| {
+        tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]) == "one\ntwo\n"
+    });
+    assert_eq!(
+        tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]),
+        "one\ntwo\n"
+    );
+    let bodies = tmp.git(&["log", "--format=%B", &format!("{base}..HEAD")]);
+    assert_eq!(
+        bodies
+            .matches("Signed-off-by: Test User <test@example.com>")
+            .count(),
+        2,
+        "the menu-selected --signoff never reached git rebase: {bodies}"
+    );
+    assert!(!tmp.path().join(".git/rebase-merge").exists());
+    server.shutdown_and_exit();
+    assert!(server.finish(std::time::Duration::from_secs(10)).success());
+}
+
+#[test]
+fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let (tmp, _repo, base) = merged_repo();
+    // Keep the trace outside the worktree so the status view does not refresh
+    // (and invalidate the menu origin) as the trace file grows.
+    let trace_dir = TempDir::new().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    let mut server = TestServer::spawn(&[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
+    assert!(server.initialize_rich(json!({}))["error"].is_null());
+    let (status, status_version) = open_status_view(&mut server, 2, tmp.path());
+
+    // Toggle the rebase menu's --rebase-merges switch, then pick the interactive action.
+    let menu = pushed_view(&press_key(&mut server, 3, &status, status_version, "r", 0));
+    let menu_text = open_pushed_view(&mut server, &menu);
+    if menu_text
+        .iter()
+        .any(|line| line.contains("arguments hidden"))
+    {
+        press_key(&mut server, 4, &menu, 1, "-", 0);
+    }
+    press_key(&mut server, 5, &menu, 1, "-", 0);
+    press_key(&mut server, 6, &menu, 1, "r", 0);
+    let selected = press_key(&mut server, 7, &menu, 1, "i", 0);
+    assert!(
+        selected["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|effect| effect["type"] != "message"),
+        "-r warned instead of opening a base selector: {selected}"
+    );
+    let selector = pushed_view(&selected);
+    open_pushed_view(&mut server, &selector);
+
+    // Pick the exclusive base by its server-owned object id.
+    let mut base_line = None;
+    for line in 0..200 {
+        let id = 100 + line as i64;
+        server.send(
+            json!({"jsonrpc":"2.0","id":id,"method":"view/invoke","params":{
+            "viewId":selector,"command":"common.copy-value","version":1,
+            "cursor":{"line":line,"column":0}}}),
+        );
+        let copied = server.response_with_id(id);
+        if copied["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["type"] == "clipboard" && effect["text"] == base)
+        {
+            base_line = Some(line);
+            break;
+        }
+    }
+    let base_line = base_line.expect("server-owned base identity");
+    server.send(
+        json!({"jsonrpc":"2.0","id":400,"method":"view/invoke","params":{
+        "viewId":selector,"command":"common.confirm","version":1,
+        "cursor":{"line":base_line,"column":0}}}),
+    );
+    let confirmed = server.response_with_id(400);
+    let todo = pushed_view(&confirmed);
+    open_pushed_view(&mut server, &todo);
+
+    let submitted = press_key(&mut server, 500, &todo, 1, "ctrl+s", 0);
+    assert!(
+        submitted["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|effect| effect["type"] != "message"),
+        "launch reported an error: {submitted}"
+    );
+    let rebase_merges_ran = |events: &str| {
+        events.lines().any(|line| {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                return false;
+            };
+            event["event"] == "start"
+                && event["argv"].as_array().is_some_and(|argv| {
+                    argv.iter().any(|arg| arg == "rebase")
+                        && argv.iter().any(|arg| arg == "--rebase-merges")
+                })
+        })
+    };
+    wait_for_repository(|| {
+        std::fs::read_to_string(&trace)
+            .map(|events| rebase_merges_ran(&events))
+            .unwrap_or(false)
+    });
+    assert_eq!(
+        git(
+            tmp.path(),
+            &["rev-list", "--count", "--merges", &format!("{base}..HEAD")]
+        )
+        .trim(),
+        "1"
+    );
+    server.shutdown_and_exit();
+    assert!(server.finish(std::time::Duration::from_secs(10)).success());
+
+    let events = std::fs::read_to_string(&trace).unwrap();
+    assert!(
+        rebase_merges_ran(&events),
+        "--rebase-merges never reached git rebase: {events}"
+    );
+}
+
+#[test]
+fn prepared_flags_keep_message_edit_refusal_and_conflict_abort_routing() {
+    magit_lsp_test_support::cargo_server_binary!();
+    let flags = vec!["--signoff".to_string()];
+
+    // Message editing stays refused before any launch, with the repository untouched.
+    let (dir, repo, base) = repo();
+    let baseline = state(dir.path());
+    let mut plan = PreparedRebase::prepare(&repo, &base, &flags).unwrap();
+    let chosen = plan.entries()[1].oid.clone();
+    plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    plan.validate_launch(&repo).unwrap();
+    let error = plan
+        .launch_outcome(&repo, server_binary().as_path(), &[])
+        .unwrap_err();
+    assert!(error.to_string().contains("managed commit-message editor"));
+    assert_eq!(state(dir.path()), baseline);
+
+    // A conflicted launch still pauses for the existing abort path.
+    let (dir, repo, _base, plan) = conflicting_plan_with(&flags);
+    let baseline = state(dir.path());
+    assert!(plan.launch(&repo, server_binary().as_path()).is_err());
+    assert!(repo.rebase_state().unwrap().unwrap().conflicted);
+    repo.rebase_abort().unwrap();
+    assert_eq!(state(dir.path()), baseline);
+    assert_eq!(repo.rebase_state().unwrap(), None);
+}
+
+#[test]
+fn unsafe_rebase_menu_flags_warn_and_leave_the_repository_untouched() {
+    for (key, flag) in [("p", "--preserve-merges"), ("A", "--autosquash")] {
+        let (dir, _repo, _base) = repo();
+        let before = state(dir.path());
+        let mut test = TestSession::new(dir.path().to_string_lossy(), Profile::Standard);
+        test.open_status_view(STATUS_VIEWPORT);
+        test.press("r");
+        if test
+            .text()
+            .iter()
+            .any(|line| line.contains("arguments hidden"))
+        {
+            test.press("-");
+        }
+        test.press("-");
+        test.press(key);
+        let refused = test.press("i");
+        let texts = common::message_texts(&refused.effects);
+        assert!(
+            texts.iter().any(|text| text.contains(flag)),
+            "{key} did not warn naming {flag}: {texts:?}"
+        );
+        assert!(
+            !matches!(
+                test.session.views().get(test.view_id()).unwrap().kind(),
+                magit_lsp::view::ViewKind::Log
+            ),
+            "{key} opened a base selection"
+        );
+        assert!(
+            refused
+                .effects
+                .iter()
+                .all(|effect| !matches!(effect, magit_lsp::protocol::Effect::PushView { .. })),
+            "{key} launched something: {:?}",
+            refused.effects
+        );
+        assert_eq!(state(dir.path()), before, "{key} touched the repository");
+    }
+
+    // The --exec option value is refused the same way.
+    let (dir, _repo, _base) = repo();
+    let before = state(dir.path());
+    let mut test = TestSession::new(dir.path().to_string_lossy(), Profile::Standard);
+    test.open_status_view(STATUS_VIEWPORT);
+    test.press("r");
+    if test
+        .text()
+        .iter()
+        .any(|line| line.contains("arguments hidden"))
+    {
+        test.press("-");
+    }
+    test.ui().reply_text(Some("echo hi".to_string()));
+    test.press("=");
+    test.press_ui("x");
+    let refused = test.press("i");
+    let texts = common::message_texts(&refused.effects);
+    assert!(
+        texts.iter().any(|text| text.contains("--exec")),
+        "the exec option did not warn naming --exec: {texts:?}"
+    );
+    assert_eq!(state(dir.path()), before, "--exec touched the repository");
+}
+
+/// The exact prepared entries as `(action, oid, subject)` tuples.
+fn intended(plan: &PreparedRebase) -> Vec<(TodoAction, String, String)> {
+    plan.entries()
+        .iter()
+        .map(|entry| (entry.action, entry.oid.clone(), entry.subject.clone()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_reword_edits_through_registered_message_bridge_and_cancel_restores_state() {
+    magit_lsp_test_support::cargo_server_binary!();
+    use magit_lsp::editor::{registry, start_listener, Reply};
+    use magit_lsp::protocol::{DraftFinishReason, Effect};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    let (effects_tx, effects_rx) = mpsc::channel();
+    let socket = start_listener(
+        Arc::new(move |effects| {
+            let _ = effects_tx.send(effects);
+        }),
+        Arc::new(|_| None),
+    )
+    .expect("editor bridge listener");
+
+    // A confirmed reword message reaches Git through a registered scope draft.
+    let (dir, first_repo, base) = repo();
+    let mut plan = PreparedRebase::prepare(&first_repo, &base, &[]).unwrap();
+    let chosen = plan.entries()[1].oid.clone();
+    plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    let intended_entries = intended(&plan);
+    let operation = magit_lsp::git::RepositoryOperation::PreparedRebase(Box::new(plan.clone()));
+    let owner = "prepared-reword-confirm";
+    let scope = Arc::new(
+        registry()
+            .scope(dir.path().to_str().unwrap(), owner)
+            .unwrap(),
+    );
+    let worker_scope = scope.clone();
+    let repo_path = dir.path().to_string_lossy().into_owned();
+    let worker = std::thread::spawn(move || {
+        magit_lsp::editor::execute_operation_scoped(
+            &repo_path,
+            "",
+            socket,
+            &operation,
+            &server_binary(),
+            Some(&worker_scope),
+        )
+        .unwrap()
+    });
+    let effects = effects_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let (run, uri) = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::EditDocument { run_id, uri, .. } => Some((run_id, uri)),
+            _ => None,
+        })
+        .expect("prepared reword message edit");
+    registry()
+        .apply(owner, &run, &uri, |draft, context| {
+            let text = draft.live().unwrap().text().to_string();
+            draft.did_open(context, 1, text.as_bytes())?;
+            draft.did_change(context, 2, b"rewritten subject\n")?;
+            // Stale versions and rejected acknowledgements keep the live text.
+            assert!(draft.did_change(context, 2, b"stale\n").is_err());
+            assert!(draft
+                .finish(context, 1, DraftFinishReason::Confirm)
+                .is_err());
+            assert_eq!(draft.live().unwrap().text(), "rewritten subject\n");
+            // Detached transport retains the same text and ownership.
+            draft.did_close(context)?;
+            assert_eq!(draft.live().unwrap().text(), "rewritten subject\n");
+            draft.did_open(context, 2, b"rewritten subject\n")?;
+            draft.finish(context, 2, DraftFinishReason::Confirm)?;
+            Ok(())
+        })
+        .unwrap();
+    match worker.join().unwrap() {
+        magit_lsp::git::RepositoryOperationOutcome::PreparedRebase(Ok(())) => {}
+        outcome => panic!("unexpected prepared reword outcome: {outcome:?}"),
+    }
+    assert_eq!(intended(&plan), intended_entries, "plan entries changed");
+    assert_eq!(
+        git(
+            dir.path(),
+            &["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]
+        ),
+        "one\nrewritten subject\nthree\n"
+    );
+    assert_eq!(git(dir.path(), &["show", "HEAD~1:file"]), "two\n");
+    drop(scope);
+
+    // Cancelling the correlated draft leaves the intended plan intact, and the
+    // paused rebase aborts back to the captured repository state.
+    let (dir, second_repo, base) = repo();
+    let mut plan = PreparedRebase::prepare(&second_repo, &base, &[]).unwrap();
+    let chosen = plan.entries()[1].oid.clone();
+    plan.set_action(&chosen, TodoAction::Reword).unwrap();
+    let intended_entries = intended(&plan);
+    let baseline = state(dir.path());
+    let operation = magit_lsp::git::RepositoryOperation::PreparedRebase(Box::new(plan.clone()));
+    let owner = "prepared-reword-cancel";
+    let scope = Arc::new(
+        registry()
+            .scope(dir.path().to_str().unwrap(), owner)
+            .unwrap(),
+    );
+    let worker_scope = scope.clone();
+    let repo_path = dir.path().to_string_lossy().into_owned();
+    let worker = std::thread::spawn(move || {
+        magit_lsp::editor::execute_operation_scoped(
+            &repo_path,
+            "",
+            socket,
+            &operation,
+            &server_binary(),
+            Some(&worker_scope),
+        )
+        .unwrap()
+    });
+    let effects = effects_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let run = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::EditDocument { run_id, .. } => Some(run_id),
+            _ => None,
+        })
+        .expect("prepared reword cancel edit");
+    assert!(
+        registry().resolve(&run, Reply::Abort),
+        "the correlated draft abort resolved the run"
+    );
+    match worker.join().unwrap() {
+        magit_lsp::git::RepositoryOperationOutcome::PreparedRebase(Err(_)) => {}
+        outcome => panic!("unexpected cancelled prepared reword outcome: {outcome:?}"),
+    }
+    assert_eq!(intended(&plan), intended_entries, "cancelled plan changed");
+    if second_repo.rebase_state().unwrap().is_some() {
+        second_repo.rebase_abort().unwrap();
+    }
+    assert_eq!(state(dir.path()), baseline);
+    assert_eq!(second_repo.rebase_state().unwrap(), None);
 }

@@ -10,15 +10,23 @@ Initialize selects Plain when `capabilities.experimental.magit` is absent. A dec
 | Method | Params | Returns |
 | --- | --- | --- |
 | `initialize` | `clientInfo`; rich clients declare `capabilities.experimental.magit` with `v` and optional `minimumVersion`. Absence selects Plain. `profile?` remains in initializationOptions. | server capabilities, including `experimental.magit.protocolVersion` |
-| `view/open` | `{kind, args?, placement?, viewport}`. `status` needs `args.repo_path`; `log` takes log options; `revision` `{oid}`; `diff` `{from, to}` with optional `operator` (`..` default, `...` allowed); `refs` and `reflog` take no args; `line-history` `{path, start, end}`; `file-at-revision` `{revision, path}` | `ViewDescriptor` |
+| `view/open` | `{kind, args?, placement?, viewport}`. `status` needs `args.repo_path`; `log` takes log options; `revision` `{oid}`; `diff` `{from, to}` with optional `operator` (`..` default, `...` allowed); `refs` and `reflog` take no args; `line-history` `{path, start, end}`; `file-at-revision` `{revision, path}`; `blame` `{path}` with optional `{revision}` | `ViewDescriptor` |
 | `view/close` | `{viewId}` | — |
 | `view/key` | `{viewId, version, key, editorMode, cursor: {line, column}, selection?: {startLine, endLine}}` | `{effects: [...]}` |
 | `view/invoke` | `{viewId, version?, command, args?, cursor?, selection?}` | `{effects: [...]}` |
 | `view/rendered` (notification) | `{viewId, version}` | — |
 | `view/resync` | `{viewId}` | full render |
+| `magit/lineTints` | `{textDocument: {uri}}` | `[{line, kind}]`, `kind` being `"added"` or `"removed"`, or `null` |
 | `view/resize` (notification) | `{viewId, cols, rows}` | — |
 | `view/setMode` | `{viewId, mode: "interactive"/"text"}` | `{effects}` |
 | `view/promptRespond` | `{promptId, cancelled, value?}` | — |
+
+`magit/lineTints` is the whole-line tint channel: it resolves its document like
+the standard positional reads below and returns one `{line, kind}` entry for
+each rendered line the server tree marks as an added (`+`) or removed (`-`)
+diff line. Context, header and other lines have no entry. The server derives
+each entry from the tree's added/removed diff tokens, never from the rendered
+text, so an empty array means a view with no diff lines.
 
 Standard positional reads (`documentSymbol`, `definition`, `documentLink`,
 `foldingRange`, semantic tokens) resolve against the last acknowledged tree, or
@@ -86,9 +94,15 @@ and declaring basic modifier fidelity does not change replay capability.
 
 Current shared Rich/Plain providers are document symbols, definition, document
 links (no resolve), hover on commit hashes and refs, folding ranges, full
-semantic tokens, code actions, and the
+semantic tokens, `textDocument/inlayHint` for real file buffers, code actions, and the
 `magit.command` execute command; document synchronization is also advertised.
 There are no completion, references, rename, or diagnostics providers.
+`textDocument/inlayHint` resolves a real `file:` URI to its repository and
+worktree-relative path and returns one hint at each blamed line's end, labeled
+with that line's short hash and author (from `git blame --porcelain` at the
+worktree file). A URI outside any repository yields `null`, and an untracked or
+unknown path yields an empty list; neither is a request error. Code lens is not
+advertised.
 Plain code actions/commands dispatch semantic actions over standard LSP; they
 are current behavior, not future targets. Plain completion candidates, Git
 discovery, mutation validation, commit-file paths, and helper lifecycle remain

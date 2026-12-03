@@ -147,6 +147,13 @@ A user-facing consequence of a request.
 | `uri` | string | required |  |
 | `version` | integer | required |  |
 
+**`openMergeTool`** — Open the client's native merge tool for the unresolved paths of the merge in progress. `paths` are repository-relative unmerged paths.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `paths` | string[] | required |  |
+| `type` | string | required | Literal `"openMergeTool"` |
+
 ##### `Menu` (`menu.json`)
 
 A menu: its definition plus the current switch/option state.

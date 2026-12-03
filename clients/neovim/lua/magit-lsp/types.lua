@@ -108,6 +108,7 @@
 ---| Effect.Root.Variant7
 ---| Effect.Root.Variant8
 ---| Effect.Root.Variant9
+---| Effect.Root.Variant10
 
 --- How an editor-bridge document is edited.
 --- Exactly one of the alternative shapes applies.
@@ -131,6 +132,12 @@
 ---@field level Effect.MessageLevel
 ---@field text string
 ---@field type "message"
+
+--- Open the client's native merge tool for the unresolved paths of the
+--- merge in progress. `paths` are repository-relative unmerged paths.
+---@class Effect.Root.Variant10
+---@field paths string[]
+---@field type "openMergeTool"
 
 --- The key is not bound here; perform its normal editor behaviour.
 ---@class Effect.Root.Variant2
@@ -489,6 +496,7 @@
 ---| ViewInvokeResponse.Effect.Variant7
 ---| ViewInvokeResponse.Effect.Variant8
 ---| ViewInvokeResponse.Effect.Variant9
+---| ViewInvokeResponse.Effect.Variant10
 
 --- Show a notification; `hint` and `detail` are optional extras.
 ---@class ViewInvokeResponse.Effect.Variant1
@@ -497,6 +505,12 @@
 ---@field level ViewInvokeResponse.MessageLevel
 ---@field text string
 ---@field type "message"
+
+--- Open the client's native merge tool for the unresolved paths of the
+--- merge in progress. `paths` are repository-relative unmerged paths.
+---@class ViewInvokeResponse.Effect.Variant10
+---@field paths string[]
+---@field type "openMergeTool"
 
 --- The key is not bound here; perform its normal editor behaviour.
 ---@class ViewInvokeResponse.Effect.Variant2
@@ -650,6 +664,7 @@
 ---| ViewEffectsParams.Effect.Variant7
 ---| ViewEffectsParams.Effect.Variant8
 ---| ViewEffectsParams.Effect.Variant9
+---| ViewEffectsParams.Effect.Variant10
 
 --- Show a notification; `hint` and `detail` are optional extras.
 ---@class ViewEffectsParams.Effect.Variant1
@@ -658,6 +673,12 @@
 ---@field level ViewEffectsParams.MessageLevel
 ---@field text string
 ---@field type "message"
+
+--- Open the client's native merge tool for the unresolved paths of the
+--- merge in progress. `paths` are repository-relative unmerged paths.
+---@class ViewEffectsParams.Effect.Variant10
+---@field paths string[]
+---@field type "openMergeTool"
 
 --- The key is not bound here; perform its normal editor behaviour.
 ---@class ViewEffectsParams.Effect.Variant2

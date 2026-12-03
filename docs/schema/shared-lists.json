@@ -3,7 +3,8 @@
   "optionalEffects": [
     "visitFile",
     "clipboard",
-    "editDocument"
+    "editDocument",
+    "openMergeTool"
   ],
   "optionalPromptKinds": [
     "confirm",

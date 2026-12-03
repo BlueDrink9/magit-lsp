@@ -282,7 +282,56 @@ pub struct Tree {
     pub links: Vec<Link>,
 }
 
+/// Which side of a diff a whole-line tint marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LineTintKind {
+    /// An added (`+`) diff line.
+    Added,
+    /// A removed (`-`) diff line.
+    Removed,
+}
+
+/// A whole-line background hint for one rendered line, identity-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineTint {
+    /// Zero-based index into `Tree::lines`.
+    pub line: usize,
+    /// The diff side the line belongs to.
+    pub kind: LineTintKind,
+}
+
 impl Tree {
+    /// Whole-line tints for the added and removed diff lines of this tree.
+    ///
+    /// A tint is derived from a diff token that covers its entire rendered
+    /// line, prefix included, so partially spanning `added`/`removed` tokens
+    /// (menu switch flags) never tint a line. Context, header and other lines
+    /// carry no such token and therefore no tint.
+    pub fn line_tints(&self) -> Vec<LineTint> {
+        let mut tints: Vec<LineTint> = self
+            .tokens
+            .iter()
+            .filter(|token| token.start == 0)
+            .filter_map(|token| {
+                let kind = match token.token_type.as_str() {
+                    "added" => LineTintKind::Added,
+                    "removed" => LineTintKind::Removed,
+                    _ => return None,
+                };
+                let text = self.lines.get(token.line)?;
+                (token.length == text.len()).then_some(LineTint {
+                    line: token.line,
+                    kind,
+                })
+            })
+            .collect();
+        tints.sort_by_key(|tint| tint.line);
+        tints.dedup_by_key(|tint| tint.line);
+        tints
+    }
+
     /// Append the structured Plain key-policy status row before serialization.
     pub fn append_plain_key_policy(&mut self, enabled: bool, source: &str) {
         let id = "plain-keys-policy".to_owned();

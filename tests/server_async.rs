@@ -2768,6 +2768,9 @@ fn prepared_rebase_submit_through_real_server_keys_restores_caller() {
             .any(|effect| effect["type"] == "focusView" && effect["viewId"] == status),
         "{submitted}"
     );
+    // Dispatch only pops the todo; the detached worker completes the rebase and
+    // reports it through `view/effects` before the repository has its new state.
+    wait_for_effects_message(&mut server, |text| text == "Rebase completed");
     assert_eq!(
         tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]),
         "two\none\n"
@@ -3764,7 +3767,7 @@ fn instant_squash_registered_editor_abort_retains_marker_and_releases_worker() {
 }
 
 #[test]
-fn prepared_rebase_message_actions_refuse_through_real_server_submit() {
+fn prepared_rebase_message_actions_drive_managed_editor_through_real_server_submit() {
     magit_lsp_test_support::cargo_server_binary!();
     for (key, label) in [("r", "reword"), ("s", "squash")] {
         let (tmp, _) = RepoFixture::new()
@@ -3835,57 +3838,52 @@ fn prepared_rebase_message_actions_refuse_through_real_server_submit() {
             "{changed}"
         );
         server.recv();
-        let before = (
-            tmp.git(&["rev-parse", "HEAD"]),
-            tmp.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
-            std::fs::read(tmp.path().join(".git/index")).unwrap(),
-            std::fs::read(tmp.path().join("one")).ok(),
-            std::fs::read(tmp.path().join("two")).ok(),
-            tmp.path().join(".git/rebase-merge").exists(),
-            tmp.path().join(".git/rebase-apply").exists(),
-        );
+        // Reword/squash block Git on the managed commit-message editor, so the
+        // submit dispatches the detached worker, which opens a draft instead of
+        // refusing the action.
         let submitted = press(&mut server, 8, &todo, "ctrl+s", 0);
         assert!(
             submitted["result"]["effects"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["type"] == "message"
-                    && e["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("prepared rebase message editing is not supported yet")),
+                .any(|e| e["type"] == "popView" && e["viewId"] == todo),
             "{submitted}"
         );
-        assert_eq!(
-            (
-                tmp.git(&["rev-parse", "HEAD"]),
-                tmp.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
-                std::fs::read(tmp.path().join(".git/index")).unwrap(),
-                std::fs::read(tmp.path().join("one")).ok(),
-                std::fs::read(tmp.path().join("two")).ok(),
-                tmp.path().join(".git/rebase-merge").exists(),
-                tmp.path().join(".git/rebase-apply").exists()
-            ),
-            before
+        let edit = loop {
+            let message = server.recv();
+            if message["method"] == "view/effects" {
+                if let Some(edit) = message["params"]["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|effect| effect["type"] == "editDocument")
+                {
+                    break edit.clone();
+                }
+            }
+        };
+        let rewritten = format!("rewritten {label}\n");
+        server.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":edit["uri"],"languageId":"gitcommit","version":1,"text":edit["text"]}}}));
+        server.send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+            "textDocument":{"uri":edit["uri"],"version":2},"contentChanges":[{"text":rewritten}]}}),
         );
-        let retained = server.recv();
-        assert_eq!(retained["method"], "view/render");
-        assert_eq!(retained["params"]["viewId"], todo);
+        server.send(json!({"jsonrpc":"2.0","id":9,"method":"workspace/executeCommand","params":{
+            "command":"magit.command","arguments":[{"command":"common.confirm","runId":edit["runId"],
+                "uri":edit["uri"],"version":2,"source":"synchronized"}]}}));
+        let confirmed = server.response_with_id(9);
+        assert!(confirmed["error"].is_null(), "{confirmed}");
+        wait_for_effects_message(&mut server, |text| text == "Rebase completed");
+        let expected = format!("rewritten {label}");
+        let log = tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]);
         assert!(
-            retained["params"]["text"][action_line as usize]
-                .as_str()
-                .unwrap()
-                .contains(label),
-            "{retained}"
+            log.lines().any(|subject| subject == expected),
+            "{label} kept {log:?}"
         );
-        assert!(
-            retained["params"]["text"][1 - action_line as usize]
-                .as_str()
-                .unwrap()
-                .contains("pick"),
-            "{retained}"
-        );
+        assert!(!tmp.path().join(".git/rebase-merge").exists());
+        assert!(!tmp.path().join(".git/rebase-apply").exists());
         shutdown_and_exit(&mut server);
         assert!(server.finish(Duration::from_secs(10)).success());
     }
@@ -3978,14 +3976,15 @@ fn prepared_rebase_edit_pause_is_abortable_from_usable_caller() {
             .any(|e| e["type"] == "popView" && e["viewId"] == todo),
         "{submitted}"
     );
+    // The detached worker pauses at the `edit` and only then publishes its
+    // caller render and completion notification.
+    let drained = wait_for_effects_message(&mut server, |text| text == "Rebase completed");
     assert!(tmp.path().join(".git/rebase-merge").exists());
-    let caller_render = loop {
-        let message = server.recv();
-        if message["method"] == "view/render" && message["params"]["viewId"] == status {
-            break message;
-        }
-    };
-    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":status,"version":caller_render["params"]["version"]}}));
+    let caller_render = drained
+        .iter()
+        .rev()
+        .find(|message| message["method"] == "view/render" && message["params"]["viewId"] == status)
+        .expect("the worker's caller render precedes its outcome");
     server.send(json!({"jsonrpc":"2.0","id":9,"method":"view/invoke","params":{"viewId":status,"command":"rebase.abort","version":caller_render["params"]["version"]}}));
     let aborted = server.response_with_id(9);
     assert!(aborted["error"].is_null(), "{aborted}");
@@ -4084,15 +4083,9 @@ fn prepared_rebase_conflict_can_be_resolved_and_continued_from_caller() {
             .any(|e| e["type"] == "popView" && e["viewId"] == todo),
         "{submitted}"
     );
-    assert!(
-        submitted["result"]["effects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["type"] == "message"
-                && !e["text"].as_str().unwrap_or_default().trim().is_empty()),
-        "{submitted}"
-    );
+    // The worker reports the stopped rebase asynchronously, after it has left
+    // the conflict in the worktree.
+    wait_for_effects_message(&mut server, |text| text.starts_with("Rebase failed:"));
     assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), base);
     assert_eq!(tmp.git(&["status", "--porcelain"]), "UU file\n");
     let conflict = std::fs::read_to_string(tmp.path().join("file")).unwrap();
@@ -4101,13 +4094,6 @@ fn prepared_rebase_conflict_can_be_resolved_and_continued_from_caller() {
         "{conflict:?}"
     );
     assert!(tmp.path().join(".git/rebase-merge").exists());
-    let caller = loop {
-        let message = server.recv();
-        if message["method"] == "view/render" && message["params"]["viewId"] == status {
-            break message;
-        }
-    };
-    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":status,"version":caller["params"]["version"]}}));
     server.send(json!({"jsonrpc":"2.0","id":10,"method":"view/invoke","params":{"viewId":status,"command":"common.refresh"}}));
     let refreshed = server.response_with_id(10);
     assert!(refreshed["error"].is_null(), "{refreshed}");
@@ -4145,7 +4131,7 @@ fn prepared_rebase_conflict_can_be_resolved_and_continued_from_caller() {
 }
 
 #[test]
-fn stale_prepared_rebase_submit_retains_editor_and_edits() {
+fn stale_prepared_rebase_submit_pops_todo_and_reports_head_change() {
     magit_lsp_test_support::cargo_server_binary!();
     let (tmp, _) = RepoFixture::new()
         .commit("base", [("base", "base\n")])
@@ -4226,7 +4212,23 @@ fn stale_prepared_rebase_submit_retains_editor_and_edits() {
         tmp.path().join(".git/rebase-apply").exists(),
     );
     let stale = press(&mut server, 10, &todo, "ctrl+s", 0);
-    assert!(stale["result"]["effects"].as_array().unwrap().iter().any(|e| e["type"] == "message" && e["text"].as_str().unwrap().contains("HEAD changed")), "{stale}");
+    // A prepared submit pops the todo immediately; the detached worker's
+    // revalidation then reports the stale HEAD through `view/effects`.
+    assert!(
+        stale["result"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "popView" && e["viewId"] == todo),
+        "{stale}"
+    );
+    let drained = wait_for_effects_message(&mut server, |text| text.contains("HEAD changed"));
+    assert!(
+        drained.iter().all(|message| {
+            !(message["method"] == "view/render" && message["params"]["viewId"] == todo)
+        }),
+        "the popped todo must not render again: {drained:?}"
+    );
     assert_eq!(
         (
             tmp.git(&["rev-parse", "HEAD"]),
@@ -4240,47 +4242,8 @@ fn stale_prepared_rebase_submit_retains_editor_and_edits() {
         pre_dispatch
     );
     assert_eq!(tmp.git(&["rev-parse", "HEAD"]), external);
-    let retained = server.recv();
-    assert_eq!(retained["method"], "view/render");
-    assert_eq!(retained["params"]["viewId"], todo);
-    assert_eq!(
-        retained["params"]["text"].as_array().unwrap().len(),
-        2,
-        "{retained}"
-    );
-    assert!(
-        retained["params"]["text"][1]
-            .as_str()
-            .unwrap()
-            .contains("edit"),
-        "{retained}"
-    );
-    server.send(json!({"jsonrpc":"2.0","method":"view/rendered","params":{"viewId":todo,"version":retained["params"]["version"]}}));
-    for (line, revision) in [(0, "HEAD~1"), (1, "HEAD~2")] {
-        let id = 20 + line as i64;
-        server.send(json!({"jsonrpc":"2.0","id":id,"method":"view/invoke","params":{"viewId":todo,"command":"common.copy-value","version":5,"cursor":{"line":line,"column":0}}}));
-        let copied = server.response_with_id(id);
-        let oid = tmp.git(&["rev-parse", revision]);
-        assert!(
-            copied["result"]["effects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|effect| effect["type"] == "clipboard" && effect["text"] == oid.trim()),
-            "{copied}"
-        );
-    }
-    let cancel = press(&mut server, 11, &todo, "q", 0);
-    assert!(cancel["result"]["effects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["type"] == "popView"));
-    assert!(cancel["result"]["effects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["type"] == "focusView" && e["viewId"] == status));
+    // The popped todo leaves nothing to cancel; the caller status view is still
+    // usable.
     server.send(json!({"jsonrpc":"2.0","id":12,"method":"view/invoke","params":{"viewId":status,"command":"common.refresh"}}));
     let refreshed = server.response_with_id(12);
     assert!(
@@ -4295,6 +4258,45 @@ fn stale_prepared_rebase_submit_retains_editor_and_edits() {
     assert_eq!(caller_render["params"]["viewId"], status);
     shutdown_and_exit(&mut server);
     assert!(server.finish(Duration::from_secs(10)).success());
+}
+
+/// Wait for the detached worker's outcome notification.
+///
+/// A submit reply only acknowledges dispatch. The worker later refreshes the
+/// open views and publishes a `view/effects` notification carrying the outcome
+/// message. Acknowledge every render as it arrives so incremental publication
+/// continues, and return the notifications drained up to and including the one
+/// whose effect text satisfies `wanted`.
+#[track_caller]
+fn wait_for_effects_message(
+    server: &mut TestServer,
+    mut wanted: impl FnMut(&str) -> bool,
+) -> Vec<Value> {
+    let mut drained = Vec::new();
+    loop {
+        let message = server.recv();
+        if message["method"] == "view/render" {
+            if let (Some(view), Some(version)) = (
+                message["params"]["viewId"].as_str(),
+                message["params"]["version"].as_u64(),
+            ) {
+                server.send(json!({"jsonrpc":"2.0","method":"view/rendered",
+                    "params":{"viewId":view,"version":version}}));
+            }
+        }
+        let done = message["method"] == "view/effects"
+            && message["params"]["effects"]
+                .as_array()
+                .is_some_and(|effects| {
+                    effects
+                        .iter()
+                        .any(|effect| effect["text"].as_str().is_some_and(&mut wanted))
+                });
+        drained.push(message);
+        if done {
+            return drained;
+        }
+    }
 }
 
 /// Open a status view and consume its initial render and keymap pushes.

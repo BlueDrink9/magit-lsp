@@ -455,6 +455,13 @@ fn assert_scoped_helper_denials_and_cleanup(
     drop(next);
 }
 
+/// A non-empty user-facing error message effect.
+fn is_abort_message(effect: &serde_json::Value) -> bool {
+    effect["type"] == json!("message")
+        && effect["level"] == json!("error")
+        && effect["text"].as_str().is_some_and(|text| !text.is_empty())
+}
+
 #[test]
 fn a_cancel_creates_no_commit() {
     magit_lsp_test_support::cargo_server_binary!();
@@ -488,14 +495,21 @@ fn a_cancel_creates_no_commit() {
     }));
 
     // The worker reports the aborted Git command asynchronously; it may be
-    // queued before the cancel response, so collect both.
+    // queued before the cancel response, and the companion close can arrive as
+    // an earlier `view/effects` frame, so collect both without assuming order.
+    let reports_abort = |message: &serde_json::Value| {
+        message["method"] == json!("view/effects")
+            && message["params"]["effects"]
+                .as_array()
+                .is_some_and(|effects| effects.iter().any(|effect| is_abort_message(effect)))
+    };
     let mut cancelled = None;
     let mut aborted = None;
     while cancelled.is_none() || aborted.is_none() {
         let message = server.recv();
         if message["id"] == json!(5) {
             cancelled = Some(message);
-        } else if message["method"] == json!("view/effects") {
+        } else if reports_abort(&message) {
             aborted = Some(message);
         }
     }
