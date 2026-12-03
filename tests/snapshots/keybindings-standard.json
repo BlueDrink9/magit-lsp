@@ -288,6 +288,14 @@
     "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'status' && !magit.textMode"
   },
   {
+    "key": "e",
+    "command": "magit.invoke",
+    "args": {
+      "command": "open.config"
+    },
+    "when": "magit.active && editorTextFocus && !quickInputVisible && !suggestWidgetVisible && !findWidgetVisible && !renameInputVisible && magit.scope == 'status' && !magit.textMode"
+  },
+  {
     "key": "l",
     "command": "magit.invoke",
     "args": {

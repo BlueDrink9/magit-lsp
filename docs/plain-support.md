@@ -94,6 +94,10 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `common.toggle-section` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.toggle-text-mode` | common | Implemented | — | — | Available | Available | Available | — |
 | `common.visit` | common | Implemented | visitFile | `window.showDocument.support` | Unavailable — window.showDocument.support is required | Unavailable — window.showDocument.support is required | Available | window.showDocument.support is required |
+| `config.set-pull-rebase` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-push-default` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-user-email` | menu-action | Implemented | — | — | Available | Available | Available | — |
+| `config.set-user-name` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `diff.dwim` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.paths` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
 | `diff.range` | menu-action | Planned (R-5.2) | — | — | Planned (R-5.2) | Planned (R-5.2) | Planned (R-5.2) | — |
@@ -157,6 +161,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `open.cherries` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.cherry-pick` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.commit` | status | Implemented | — | — | Available | Available | Available | — |
+| `open.config` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.diff` | status | Implemented | — | — | Available | Available | Available | — |
 | `open.dispatch` | common | Implemented | — | — | Available | Available | Available | — |
 | `open.fetch` | status | Implemented | — | — | Available | Available | Available | — |

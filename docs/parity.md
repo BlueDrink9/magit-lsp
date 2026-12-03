@@ -367,3 +367,12 @@
 | `magit-blame-previous-chunk-same-commit` | `P` | `blame.previous-chunk-same-commit` | Planned R-8.1 | blame |
 | `magit-blame-cycle-style` | `c` | `blame.cycle-style` | Planned R-8.1 | blame |
 | `-` | `?` | `open.dispatch` | Implemented | blame |
+| `-` | `-l` | `-` | Implemented | config |
+| `-` | `-g` | `-` | Implemented | config |
+| `-` | `-f` | `-` | Implemented | config |
+| `-` | `=f` | `-` | Implemented | config |
+| `-` | `n` | `config.set-user-name` | Implemented | config |
+| `-` | `e` | `config.set-user-email` | Implemented | config |
+| `-` | `r` | `config.set-pull-rebase` | Implemented | config |
+| `-` | `p` | `config.set-push-default` | Implemented | config |
+| `-` | `?` | `open.dispatch` | Implemented | config |

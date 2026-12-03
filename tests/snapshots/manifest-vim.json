@@ -715,6 +715,18 @@
               "status": "implemented"
             },
             {
+              "command": "open.config",
+              "keys": [
+                "e"
+              ],
+              "modes": [
+                "normal",
+                "visual"
+              ],
+              "label": "Open the config menu",
+              "status": "implemented"
+            },
+            {
               "command": "open.log",
               "keys": [
                 "l"
