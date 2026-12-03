@@ -4,7 +4,9 @@ Git is the first backend, not the last. This page describes what a second
 backend (for example jj) must reuse, what it has to add, and the constraints
 that keep the option open. It is guidance for a future, optional fork; no other
 VCS is implemented or promised today. The design rationale is in
-[architecture §3.19](ARCHITECTURE.md#319-backend-boundary-and-jj).
+[architecture §3.19](ARCHITECTURE.md#319-backend-boundary-and-jj). A docs-only
+feasibility spike with the jj CLI-to-seam mapping and a go/no-go verdict is in
+[the jj fork spike](evidence/jj-fork-spike.md).
 
 ## Where the VCS boundary lives
 
