@@ -192,6 +192,31 @@ REQUIRED_VSIX_GATE_NEEDS = (VSIX_JOB, NATIVE_VSCODE_JOB)
 READINESS_NEEDS = (SOURCE_CHECK_JOB, VSIX_JOB, FALLBACK_JOB, NATIVE_JOB,
                    NATIVE_CONSUMER_JOB, NATIVE_FUNCTIONAL_JOB, NATIVE_VSCODE_JOB,
                    REQUIRED_VSIX_GATE_JOB)
+# The readiness aggregate is not only a job-result check: every required host
+# must carry its own evidence for each consumer family. The three families are
+# the ABI probe, the artifact-backed functional suites and the installed-VSIX
+# acceptance, each uploaded per target by its own mandatory job.
+READINESS_EVIDENCE = {
+    'abi': (NATIVE_CONSUMER_JOB, 'native-evidence.json'),
+    'functional': (NATIVE_FUNCTIONAL_JOB, 'native-functional-evidence.json'),
+    'vscode': (NATIVE_VSCODE_JOB, 'native-vscode-evidence.json'),
+}
+READINESS_EVIDENCE_FLAG = '--validate-readiness-evidence'
+READINESS_EVIDENCE_PATH = '${{ runner.temp }}/readiness-evidence'
+READINESS_EVIDENCE_ENV = '$RUNNER_TEMP/readiness-evidence'
+READINESS_RUST_SUITES = ('server_async', 'editor_bridge', 'rebase_interactive')
+READINESS_NEOVIM_SCENARIOS = ('status-basics.scn', 'commit-message-editor.scn')
+# Any conclusion other than success is rejected; these are the states GitHub can
+# report for a skipped, cancelled, neutral or still-running (inconclusive) row.
+READINESS_NON_SUCCESS = ('failure', 'skipped', 'cancelled', 'neutral', 'inconclusive')
+DOWNLOAD_ARTIFACT = ('actions/download-artifact@'
+                     '37930b1c2abaa49bbe596cd826c3c89aef350131')
+CI_WORKFLOW = Path('.github/workflows/ci.yml')
+# Windows stays a distinct informational lane, never a row of a required matrix
+# and never a dependency of one.
+CI_WINDOWS_JOB = 'windows-test'
+CI_REQUIRED_MATRIX_JOB = 'native-test'
+CI_REQUIRED_TARGET = 'macos-26'
 REQUIRED_RUN_ARTIFACTS = (ARTIFACT_NAME, f'{ARTIFACT_NAME}-identity',
                           VSIX_ARTIFACT, VSIX_IDENTITY_ARTIFACT)
 RUN_EVENT = 'push'
@@ -907,7 +932,7 @@ def check_native_functional_consumers(block):
         'python3 -m scripts.run_release_consumer_checks functional',
         '--rust-log "$RUNNER_TEMP/native-functional-rust.log"',
         '--neovim-log "$RUNNER_TEMP/native-functional-neovim.log"',
-        'native-functional-evidence.json', 'if: always()', 'if-no-files-found: warn',
+        'native-functional-evidence.json', 'if: always()', 'if-no-files-found: error',
         'steps.harness.outcome', 'steps.rust-functional.outcome',
     )
     for token in required:
@@ -954,7 +979,7 @@ def check_native_vscode_consumers(block):
                 '--vsix-dir "$RUNNER_TEMP/vscode-vsix"',
                 'native-candidate.json', 'vsix-candidate.json',
                 'linux-deb-x64',
-                'if: always()', 'native-vscode-evidence.json', 'if-no-files-found: warn')
+                'if: always()', 'native-vscode-evidence.json', 'if-no-files-found: error')
     for token in required:
         if token not in code:
             fail(f'build workflow: native VSCode consumers must include {token!r}')
@@ -1070,6 +1095,148 @@ def job_needs(block, context):
     return []
 
 
+def evidence_outcome(record):
+    """Return a record's declared outcome, or ``None`` when it declares none.
+
+    The producer evidence uses a boolean ``ok``; a synthetic or future record
+    may carry an explicit GitHub-style ``outcome`` instead. Requiring one of the
+    two is what makes an absent outcome fail instead of counting as success.
+    """
+    if 'outcome' in record:
+        return record['outcome']
+    ok = record.get('ok')
+    if isinstance(ok, bool):
+        return 'success' if ok else 'failure'
+    return None
+
+
+def readiness_sha(record, family, target, fields):
+    """Return the one exact SHA-256 a record binds across ``fields``."""
+    values = {record.get(field) for field in fields}
+    if len(values) != 1:
+        fail(f'release readiness evidence: {family} evidence for {target} does not '
+             'bind one unchanged SHA-256')
+    value = values.pop()
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value):
+        fail(f'release readiness evidence: {family} evidence for {target} has no '
+             f'full SHA-256 in {fields} ({value!r})')
+    return value
+
+
+def readiness_binding(record, family, target, hashes):
+    """Check one record's per-family identity and suite evidence.
+
+    ``hashes`` carries the executable digest already bound by the ABI probe so
+    the functional and installed-VSIX records must name the same candidate.
+    """
+    if family == 'abi':
+        digest = readiness_sha(record, family, target,
+                               ('executable_sha256', 'executable_sha256_after'))
+        if hashes.get(target, digest) != digest:
+            fail(f'release readiness evidence: {target} evidence names '
+                 'different executables')
+        hashes[target] = digest
+        return
+    if family == 'functional':
+        digest = readiness_sha(record, family, target,
+                               ('executable_sha256', 'before_sha256', 'after_sha256'))
+        if hashes.get(target) != digest:
+            fail(f'release readiness evidence: functional evidence for {target} '
+                 'does not match the built executable')
+        if tuple(record.get('rust_suites', ())) != READINESS_RUST_SUITES:
+            fail(f'release readiness evidence: functional evidence for {target} '
+                 'does not list the mandatory Rust suites')
+        if tuple(record.get('neovim_scenarios', ())) != READINESS_NEOVIM_SCENARIOS:
+            fail(f'release readiness evidence: functional evidence for {target} '
+                 'does not list the mandatory Neovim scenarios')
+        if not record.get('cleanup'):
+            fail(f'release readiness evidence: functional evidence for {target} '
+                 'has no cleanup result')
+        return
+    native = readiness_sha(record, family, target, ('native_before', 'native_after'))
+    if native != hashes.get(target):
+        fail(f'release readiness evidence: installed-VSIX evidence for {target} '
+             'names a different executable')
+    readiness_sha(record, family, target, ('vsix_before', 'vsix_after'))
+    if not record.get('cleanup'):
+        fail(f'release readiness evidence: installed-VSIX evidence for {target} '
+             'has no cleanup result')
+
+
+def validate_readiness_evidence(records):
+    """Require exact per-target evidence for every mandatory consumer family.
+
+    The evidence set is exact in both directions: a missing target, a missing
+    family or an extra (for example Windows-only) row fails. Every record must
+    declare success, report at least one executed suite and report zero skipped
+    or ignored suites, and the three families for one target must name the same
+    unchanged executable. ``skipped``/``ignored`` default to zero only because
+    the mandatory consumer runner already refuses skipped or ignored mandatory
+    suites and records the exact suite list above; an explicit non-zero value is
+    still rejected.
+    """
+    if not isinstance(records, list):
+        fail('release readiness evidence: expected a list of evidence records')
+    expected = {(family, target) for family in READINESS_EVIDENCE
+                for _, target in NATIVE_MATRIX}
+    observed = {}
+    for record in records:
+        if not isinstance(record, dict):
+            fail('release readiness evidence: expected each record to be an object')
+        family = record.get('family')
+        target = record.get('target')
+        if family not in READINESS_EVIDENCE:
+            fail(f'release readiness evidence: unknown family {family!r}')
+        if target not in dict(NATIVE_MATRIX).values():
+            fail(f'release readiness evidence: unknown target {target!r}')
+        key = (family, target)
+        if key in observed:
+            fail(f'release readiness evidence: duplicate {family} evidence for {target}')
+        observed[key] = record
+    for family, target in sorted(expected - set(observed)):
+        fail(f'release readiness evidence: missing {family} evidence for {target}')
+    for family, target in sorted(set(observed) - expected):
+        fail(f'release readiness evidence: unexpected {family} evidence for {target}')
+    hashes = {}
+    for family, target in sorted(expected):
+        record = observed[(family, target)]
+        outcome = evidence_outcome(record)
+        if outcome is None:
+            fail(f'release readiness evidence: {family} evidence for {target} '
+                 'declares no outcome')
+        if outcome != 'success':
+            fail(f'release readiness evidence: {family} evidence for {target} '
+                 f'concluded {outcome!r}, not success')
+        executed = record.get('executed', 1)
+        skipped = record.get('skipped', 0)
+        ignored = record.get('ignored', 0)
+        for name, value in (('executed', executed), ('skipped', skipped),
+                            ('ignored', ignored)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                fail(f'release readiness evidence: {family} evidence for {target} '
+                     f'has invalid {name} {value!r}')
+        if executed < 1:
+            fail(f'release readiness evidence: {family} evidence for {target} '
+                 'reports no executed suite')
+        if skipped or ignored:
+            fail(f'release readiness evidence: {family} evidence for {target} '
+                 f'reports skipped={skipped} ignored={ignored}')
+        readiness_binding(record, family, target, hashes)
+
+
+def collect_readiness_evidence(root):
+    """Load the downloaded per-target evidence files and validate the exact set."""
+    root = Path(root)
+    records = []
+    for family, (_, filename) in READINESS_EVIDENCE.items():
+        for path in sorted(root.glob(f'**/{filename}')):
+            document = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(document, dict):
+                fail(f'release readiness evidence: {path} is not an object')
+            records.append({**document, 'family': family})
+    validate_readiness_evidence(records)
+
+
 def check_aggregate_gate(block, name, expected_needs):
     """Require one fail-closed aggregate over exactly the expected job ids.
 
@@ -1090,7 +1257,17 @@ def check_aggregate_gate(block, name, expected_needs):
     if not any(line.strip() == 'if: always()' for line in block):
         fail(f'build workflow: {name} must run with `if: always()` so a missing, '
              'failed, skipped or cancelled dependency still evaluates the gate')
-    if 'uses:' in code:
+    uses = [line.strip() for line in code_lines(block) if 'uses:' in line]
+    # The readiness aggregate alone downloads the already-produced evidence; it
+    # still runs no build, package or install step and never reads the bytes it
+    # gates back into a producer.
+    def allowed_use(line):
+        rest = line[2:].strip() if line.startswith('- ') else line
+        return (rest.startswith(f'uses: {DOWNLOAD_ARTIFACT} ')
+                or rest.startswith(f'uses: {SETUP_PYTHON}'))
+
+    allowed = [line for line in uses if allowed_use(line)]
+    if len(uses) != len(allowed) or len(uses) > 2 or (uses and name != RELEASE_READINESS_JOB):
         fail(f'build workflow: {name} must not run an action or build step')
     for forbidden in ('checkout@', 'make ', 'vsce ', 'npm ', 'pnpm ', 'cargo ',
                       'setup-node'):
@@ -1115,6 +1292,76 @@ def check_aggregate_gate(block, name, expected_needs):
             'exit 1; fi; }' not in code:
         fail(f'build workflow: {name} must exit non-zero for any required result '
              'other than success')
+
+
+def check_readiness_evidence_gate(block):
+    """Require the readiness aggregate to bind every required host's evidence.
+
+    A single collapsed matrix result is not enough: the gate downloads each
+    target's already-uploaded evidence and validates the exact per-family set.
+    This is read-only collection, so the gate still never builds or packages.
+    """
+    if not block:
+        fail('build workflow: missing release-readiness evidence step')
+    code = '\n'.join(code_lines(block))
+    downloads = [line.strip() for line in code_lines(block)
+                 if 'uses:' in line and 'actions/download-artifact@' in line]
+    if len(downloads) != 1 or not downloads[0].startswith(
+            f'uses: {DOWNLOAD_ARTIFACT} '):
+        fail('build workflow: release-readiness must download the per-target '
+             'evidence exactly once with the pinned action')
+    if f'          pattern: native-*-${{{{ github.run_attempt }}}}' not in code:
+        fail('build workflow: release-readiness must download every native '
+             'evidence artifact for this run attempt')
+    if f'          path: {READINESS_EVIDENCE_PATH}' not in code:
+        fail('build workflow: release-readiness evidence must download to one '
+             'declared directory')
+    if f'{READINESS_EVIDENCE_FLAG} "{READINESS_EVIDENCE_ENV}"' not in code:
+        fail('build workflow: release-readiness must validate the downloaded '
+             'per-target evidence')
+    if '      actions: read' not in block:
+        fail('build workflow: release-readiness evidence download needs actions: read')
+
+
+def check_ci_workflow(path=CI_WORKFLOW):
+    """Keep Windows a distinct informational job outside every required graph.
+
+    The CI source checks must not mix an informational Windows row into a
+    required matrix: a required row's failure and an informational row's failure
+    would then share one job result and one ``continue-on-error`` expression.
+    Windows therefore runs only in its own job, which is never a dependency.
+    """
+    lines = read_lines(path)
+    jobs = workflow_jobs(lines)
+    windows_jobs = []
+    for name, block in jobs.items():
+        if any(re.match(r'^\s*(?:-\s*)?(?:os|runs-on):\s*windows', line,
+                        re.IGNORECASE) for line in code_lines(block)):
+            windows_jobs.append(name)
+            if 'continue-on-error: true' not in '\n'.join(code_lines(block)):
+                fail(f'ci workflow: Windows job {name!r} must be informational '
+                     '(continue-on-error: true)')
+    if windows_jobs != [CI_WINDOWS_JOB]:
+        fail('ci workflow: Windows must run in exactly one distinct informational '
+             f'job, found {windows_jobs!r}')
+    for name, block in jobs.items():
+        if CI_WINDOWS_JOB in job_needs(block, name):
+            fail(f'ci workflow: {name!r} must not depend on the informational '
+                 f'{CI_WINDOWS_JOB!r}')
+        if name != CI_WINDOWS_JOB and re.search(
+                r'(?im)^\s*(?:-\s*)?os:\s*windows|^\s*os:\s*\[[^\]]*windows',
+                '\n'.join(block)):
+            fail(f'ci workflow: required matrix {name!r} must not mix a Windows row')
+    if 'informational:' in '\n'.join(lines):
+        fail('ci workflow: no matrix row may be marked informational; Windows is '
+             'its own job')
+    if CI_REQUIRED_MATRIX_JOB not in jobs:
+        fail(f'ci workflow: missing required native test job {CI_REQUIRED_MATRIX_JOB!r}')
+    required = '\n'.join(code_lines(jobs[CI_REQUIRED_MATRIX_JOB]))
+    if 'continue-on-error:' in required:
+        fail('ci workflow: the required native test lane must be mandatory')
+    if f'runs-on: {CI_REQUIRED_TARGET}' not in required:
+        fail(f'ci workflow: the required native test lane must run {CI_REQUIRED_TARGET!r}')
 
 
 def job_steps(block):
@@ -1366,6 +1613,7 @@ def check_build_workflow(path=BUILD_WORKFLOW):
                          REQUIRED_VSIX_GATE_NEEDS)
     check_aggregate_gate(jobs.get(RELEASE_READINESS_JOB), RELEASE_READINESS_JOB,
                          READINESS_NEEDS)
+    check_readiness_evidence_gate(jobs.get(RELEASE_READINESS_JOB))
     check_python_interpreter(lines)
     check_node_tooling(lines)
 
@@ -1376,7 +1624,14 @@ def check_build_workflow(path=BUILD_WORKFLOW):
             fail(f'build workflow: publication step {command!r} is not allowed')
     if re.search(r'\bsecrets\.', text):
         fail('build workflow: must not read publishing secrets')
-    if re.search(r'uses:\s*actions/download-artifact@', text):
+    # Read-only evidence collection is the one permitted download; consuming a
+    # candidate by a mutable artifact name before the NREL-08 immutable-ID
+    # validation is still refused, wherever else it appears.
+    downloads = [line.strip() for line in lines
+                 if re.search(r'uses:\s*actions/download-artifact@', line)]
+    readiness = [line.strip() for line in code_lines(jobs.get(RELEASE_READINESS_JOB, []))
+                 if re.search(r'uses:\s*actions/download-artifact@', line)]
+    if downloads != readiness or len(readiness) != 1:
         fail('build workflow: candidates must not be consumed by mutable name '
              'before the NREL-08 immutable-ID validation')
     if 'dist/*' in text:
@@ -2914,6 +3169,27 @@ def job_document(name, job_id, **overrides):
     return document
 
 
+def readiness_evidence_fixture():
+    """Return coherent per-target evidence for every required host and family."""
+    records = []
+    for _, target in NATIVE_MATRIX:
+        digest = hashlib.sha256(target.encode()).hexdigest()
+        records.append({'family': 'abi', 'target': target, 'ok': True,
+                        'executable_sha256': digest,
+                        'executable_sha256_after': digest})
+        records.append({'family': 'functional', 'target': target, 'ok': True,
+                        'executable_sha256': digest, 'before_sha256': digest,
+                        'after_sha256': digest,
+                        'rust_suites': list(READINESS_RUST_SUITES),
+                        'neovim_scenarios': list(READINESS_NEOVIM_SCENARIOS),
+                        'cleanup': 'complete'})
+        records.append({'family': 'vscode', 'target': target, 'ok': True,
+                        'native_before': digest, 'native_after': digest,
+                        'vsix_before': 'b' * 64, 'vsix_after': 'b' * 64,
+                        'cleanup': 'complete'})
+    return records
+
+
 def page_document(key, entries, total=None):
     """Return one GitHub listing page with an explicit total count."""
     return {'total_count': len(entries) if total is None else total, key: list(entries)}
@@ -3889,6 +4165,85 @@ def run_self_tests():
     ):
         expect_check(label, validate_run_jobs, pages, SELF_TEST_RUN_ID,
                      SELF_TEST_RUN_ATTEMPT, expected=expected)
+
+    # Each non-success state must fail for every mandatory producer/aggregate
+    # job, not just the fallback named above. `inconclusive` is an unfinished
+    # status; the rest are completed GitHub conclusions.
+    for mandatory in MANDATORY_RUN_JOBS:
+        for state in READINESS_NON_SUCCESS:
+            entries = [job_document(name, index + 1)
+                       for index, name in enumerate(MANDATORY_RUN_JOBS)]
+            for entry in entries:
+                if entry['name'] != mandatory:
+                    continue
+                if state == 'inconclusive':
+                    entry['status'] = 'in_progress'
+                    entry['conclusion'] = None
+                else:
+                    entry['conclusion'] = state
+            expect_check(f'{state} mandatory job {mandatory}', validate_run_jobs,
+                         [page_document('jobs', entries)], SELF_TEST_RUN_ID,
+                         SELF_TEST_RUN_ATTEMPT,
+                         expected='is inconclusive' if state == 'inconclusive'
+                         else 'not success')
+    # A Windows-only failing row is not part of the required matrix or evidence
+    # set, so it can never block the required Linux/macOS results.
+    validate_run_jobs([page_document('jobs', coherent_jobs + [
+        job_document('windows-test', 99, conclusion='failure')])],
+        SELF_TEST_RUN_ID, SELF_TEST_RUN_ATTEMPT)
+
+    coherent_evidence = readiness_evidence_fixture()
+    validate_readiness_evidence(coherent_evidence)
+    for family in READINESS_EVIDENCE:
+        for _, target in NATIVE_MATRIX:
+            for state in READINESS_NON_SUCCESS:
+                records = [dict(record) for record in coherent_evidence]
+                for record in records:
+                    if (record['family'], record['target']) == (family, target):
+                        record['ok'] = False
+                        record['outcome'] = state
+                expect_check(f'{state} {family} evidence for {target}',
+                             validate_readiness_evidence, records,
+                             expected='not success')
+            missing_outcome = [dict(record) for record in coherent_evidence]
+            for record in missing_outcome:
+                if (record['family'], record['target']) == (family, target):
+                    record.pop('ok', None)
+                    record.pop('outcome', None)
+            expect_check(f'{family} evidence for {target} without an outcome',
+                         validate_readiness_evidence, missing_outcome,
+                         expected='declares no outcome')
+            missing_target = [dict(record) for record in coherent_evidence
+                              if (record['family'], record['target'])
+                              != (family, target)]
+            expect_check(f'missing {family} evidence for {target}',
+                         validate_readiness_evidence, missing_target,
+                         expected=f'missing {family} evidence for {target}')
+            for field in ('skipped', 'ignored'):
+                counted = [dict(record) for record in coherent_evidence]
+                for record in counted:
+                    if (record['family'], record['target']) == (family, target):
+                        record[field] = 1
+                expect_check(f'{field} {family} evidence for {target}',
+                             validate_readiness_evidence, counted,
+                             expected=f'{field}=1')
+            unexecuted = [dict(record) for record in coherent_evidence]
+            for record in unexecuted:
+                if (record['family'], record['target']) == (family, target):
+                    record['executed'] = 0
+            expect_check(f'{family} evidence for {target} with no execution',
+                         validate_readiness_evidence, unexecuted,
+                         expected='reports no executed suite')
+            rebound = [dict(record) for record in coherent_evidence]
+            for record in rebound:
+                if (record['family'], record['target']) == (family, target):
+                    record['executable_sha256'] = 'c' * 64 \
+                        if family != 'vscode' else record.get('executable_sha256')
+                    if family == 'vscode':
+                        record['native_before'] = 'c' * 64
+            expect_check(f'{family} evidence for {target} naming another executable',
+                         validate_readiness_evidence, rebound,
+                         expected='does not')
 
     coherent_artifacts = [
         artifact_document(ARTIFACT_NAME, 100),
@@ -5825,9 +6180,62 @@ def run_self_tests():
                 f'"required job $1 is \'$2\'" >&2; exit 1; fi; }}',
                 '          check() { true; }', None),),
               'non-zero for any required result'),
+             ('build workflow readiness without the per-target evidence download',
+              (('        uses: actions/download-artifact@'
+                '37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0',
+                '        run: echo skipped', 1),),
+              'must download the per-target evidence exactly once'),
+             ('build workflow readiness collapsing the evidence to one artifact',
+              (('          pattern: native-*-${{ github.run_attempt }}',
+                '          pattern: native-*', 1),),
+              'must download every native evidence artifact'),
+             ('build workflow readiness without the evidence validator',
+              (('--validate-readiness-evidence "$RUNNER_TEMP/readiness-evidence"',
+                '--print-version', 1),),
+              'must validate the downloaded per-target evidence'),
+             ('build workflow functional evidence absence only warning',
+              (('native-functional-evidence.json\n          if-no-files-found: error',
+                'native-functional-evidence.json\n          if-no-files-found: warn', 1),),
+              "native functional consumers must include 'if-no-files-found: error'"),
            ):
             expect_check(label, check_build_workflow,
                          mutated_file(BUILD_WORKFLOW, directory, label, mutations),
+                         expected=expected)
+
+        # Windows is a distinct informational job, never a row of a required
+        # matrix and never a dependency of one; a Windows-only failure cannot
+        # block the required macOS result.
+        for label, mutations, expected in (
+            ('ci workflow without the informational Windows job',
+             (('  windows-test:', '  windows-test-disabled:', 1),),
+             'Windows must run in exactly one distinct informational job'),
+            ('ci workflow with a mandatory Windows job',
+             (('    continue-on-error: true', '    continue-on-error: false', 1),),
+             'must be informational'),
+            ('ci workflow with a required job depending on Windows',
+             (('  native-test:\n    name: Rust (macos-26)',
+               '  native-test:\n    needs: windows-test\n    name: Rust (macos-26)', 1),),
+             'must not depend on the informational'),
+            ('ci workflow mixing Windows into the required matrix',
+             (('    runs-on: macos-26\n',
+               '    runs-on: macos-26\n    strategy:\n      matrix:\n'
+               '        os: [windows-2025, macos-26]\n', 1),),
+             'must not mix a Windows row'),
+            ('ci workflow marking a matrix row informational',
+             (('  native-test:\n', '  native-test:\n    strategy:\n      matrix:\n'
+               '        informational: true\n', 1),),
+             'no matrix row may be marked informational'),
+            ('ci workflow with an optional required lane',
+             (('  native-test:\n    name: Rust (macos-26)\n',
+               '  native-test:\n    name: Rust (macos-26)\n'
+               '    continue-on-error: true\n', 1),),
+             'required native test lane must be mandatory'),
+            ('ci workflow moving the required lane off macOS',
+             (('    runs-on: macos-26', '    runs-on: ubuntu-24.04', 1),),
+             "must run 'macos-26'"),
+           ):
+            expect_check(label, check_ci_workflow,
+                         mutated_file(CI_WORKFLOW, directory, label, mutations),
                          expected=expected)
 
         # The extracted consumer runner owns the phase decisions the workflow
@@ -6029,6 +6437,7 @@ def run_automation_unit():
     run_self_tests()
     check_workflow()
     check_build_workflow()
+    check_ci_workflow()
     check_consumer_entrypoints()
     check_release_pipeline()
     check_local_pipeline()
@@ -6067,6 +6476,8 @@ def build_parser():
                              'bundle and print its source commit')
     parser.add_argument('--prepare-publication-runtime', metavar='EVENT',
                         help='read-only validate workflow_run event and upstream API')
+    parser.add_argument('--validate-readiness-evidence', metavar='DIR',
+                        help='validate the downloaded per-target readiness evidence')
     return parser
 
 
@@ -6091,6 +6502,9 @@ def main():
         if args.prepare_publication_runtime:
             prepare_publication_runtime(args.prepare_publication_runtime)
             return 0
+        if args.validate_readiness_evidence:
+            collect_readiness_evidence(args.validate_readiness_evidence)
+            return 0
         if args.validate_artifacts:
             validate_artifacts(args.validate_artifacts)
             return 0
@@ -6109,6 +6523,7 @@ def main():
         run_self_tests()
         check_workflow()
         check_build_workflow()
+        check_ci_workflow()
         check_release_pipeline()
         check_local_pipeline()
         check_artifact_consistency()

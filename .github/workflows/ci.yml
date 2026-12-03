@@ -171,27 +171,18 @@ jobs:
   # Test on other operating systems, just rust tests. These lanes stay on each
   # runner's native toolchain: Nix has no native Windows support, and the lanes
   # exist to cover native OS behavior, so they are a deliberate exception to the
-  # locked Linux shell rather than a claim of Nix coverage. Windows support is
-  # deferred, so only its lane is informational; the macOS lane stays required.
-  # This workflow remains read-only source checks: no release job consumes this
-  # matrix, and the required-platform debug-then-release server sequence and
-  # artifact acceptance live only in release.yml.
+  # locked Linux shell rather than a claim of Nix coverage.
+  #
+  # Windows support is deferred, so its lane is a distinct informational job
+  # that no required job depends on. Keeping it out of `native-test` means a
+  # Windows-only failure cannot turn a required macOS result into a skip (or
+  # hide one behind a matrix-wide `continue-on-error`). This workflow remains
+  # read-only source checks: no release job consumes these jobs, and the
+  # required-platform debug-then-release server sequence and artifact
+  # acceptance live only in release.yml.
   native-test:
-    name: Rust (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            informational: true
-          - os: macos-26
-            target: aarch64-apple-darwin
-            informational: false
-    # Only the Windows lane may fail without failing the workflow. No job
-    # declares `needs: native-test`, so its result gates nothing else either.
-    continue-on-error: ${{ matrix.informational }}
+    name: Rust (macos-26)
+    runs-on: macos-26
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,29 +194,57 @@ jobs:
       - name: Test Rust
         run: cargo test --workspace --locked
 
-      # A child killed by the OOM killer or a macOS code-signing termination
-      # otherwise shows up only as a client-side test timeout. The explicit bash
-      # shell gives the Windows lane the same script as macOS; every command is
-      # guarded so evidence collection never changes a failed job's result.
+      # A child killed by the OOM killer or a code-signing termination otherwise
+      # shows up only as a client-side test timeout; collect it on failure.
       - name: Collect OS kill and memory evidence on failure
         if: failure()
         shell: bash
         run: |
           out="$RUNNER_TEMP/os-kill-forensics.log"
           : > "$out" || true
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            for channel in System Application; do wevtutil qe "$channel" /c:40 /rd:true /f:text; done >> "$out" 2>&1 || true
-          elif [ "$RUNNER_OS" = "macOS" ]; then
-            log show --last 10m --predicate 'eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "CODE SIGNING" OR eventMessage CONTAINS[c] "killed"' >> "$out" 2>&1 || true
-          else
-            journalctl -k --since '-10min' 2>&1 | grep -iE 'out of memory|killed process' >> "$out" || true
-          fi
+          log show --last 10m --predicate 'eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "CODE SIGNING" OR eventMessage CONTAINS[c] "killed"' >> "$out" 2>&1 || true
 
       - name: Upload OS kill and memory evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-kill-forensics-${{ matrix.target }}-${{ github.run_attempt }}
+          name: os-kill-forensics-aarch64-apple-darwin-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-kill-forensics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-test:
+    # Informational only: no job needs it and its result never gates a required
+    # lane. The required macOS lane above stays mandatory.
+    name: Rust (windows-2025, informational)
+    runs-on: windows-2025
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust
+        run: cargo test --workspace --locked
+
+      # The explicit bash shell gives the Windows lane the same guarded script
+      # as the required lane; evidence collection never changes the result.
+      - name: Collect OS kill and memory evidence on failure
+        if: failure()
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/os-kill-forensics.log"
+          : > "$out" || true
+          for channel in System Application; do wevtutil qe "$channel" /c:40 /rd:true /f:text; done >> "$out" 2>&1 || true
+
+      - name: Upload OS kill and memory evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: os-kill-forensics-x86_64-pc-windows-msvc-${{ github.run_attempt }}
           path: ${{ runner.temp }}/os-kill-forensics.log
           if-no-files-found: warn
           retention-days: 14

@@ -408,7 +408,7 @@ jobs:
             ${{ runner.temp }}/native-functional-neovim.log
             build/test-logs/rust-artifact.*
             ${{ runner.temp }}/native-functional-evidence.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Require successful functional run
@@ -497,7 +497,7 @@ jobs:
             ${{ runner.temp }}/vscode-vsix/vsix-candidate.json
             ${{ runner.temp }}/vscode-vsix-download.json
             ${{ runner.temp }}/native-vscode-evidence.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       # A failing installed-extension run otherwise reports only a client-side
@@ -571,8 +571,21 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
     steps:
+      # A collapsed matrix result is not enough: collect the evidence each
+      # required host uploaded and validate the exact per-target set below.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Download mandatory per-target evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: native-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/readiness-evidence
+
       - name: Require every required job to succeed
         env:
           SOURCE_CHECKS_RESULT: ${{ needs.source-checks.result }}
@@ -593,3 +606,6 @@ jobs:
           check native-functional-consumers "$NATIVE_FUNCTIONAL_CONSUMERS_RESULT"
           check native-vscode-consumers "$NATIVE_VSCODE_CONSUMERS_RESULT"
           check required-vsix-gate "$REQUIRED_VSIX_GATE_RESULT"
+
+      - name: Require every required target's evidence to succeed
+        run: python3 scripts/check_release_automation.py --validate-readiness-evidence "$RUNNER_TEMP/readiness-evidence"
