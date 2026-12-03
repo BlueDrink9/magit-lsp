@@ -4,7 +4,7 @@ use common::{git, write};
 use common::{message_texts, RepoFixture, TestSession, WIDE_VIEWPORT};
 use magit_lsp::config::Profile;
 use magit_lsp::git::{
-    CherryPickState, ConflictState, GitRepo, MergeState, RebaseState, RevertState,
+    AmState, CherryPickState, ConflictState, GitRepo, MergeState, RebaseState, RevertState,
 };
 use tempfile::TempDir;
 
@@ -86,13 +86,23 @@ fn real_operations_distinguish_rebase_cherry_pick_revert_and_am() {
         .unwrap();
     assert!(patch.status.success());
     std::fs::write(dir.path().join("patch"), patch.stdout).unwrap();
-    failed_git(dir.path(), &["am", "patch"]);
+    failed_git(dir.path(), &["am", "--3way", "patch"]);
     assert_eq!(repo.rebase_state().unwrap(), None);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::Am(AmState { conflicted: true }))
+    );
+    let status = repo.status_listing().unwrap();
+    assert_eq!(
+        repo.paused_state_from_status(&status).unwrap(),
+        Some(ConflictState::Am(AmState { conflicted: true }))
+    );
     git(dir.path(), &["am", "--abort"]);
+    assert_eq!(repo.paused_state().unwrap(), None);
 }
 
 #[test]
-fn paused_owner_attributes_one_operation_and_leaves_am_unattributed() {
+fn paused_owner_attributes_one_operation_including_am() {
     let dir = repo();
     conflicting_history(dir.path());
     let main_commit = git(dir.path(), &["rev-parse", "main"]).trim().to_owned();
@@ -141,10 +151,14 @@ fn paused_owner_attributes_one_operation_and_leaves_am_unattributed() {
         .unwrap();
     assert!(patch.status.success());
     std::fs::write(dir.path().join("patch"), patch.stdout).unwrap();
-    failed_git(dir.path(), &["am", "patch"]);
-    assert_eq!(repo.paused_state().unwrap(), None);
+    failed_git(dir.path(), &["am", "--3way", "patch"]);
+    assert_eq!(
+        repo.paused_state().unwrap(),
+        Some(ConflictState::Am(AmState { conflicted: true }))
+    );
     assert_eq!(repo.rebase_state().unwrap(), None);
     git(dir.path(), &["am", "--abort"]);
+    assert_eq!(repo.paused_state().unwrap(), None);
 }
 
 #[test]
@@ -221,6 +235,35 @@ fn status_view_surfaces_paused_sequencer_owner_with_conflict_flag() {
     git(revert_dir.path(), &["revert", "--abort"]);
     revert_test.refresh();
     assert!(revert_test.tree().node("section:revert").is_none());
+
+    let am_dir = repo();
+    conflicting_history(am_dir.path());
+    let patch = std::process::Command::new("git")
+        .args(["format-patch", "--stdout", "main..topic"])
+        .current_dir(am_dir.path())
+        .output()
+        .unwrap();
+    assert!(patch.status.success());
+    std::fs::write(am_dir.path().join("patch"), patch.stdout).unwrap();
+    git(am_dir.path(), &["checkout", "main"]);
+    let mut am_test = TestSession::new(am_dir.path().to_string_lossy(), Profile::Standard);
+    am_test.open_status_view(WIDE_VIEWPORT);
+    failed_git(am_dir.path(), &["am", "--3way", "patch"]);
+    am_test.refresh();
+    {
+        let tree = am_test.tree();
+        let section = tree.node("section:am").expect("am section");
+        assert_eq!(section.kind, magit_lsp::tree::NodeKind::Section);
+        assert_eq!(section.section.as_deref(), Some("am"));
+        assert!(
+            tree.lines[section.start_line].contains("(conflicted)"),
+            "am conflict flag missing: {}",
+            tree.lines[section.start_line]
+        );
+    }
+    git(am_dir.path(), &["am", "--abort"]);
+    am_test.refresh();
+    assert!(am_test.tree().node("section:am").is_none());
 }
 
 #[test]

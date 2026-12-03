@@ -4,8 +4,8 @@
 //! only replace buffer lines and never compose the view themselves.
 
 use crate::git::{
-    CherryPickState, ConflictState, FileEntry, GitRepo, MergeState, RebaseState, RenameOrigins,
-    RevertState, StashEntry, Status, StatusCommit,
+    AmState, CherryPickState, ConflictState, FileEntry, GitRepo, MergeState, RebaseState,
+    RenameOrigins, RevertState, StashEntry, Status, StatusCommit,
 };
 use crate::patch::Hunk;
 use crate::tree::{
@@ -1283,6 +1283,7 @@ fn add_paused(tree: &mut Tree, paused: Option<ConflictState>) {
         ConflictState::Revert(RevertState { conflicted }) => {
             ("section:revert", "Revert", conflicted)
         }
+        ConflictState::Am(AmState { conflicted }) => ("section:am", "Am", conflicted),
     };
     let line = tree.lines.len();
     let text = if conflicted {

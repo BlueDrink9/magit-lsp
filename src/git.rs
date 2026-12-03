@@ -510,6 +510,13 @@ pub struct RevertState {
     pub conflicted: bool,
 }
 
+/// Git operation state relevant to an in-progress `git am` apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmState {
+    /// Whether Git has stopped for unresolved conflicts.
+    pub conflicted: bool,
+}
+
 /// The paused Git operation that owns the worktree and its conflict state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictState {
@@ -521,6 +528,8 @@ pub enum ConflictState {
     CherryPick(CherryPickState),
     /// A paused revert owns the worktree.
     Revert(RevertState),
+    /// A paused `git am` apply owns the worktree.
+    Am(AmState),
 }
 
 /// Outcome of one Git operation run through the shared conflict seam.
@@ -1097,6 +1106,9 @@ impl GitRepo {
         if self.git_dir.join("REVERT_HEAD").exists() {
             return Ok(Some(ConflictState::Revert(RevertState { conflicted })));
         }
+        if self.am_in_progress() {
+            return Ok(Some(ConflictState::Am(AmState { conflicted })));
+        }
         Ok(None)
     }
 
@@ -1139,7 +1151,27 @@ impl GitRepo {
         }))
     }
 
-    /// The paused rebase, merge, cherry-pick or revert that owns this worktree.
+    /// Detect an active `git am` apply in this worktree, including conflict state.
+    ///
+    /// The am backend owns the worktree through `rebase-apply` without the
+    /// `rebasing` file that marks an apply-backend rebase.
+    pub fn am_state(&self) -> Result<Option<AmState>> {
+        if !self.am_in_progress() {
+            return Ok(None);
+        }
+        Ok(Some(AmState {
+            conflicted: self.has_unmerged_paths()?,
+        }))
+    }
+
+    /// Whether a `git am` apply currently owns this worktree.
+    fn am_in_progress(&self) -> bool {
+        let apply_dir = self.git_dir.join("rebase-apply");
+        apply_dir.is_dir() && !apply_dir.join("rebasing").exists()
+    }
+
+    /// The paused rebase, merge, cherry-pick, revert or `git am` apply that
+    /// owns this worktree.
     ///
     /// Git leaves at most one of these markers behind, so the detectors are
     /// tried in a fixed order and the first owner wins.
@@ -1155,6 +1187,9 @@ impl GitRepo {
         }
         if let Some(state) = self.revert_state()? {
             return Ok(Some(ConflictState::Revert(state)));
+        }
+        if let Some(state) = self.am_state()? {
+            return Ok(Some(ConflictState::Am(state)));
         }
         Ok(None)
     }
@@ -1940,13 +1975,15 @@ impl GitRepo {
         }
     }
 
-    /// The conflicted rebase, merge, cherry-pick or revert that owns the worktree, if any.
+    /// The conflicted rebase, merge, cherry-pick, revert or `git am` apply that
+    /// owns the worktree, if any.
     fn conflicted_state(&self) -> Result<Option<ConflictState>> {
         Ok(self.paused_state()?.filter(|state| match state {
             ConflictState::Rebase(state) => state.conflicted,
             ConflictState::Merge(state) => state.conflicted,
             ConflictState::CherryPick(state) => state.conflicted,
             ConflictState::Revert(state) => state.conflicted,
+            ConflictState::Am(state) => state.conflicted,
         }))
     }
 
