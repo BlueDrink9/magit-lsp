@@ -3407,6 +3407,20 @@ fn create_view(
                 end,
             )?))
         }
+        ViewKind::Other(name) if name == "blame" => {
+            let path = args
+                .and_then(|args| args.get("path"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("The `blame` view requires a `path` argument."))?;
+            let revision = args
+                .and_then(|args| args.get("revision"))
+                .and_then(Value::as_str);
+            Ok(Box::new(crate::blame_view::BlameView::new(
+                GitRepo::open(repo_path)?,
+                path,
+                revision,
+            )?))
+        }
         ViewKind::Other(name) if name == "revision" => {
             let oid = args
                 .and_then(|args| args.get("oid"))

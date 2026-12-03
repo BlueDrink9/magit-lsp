@@ -2,6 +2,7 @@
 #![deny(clippy::print_stdout)]
 #![deny(clippy::dbg_macro)]
 
+pub mod blame_view;
 pub mod cherry_view;
 pub mod cli;
 pub mod commands;

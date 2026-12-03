@@ -10,7 +10,7 @@ Initialize selects Plain when `capabilities.experimental.magit` is absent. A dec
 | Method | Params | Returns |
 | --- | --- | --- |
 | `initialize` | `clientInfo`; rich clients declare `capabilities.experimental.magit` with `v` and optional `minimumVersion`. Absence selects Plain. `profile?` remains in initializationOptions. | server capabilities, including `experimental.magit.protocolVersion` |
-| `view/open` | `{kind, args?, placement?, viewport}`. `status` needs `args.repo_path`; `log` takes log options; `revision` `{oid}`; `diff` `{from, to}` with optional `operator` (`..` default, `...` allowed); `refs` and `reflog` take no args; `line-history` `{path, start, end}`; `file-at-revision` `{revision, path}` | `ViewDescriptor` |
+| `view/open` | `{kind, args?, placement?, viewport}`. `status` needs `args.repo_path`; `log` takes log options; `revision` `{oid}`; `diff` `{from, to}` with optional `operator` (`..` default, `...` allowed); `refs` and `reflog` take no args; `line-history` `{path, start, end}`; `file-at-revision` `{revision, path}`; `blame` `{path}` with optional `{revision}` | `ViewDescriptor` |
 | `view/close` | `{viewId}` | — |
 | `view/key` | `{viewId, version, key, editorMode, cursor: {line, column}, selection?: {startLine, endLine}}` | `{effects: [...]}` |
 | `view/invoke` | `{viewId, version?, command, args?, cursor?, selection?}` | `{effects: [...]}` |

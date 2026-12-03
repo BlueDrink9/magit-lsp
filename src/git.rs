@@ -377,6 +377,21 @@ pub struct LineHistoryEntry {
     pub subject: String,
 }
 
+/// One annotated line from `git blame`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// Object ID of the commit blamed for the line.
+    pub oid: String,
+    /// Author display name.
+    pub author: String,
+    /// Author date as `YYYY-MM-DD`.
+    pub date: String,
+    /// Subject line of the blamed commit.
+    pub summary: String,
+    /// The file line's content, without its trailing newline.
+    pub content: String,
+}
+
 /// One HEAD reflog entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -3475,6 +3490,30 @@ impl GitRepo {
             .collect())
     }
 
+    /// Annotate every line of `path` at `revision` (default the worktree file).
+    ///
+    /// Porcelain output carries each line's commit, author, date and summary in
+    /// one pass. A target Git cannot blame - an unborn branch, an untracked
+    /// path, or a revision where the path is absent - has nothing to annotate,
+    /// so it yields an empty list and the view renders its message row rather
+    /// than an error, mirroring [`Self::line_history`].
+    pub fn blame(&self, path: &str, revision: Option<&str>) -> Result<Vec<BlameLine>> {
+        if let Some(revision) = revision {
+            Self::reject_option_like("revision", revision)?;
+        }
+        let mut args = vec!["blame", "--porcelain"];
+        if let Some(revision) = revision {
+            args.push(revision);
+        }
+        args.push("--");
+        args.push(path);
+        let output = match self.run(&args) {
+            Ok(output) => output,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(parse_blame_porcelain(&output))
+    }
+
     /// Every configured remote name.
     pub fn remote_names(&self) -> Result<Vec<String>> {
         let output = self.run(&["remote"])?;
@@ -4912,6 +4951,106 @@ fn decode_todo_commit_batch(output: &str, expected: usize) -> Result<Vec<Result<
             }
         })
         .collect())
+}
+
+/// Parse `git blame --porcelain` output into one entry per file line.
+///
+/// Commit metadata is printed once per commit, so it is cached by object ID and
+/// reused for later lines that share it.
+fn parse_blame_porcelain(output: &str) -> Vec<BlameLine> {
+    #[derive(Clone, Default)]
+    struct Meta {
+        author: String,
+        timestamp: String,
+        tz: String,
+        summary: String,
+    }
+
+    let mut by_oid: std::collections::HashMap<String, Meta> = std::collections::HashMap::new();
+    let mut current_oid: Option<String> = None;
+    let mut current = Meta::default();
+    let mut lines = Vec::new();
+
+    for raw in output.lines() {
+        if let Some(content) = raw.strip_prefix('\t') {
+            let Some(oid) = current_oid.take() else {
+                continue;
+            };
+            let meta = by_oid.entry(oid.clone()).or_insert_with(|| current.clone());
+            lines.push(BlameLine {
+                oid,
+                author: meta.author.clone(),
+                date: blame_date(&meta.timestamp, &meta.tz),
+                summary: meta.summary.clone(),
+                content: content.to_string(),
+            });
+            continue;
+        }
+        if let Some(oid) = blame_header_oid(raw) {
+            current = by_oid.get(oid).cloned().unwrap_or_default();
+            current_oid = Some(oid.to_string());
+            continue;
+        }
+        if let Some(value) = raw.strip_prefix("author ") {
+            current.author = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("author-time ") {
+            current.timestamp = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("author-tz ") {
+            current.tz = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("summary ") {
+            current.summary = value.to_string();
+        }
+    }
+    lines
+}
+
+/// The object ID from a blame porcelain header line, if `line` is one.
+fn blame_header_oid(line: &str) -> Option<&str> {
+    let oid = line.split(' ').next()?;
+    (oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(oid)
+}
+
+/// Format a blame author timestamp as the author's local `YYYY-MM-DD` date.
+fn blame_date(timestamp: &str, tz: &str) -> String {
+    let Ok(seconds) = timestamp.trim().parse::<i64>() else {
+        return String::new();
+    };
+    utc_date(seconds + tz_offset(tz))
+}
+
+/// The signed offset in seconds encoded by a `+HHMM`/`-HHMM` timezone.
+fn tz_offset(tz: &str) -> i64 {
+    if tz.len() != 5 {
+        return 0;
+    }
+    let Ok(hours) = tz[1..3].parse::<i64>() else {
+        return 0;
+    };
+    let Ok(minutes) = tz[3..5].parse::<i64>() else {
+        return 0;
+    };
+    let offset = hours * 3600 + minutes * 60;
+    match tz.as_bytes()[0] {
+        b'-' => -offset,
+        b'+' => offset,
+        _ => 0,
+    }
+}
+
+/// Format a Unix timestamp as a UTC `YYYY-MM-DD` date.
+fn utc_date(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[cfg(test)]
