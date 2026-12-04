@@ -240,6 +240,7 @@
 --- Exactly one of the alternative shapes applies.
 ---@alias Menu.MenuStatus Menu.MenuStatus.Variant1
 ---| Menu.MenuStatus.Variant2
+---| Menu.MenuStatus.Variant3
 
 ---@class Menu.MenuStatus.Variant1
 ---@field status "implemented"
@@ -248,6 +249,10 @@
 ---@class Menu.MenuStatus.Variant2
 ---@field roadmapId string
 ---@field status "planned"
+
+--- Listed but managed elsewhere for this client; invoking it reports why.
+---@class Menu.MenuStatus.Variant3
+---@field status "disabled"
 
 --- How an option's value is collected. Prompts arrive in R-3.1.
 --- Exactly one of the alternative shapes applies.
@@ -345,6 +350,7 @@
 --- Exactly one of the alternative shapes applies.
 ---@alias ViewRender.MenuStatus ViewRender.MenuStatus.Variant1
 ---| ViewRender.MenuStatus.Variant2
+---| ViewRender.MenuStatus.Variant3
 
 ---@class ViewRender.MenuStatus.Variant1
 ---@field status "implemented"
@@ -353,6 +359,10 @@
 ---@class ViewRender.MenuStatus.Variant2
 ---@field roadmapId string
 ---@field status "planned"
+
+--- Listed but managed elsewhere for this client; invoking it reports why.
+---@class ViewRender.MenuStatus.Variant3
+---@field status "disabled"
 
 --- How an option's value is collected. Prompts arrive in R-3.1.
 --- Exactly one of the alternative shapes applies.

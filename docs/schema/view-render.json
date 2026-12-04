@@ -150,6 +150,19 @@
             "roadmapId"
           ],
           "type": "object"
+        },
+        {
+          "description": "Listed but managed elsewhere for this client; invoking it reports why.",
+          "properties": {
+            "status": {
+              "const": "disabled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
         }
       ]
     },

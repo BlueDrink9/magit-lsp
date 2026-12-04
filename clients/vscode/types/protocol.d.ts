@@ -373,6 +373,9 @@ export namespace Menu {
     | {
         roadmapId: string;
         status: "planned";
+      }
+    | {
+        status: "disabled";
       };
 
   /**
@@ -527,6 +530,9 @@ export namespace ViewRender {
     | {
         roadmapId: string;
         status: "planned";
+      }
+    | {
+        status: "disabled";
       };
 
   /**
