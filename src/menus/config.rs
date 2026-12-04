@@ -99,13 +99,20 @@ pub fn annotate(menu: &mut Menu, repo: &GitRepo) {
 /// Render the Server rows with the effective value from the resolved
 /// configuration. This is the value the running server applies, including the
 /// user file, initialization options and a trusted repository file.
-pub fn annotate_server(menu: &mut Menu, config: &Config) {
+///
+/// When `rich` is set, the rows a rich client's editor owns (`P` profile and
+/// `k` status.key_hints) are marked [`MenuStatus::Disabled`]: the effective
+/// value still shows, but writing them is refused.
+pub fn annotate_server(menu: &mut Menu, config: &Config, rich: bool) {
     for group in &mut menu.groups {
         if group.title != "Server" {
             continue;
         }
         for item in &mut group.items {
-            let Item::Action { key, label, .. } = item else {
+            let Item::Action {
+                key, label, status, ..
+            } = item
+            else {
                 continue;
             };
             let Some(base) = server_base_label(key) else {
@@ -125,6 +132,9 @@ pub fn annotate_server(menu: &mut Menu, config: &Config) {
                 continue;
             };
             *label = format!("{base} ({value})");
+            if rich && matches!(key.as_str(), "P" | "k") {
+                *status = crate::menu::MenuStatus::Disabled;
+            }
         }
     }
 }

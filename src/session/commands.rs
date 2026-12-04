@@ -279,6 +279,7 @@ impl Session {
             }
 
             let keymaps = Arc::clone(&self.keymaps);
+            let rich = self.rich_capabilities.is_some();
             let mut ctx = commands::CommandCtx::new(
                 view,
                 &repo_path,
@@ -289,6 +290,7 @@ impl Session {
                 key,
                 self.diff_context,
                 ui,
+                rich,
             );
             let outcome = (command.run)(&mut ctx)?;
             let effects = ctx.into_effects();

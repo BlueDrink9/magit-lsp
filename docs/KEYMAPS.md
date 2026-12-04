@@ -329,6 +329,14 @@ shows the effective value the running server applies; type a new value, or
 | `t` | Set `actions.title_style`: `plain`, `mnemonic`, `path`, or `mnemonicPath` |
 | `i` | Set `pick.max_items`: a non-negative integer |
 
+A rich client (one that negotiated `capabilities.experimental.magit`) owns
+keymaps at the editor level, so the `P` (`profile`) and `k`
+(`status.key_hints`) rows are rendered disabled and muted for those clients.
+They still show the effective value, but invoking either reports that the
+setting is managed by the editor and writes nothing. Keymaps come from the
+`profile` in the editor's setup (for example `initializationOptions`), not from
+this menu. Plain clients keep the full set of settable rows below.
+
 An invalid value reports a message and writes nothing. A successful write
 reloads the configuration and re-renders the menu with the new effective
 values.

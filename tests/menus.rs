@@ -8,9 +8,25 @@ use common::*;
 use magit_lsp::commands::{registry, CommandStatus, Scope};
 use magit_lsp::config::{ConfigService, LoadOptions, Profile};
 use magit_lsp::menu::{Item, Menu, MenuStatus};
+use magit_lsp::presentation::RichCapabilities;
+use magit_lsp::protocol::{KeyModifiers, KeymapDelivery};
 use magit_lsp::view::{Placement, ViewDescriptor, ViewKind, Viewport};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tempfile::TempDir;
+
+/// Rich capabilities with no optional features; enough to select the rich
+/// presentation, which owns editor-level settings such as keymaps.
+fn rich_caps() -> RichCapabilities {
+    RichCapabilities {
+        keys: KeymapDelivery::Dynamic,
+        modifiers: KeyModifiers::Basic,
+        layout: BTreeSet::new(),
+        effects: BTreeSet::new(),
+        prompts: BTreeSet::new(),
+        pick: None,
+    }
+}
 
 fn actions(menu: &Menu) -> Vec<&Item> {
     menu.groups
@@ -1199,5 +1215,95 @@ fn config_menu_opens_from_status_with_scopes_and_current_explicit_values() {
             let item = menu.item(key).expect("server row");
             assert_eq!(item.label(), label, "{}: {key}", profile.as_str());
         }
+        for key in ["P", "k"] {
+            assert!(
+                matches!(
+                    menu.item(key),
+                    Some(Item::Action {
+                        status: MenuStatus::Implemented,
+                        ..
+                    })
+                ),
+                "{}: a Plain client can still set {key}",
+                profile.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn config_menu_disables_editor_managed_rows_for_rich_clients() {
+    let config_dir = TempDir::new().unwrap();
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .build();
+    let config_path = config_dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "profile = \"vim\"\n[diff]\ncontext = 7\n[status]\nkey_hints = false\n",
+    )
+    .unwrap();
+    let service = Arc::new(
+        ConfigService::load(LoadOptions {
+            config_path: Some(config_path),
+            ..Default::default()
+        })
+        .expect("load the user config under test"),
+    );
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.session_mut().set_rich_capabilities(Some(rich_caps()));
+    test.session_mut().set_config_service(service);
+    test.ack();
+
+    let outcome = test.press("e");
+    let (render, _keymap) = outcome.opened.first().expect("the config menu opens");
+    let menu = test.menu(&render.view_id).expect("config menu model");
+    for (key, label) in [
+        ("P", "Set profile (vim)"),
+        ("k", "Set status.key_hints (false)"),
+    ] {
+        let item = menu.item(key).expect("gated server row");
+        assert_eq!(item.label(), label, "{key} still shows the effective value");
+        assert!(
+            matches!(
+                item,
+                Item::Action {
+                    status: MenuStatus::Disabled,
+                    ..
+                }
+            ),
+            "{key} is disabled for a rich client: {item:?}"
+        );
+    }
+    for key in ["c", "v", "m", "t", "i"] {
+        assert!(
+            matches!(
+                menu.item(key),
+                Some(Item::Action {
+                    status: MenuStatus::Implemented,
+                    ..
+                })
+            ),
+            "{key} stays settable for a rich client"
+        );
+    }
+
+    // Gated labels render muted, not as ordinary implemented headings.
+    let tree = menu.render(Viewport {
+        cols: 100,
+        rows: 30,
+    });
+    for key in ["P", "k"] {
+        let line = tree
+            .lines
+            .iter()
+            .position(|line| line.contains(&format!("  {key}  Set ")))
+            .unwrap_or_else(|| panic!("{key} renders: {:?}", tree.lines));
+        assert!(
+            tree.tokens
+                .iter()
+                .any(|token| token.line == line && token.token_type == "muted"),
+            "{key} label renders muted at that line"
+        );
     }
 }

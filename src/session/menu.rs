@@ -500,7 +500,7 @@ impl Session {
                 )],
                 ..InvokeResult::empty()
             }),
-            MenuStatus::Implemented => {
+            MenuStatus::Implemented | MenuStatus::Disabled => {
                 if !matches!(
                     command.as_str(),
                     "common.cancel" | "menu.back" | "menu.reset-args"

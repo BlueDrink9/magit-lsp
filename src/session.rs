@@ -44,7 +44,7 @@ fn unsupported_menu_item(status: MenuStatus, label: &str) -> Option<InvokeResult
         MenuStatus::Planned { roadmap_id } => {
             format!("Not implemented yet: {label} (roadmap {roadmap_id})")
         }
-        MenuStatus::Implemented => return None,
+        MenuStatus::Implemented | MenuStatus::Disabled => return None,
     };
     Some(InvokeResult {
         effects: vec![Effect::message(MessageLevel::Info, message)],
@@ -2916,6 +2916,7 @@ impl Session {
                 mut effects,
             } => {
                 let view = self.views.get_mut(&pending.view_id).expect("checked view");
+                let rich = self.rich_capabilities.is_some();
                 let mut ctx = commands::CommandCtx::new(
                     view,
                     &self.repo_path,
@@ -2926,6 +2927,7 @@ impl Session {
                     None,
                     self.diff_context,
                     &crate::ui::NullUi,
+                    rich,
                 );
                 let outcome = commands::resume_prompt(&mut ctx, action, answer)?;
                 effects.extend(ctx.into_effects());

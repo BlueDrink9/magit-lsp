@@ -58,6 +58,13 @@ same parser the loader uses, never writes `.git/config` or a repository
 `.magit-lsp.toml`, and reloads so the menu shows the new effective value. See
 [KEYMAPS.md §5.4.7](KEYMAPS.md#547-config-menu-supported-subset).
 
+Rich clients (those that negotiate the rich presentation) own keymaps at the
+editor level, so in those sessions the `profile` and `status.key_hints` rows
+are disabled and show the effective value without being settable: invoking
+them reports that the editor manages the setting and writes nothing. Set the
+keymap `profile` in the editor's own setup instead, for example through
+`initializationOptions`. Plain sessions keep writing all the options above.
+
 Default bindings for both profiles are in [KEYMAPS.md](KEYMAPS.md).
 
 ## Logging

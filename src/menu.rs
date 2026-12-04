@@ -28,7 +28,7 @@ impl Attributes {
     fn of(item: &Item, live: bool) -> Self {
         Self {
             planned: matches!(item.status(), MenuStatus::Planned { .. }),
-            disabled: !live,
+            disabled: !live || matches!(item.status(), MenuStatus::Disabled),
         }
     }
 
@@ -908,7 +908,7 @@ fn key_token(item: &Item) -> &'static str {
 fn label_token(item: &Item) -> &'static str {
     match item.status() {
         MenuStatus::Implemented => "heading",
-        MenuStatus::Planned { .. } => "muted",
+        MenuStatus::Planned { .. } | MenuStatus::Disabled => "muted",
     }
 }
 
@@ -916,6 +916,7 @@ fn status_name(status: &MenuStatus) -> String {
     match status {
         MenuStatus::Implemented => "implemented".to_string(),
         MenuStatus::Planned { roadmap_id } => format!("planned:{roadmap_id}"),
+        MenuStatus::Disabled => "disabled".to_string(),
     }
 }
 

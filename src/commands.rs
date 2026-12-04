@@ -1920,6 +1920,10 @@ pub struct CommandCtx<'a> {
     /// The session's configuration service, when one is attached, so the config
     /// menu can read effective values and persist server settings.
     pub config: Option<Arc<crate::config::ConfigService>>,
+    /// Whether the client negotiated the rich presentation. Rich clients own
+    /// editor-level settings such as keymaps, so the config menu greys those
+    /// rows out instead of writing them.
+    pub rich: bool,
     effects: Vec<Effect>,
 }
 
@@ -1935,6 +1939,7 @@ impl<'a> CommandCtx<'a> {
         key: Option<String>,
         diff_context: u32,
         ui: &'a dyn crate::ui::PromptUi,
+        rich: bool,
     ) -> Self {
         let config = view.server_config.clone();
         Self {
@@ -1948,6 +1953,7 @@ impl<'a> CommandCtx<'a> {
             diff_context,
             ui,
             config,
+            rich,
             effects: Vec::new(),
         }
     }
@@ -5807,8 +5813,20 @@ fn config_set_server(ctx: &mut CommandCtx<'_>, setting: &str) -> Result<CommandO
     })
 }
 
+/// Refuse a setting the editor owns; the row is greyed out for rich clients.
+const EDITOR_MANAGED_SETTING: &str = "Managed by your editor, not this menu: keymaps come from the `profile` in your editor's setup (e.g. initialization options). No change was written.";
+
+/// Report that a gated setting is managed by the editor and write nothing.
+fn refuse_editor_managed(ctx: &mut CommandCtx<'_>) -> CommandOutcome {
+    ctx.info(EDITOR_MANAGED_SETTING);
+    CommandOutcome::default()
+}
+
 /// Set the profile through the config menu.
 fn config_set_server_profile(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if ctx.rich {
+        return Ok(refuse_editor_managed(ctx));
+    }
     config_set_server(ctx, "profile")
 }
 
@@ -5824,6 +5842,9 @@ fn config_set_server_section_visibility(ctx: &mut CommandCtx<'_>) -> Result<Comm
 
 /// Set `status.key_hints` through the config menu.
 fn config_set_server_key_hints(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    if ctx.rich {
+        return Ok(refuse_editor_managed(ctx));
+    }
     config_set_server(ctx, "status.key_hints")
 }
 
@@ -5862,7 +5883,7 @@ fn open_config(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
             .map(Arc::new)
         });
     if let Some(config) = config {
-        crate::menus::config::annotate_server(&mut menu, &config);
+        crate::menus::config::annotate_server(&mut menu, &config, ctx.rich);
     }
     Ok(CommandOutcome {
         open_menu: Some(menu),

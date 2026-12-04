@@ -83,6 +83,8 @@ pub enum MenuStatus {
         #[serde(rename = "roadmapId")]
         roadmap_id: String,
     },
+    /// Listed but managed elsewhere for this client; invoking it reports why.
+    Disabled,
 }
 
 /// One switch, option or action of a menu.

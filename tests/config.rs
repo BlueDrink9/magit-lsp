@@ -925,12 +925,28 @@ fn hot_reload_picks_up_changes_and_keeps_the_previous_config_on_error() {
 mod config_menu_actions {
     use magit_lsp::config::{ConfigService, LoadOptions, Profile};
     use magit_lsp::git::{ConfigScope, GitRepo};
+    use magit_lsp::presentation::RichCapabilities;
     use magit_lsp::protocol::ViewInvokeParams;
+    use magit_lsp::protocol::{KeyModifiers, KeymapDelivery};
     use magit_lsp::session::InvokeResult;
     use magit_lsp_test_support::{message_texts, RepoFixture, TestSession, TEN_LINES};
     use serde_json::{json, Value};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    /// Rich capabilities with no optional features; enough to select the rich
+    /// presentation, which owns editor-level settings such as keymaps.
+    fn rich_caps() -> RichCapabilities {
+        RichCapabilities {
+            keys: KeymapDelivery::Dynamic,
+            modifiers: KeyModifiers::Basic,
+            layout: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            prompts: BTreeSet::new(),
+            pick: None,
+        }
+    }
 
     fn fixture() -> RepoFixture {
         RepoFixture::new()
@@ -1133,6 +1149,54 @@ mod config_menu_actions {
         assert_eq!(
             menu.item("P").expect("profile row").label(),
             "Set profile (standard)"
+        );
+    }
+
+    #[test]
+    fn rich_client_cannot_set_editor_managed_server_settings() {
+        const MESSAGE: &str = "Managed by your editor, not this menu: keymaps come from the `profile` in your editor's setup (e.g. initialization options). No change was written.";
+        let dir = TempDir::new().unwrap();
+        let user = dir.path().join("config.toml");
+        std::fs::write(&user, "profile = \"vim\"\n[status]\nkey_hints = true\n").unwrap();
+        let service = Arc::new(
+            ConfigService::load(LoadOptions {
+                config_path: Some(user.clone()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let fixture = fixture();
+        let (mut test, _initial) = TestSession::open_status(&fixture, Profile::Vim);
+        test.session_mut().set_config_service(service.clone());
+        test.session_mut().set_rich_capabilities(Some(rich_caps()));
+        test.ack();
+
+        test.press("e");
+        let before_file = std::fs::read_to_string(&user).unwrap();
+        let before_config = service.config();
+        // A queued answer would be consumed by a prompt if one were wrongly
+        // started; the refusal must not ask for a value at all.
+        test.ui.reply_text(Some("standard".to_string()));
+        let result = test.press("P");
+        assert_eq!(
+            message_texts(&result.effects),
+            vec![MESSAGE],
+            "the gated row reports why it is not settable: {:?}",
+            result.effects
+        );
+        assert_eq!(
+            std::fs::read_to_string(&user).unwrap(),
+            before_file,
+            "the user config is untouched"
+        );
+        assert!(
+            Arc::ptr_eq(&service.config(), &before_config),
+            "no reload replaced the effective configuration"
+        );
+        assert!(result.opened.is_empty(), "the menu did not reopen");
+        assert!(
+            !local_config(&fixture).contains("profile"),
+            "a gated write never touches repository Git config"
         );
     }
 
