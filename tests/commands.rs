@@ -47,6 +47,7 @@ const EXPECTED: &[&str] = &[
     "status.apply",
     "open.commit",
     "open.branch",
+    "open.config",
     "open.log",
     "open.diff",
     "open.fetch",
@@ -517,6 +518,7 @@ const MENU_NAMESPACES: &[&str] = &[
     "diff",
     "patch",
     "blame",
+    "config",
 ];
 
 #[test]
