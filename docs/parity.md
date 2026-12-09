@@ -308,7 +308,7 @@
 | `magit-log-matching-branches` | `l B` | `log.matching-branches` | Planned R-5.1 | log |
 | `magit-log-matching-tags` | `l T` | `log.matching-tags` | Planned R-5.1 | log |
 | `magit-log-merged` | `l m` | `log.merged` | Planned R-5.1 | log |
-| `magit-reflog-current` | `l r` | `log.reflog-current` | Planned R-5.1 | log |
+| `magit-reflog-current` | `l r` | `log.reflog-current` | Implemented | log |
 | `magit-reflog-other` | `l O` | `log.reflog-other` | Planned R-5.1 | log |
 | `magit-reflog-head` | `l H` | `log.reflog-head` | Planned R-5.1 | log |
 | `magit-wip-log-index` | `l i` | `log.wiplog-index` | Planned R-5.1 | log |

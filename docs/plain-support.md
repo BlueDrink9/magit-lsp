@@ -139,7 +139,7 @@ This table is generated from command registry metadata (`Command::effects`, `Com
 | `log.matching-tags` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `log.merged` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `log.other` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
-| `log.reflog-current` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
+| `log.reflog-current` | menu-action | Implemented | — | — | Available | Available | Available | — |
 | `log.reflog-head` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `log.reflog-objects` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
 | `log.reflog-other` | menu-action | Planned (R-5.1) | — | — | Planned (R-5.1) | Planned (R-5.1) | Planned (R-5.1) | — |
