@@ -1,7 +1,7 @@
-# Release foundation (R-REL-1, not release approval)
+# Release foundation and v0.2.0 publication (R-REL-1)
 
-This is a prepared release foundation, not an approved release. Two tracked
-workflows cover the automation boundary: `.github/workflows/release.yml` is the
+This documents the release foundation and the published v0.2.0 release. Two
+tracked workflows cover the automation boundary: `.github/workflows/release.yml` is the
 read-only, unprivileged producer that builds and packages the release candidate,
 and `.github/workflows/publish.yml` is the protected publisher that runs only
 after a successful push of a version-aligned `vX.Y.Z` tag. Publication is never
@@ -11,10 +11,10 @@ independently peels the tag to the built source before the protected `publish`
 environment performs any mutation. Because the publisher is `workflow_run`-based
 and checks out the default branch, both workflow definitions must already be on
 the default branch before the release tag is pushed; a tag run cannot introduce
-them. No hosted tag run has happened, no tag has been pushed, no trusted
-publisher registration is configured and nothing has been published. GitHub
-Actions artifacts are short-lived CI outputs, **not** GitHub Release assets.
-R-REL-1 and the release go/no-go remain open.
+them. The v0.2.0 tag was pushed on 2026-12-02; its hosted tag run created the
+GitHub Release and published the same tested VSIX to the VS Code Marketplace
+and Open VSX. GitHub Actions artifacts are short-lived CI outputs, **not**
+GitHub Release assets. R-REL-1 and the next release go/no-go remain open.
 
 Client setup/discovery and on-demand Neovim examples are in
 [CLIENT_INSTALL](CLIENT_INSTALL.md); human-only README image guidance is in
@@ -361,14 +361,14 @@ installation evidence is implied by the command-line smoke.
   client/protocol/specification/documentation Apache-2.0 exceptions. Cargo description
   and repository metadata are present. Dependency/upstream-license and
   corresponding-source review and publication approval remain open.
-* Marketplace and Open VSX test publications, actual VSIX install smoke,
-  client discovery, release notes and both-client native evidence remain gates.
-  The current extension uses an external server; no bundled server, automatic
-  installer or published extension is promised. Binary users need no Rust;
-  source installation does.
+* Actual VSIX install smoke, client discovery, release notes and both-client
+  native evidence were gates before v0.2.0 was published. The current extension
+  uses an external server; no bundled server or automatic installer is
+  promised. Binary users need no Rust; source installation does.
 * Preserve the disclosed BUG-READ-1 limitation; do not turn this foundation into
   a responsiveness fix. Full regression, phase evidence and explicit **pre-tag
-  human go/no-go** for v0.2.0 remain required. No tag/publish approval is implied.
+  human go/no-go** for the next release remain required. No tag/publish
+  approval is implied.
 
 ### Crate publication scope audit (2026-11-21)
 
@@ -392,9 +392,10 @@ unittest tests, 0 skips, including the real-binary package/install/launch smoke;
 shellcheck and `git diff --check` passed. That local evidence did not close
 hosted or publication gates, and it does not authorize the current chain.
 
-Hosted evidence and approval remain pending. No hosted tag run has produced the
-mandatory Ubuntu 22.04 GNU and macOS arm64 outcomes or the single
-VSIX, and no `release-publish` environment registration exists.
+Hosted evidence now exists for v0.2.0: the tag run produced the mandatory
+Ubuntu 22.04 GNU and macOS arm64 outcomes and the single VSIX, created the
+GitHub Release, and published the same VSIX to the VS Code Marketplace and
+Open VSX. Approval and registration gates apply to the next release.
 
 Once those gates and an explicit human go/no-go exist, an authorized maintainer
 proceeds only by pushing a version-aligned `vX.Y.Z` tag at the approved commit,

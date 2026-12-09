@@ -1,6 +1,8 @@
 # magit-lsp
 
 [![Licensing: GPL-3.0-only / Apache-2.0](https://img.shields.io/badge/licensing-GPL--3.0--only%20%2F%20Apache--2.0-blue)](LICENSING.md)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/BlueDrink9.magit-lsp)](https://marketplace.visualstudio.com/items?itemName=BlueDrink9.magit-lsp)
+[![Open VSX](https://img.shields.io/open-vsx/v/BlueDrink9/magit-lsp)](https://open-vsx.org/extension/BlueDrink9/magit-lsp)
 
 Magit, the powerful and much-loved Git interface, as a language server any editor can use.
 

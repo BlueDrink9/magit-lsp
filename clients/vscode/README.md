@@ -5,9 +5,10 @@ structure, rendering and actions; this extension only displays the server's
 text verbatim, forwards canonical keys and commands, and answers prompts.
 
 Magit-style status, log, diff, branch, rebase and commit views rendered by the
-same server binary the Neovim client uses. The extension is not yet published on
-the Marketplace or Open VSX; install a locally packaged VSIX (below) until an
-approved release exists. See
+same server binary the Neovim client uses. Version 0.2.0 is available from the
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=BlueDrink9.magit-lsp)
+and [Open VSX](https://open-vsx.org/extension/BlueDrink9/magit-lsp); install a
+locally packaged VSIX (below) only when testing an unreleased build. See
 [client installation](../../docs/CLIENT_INSTALL.md) for server and source
 options.
 
