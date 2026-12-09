@@ -2387,6 +2387,7 @@ fn build() -> Registry {
             status: CommandStatus::Implemented,
             run: copy_value,
             effects: &[EffectKind::Clipboard],
+            target: CommandTarget::View,
         },
         command! {
             id: "common.visit",
@@ -6383,7 +6384,9 @@ fn copy_value(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         .map(|selection| (selection.start_line, selection.end_line));
     match source.copy_value(ctx.cursor.map(|cursor| cursor.line), selection) {
         Some(text) => ctx.effects.push(Effect::Clipboard { text }),
-        None => ctx.info("Nothing to copy here"),
+        None => ctx
+            .effects
+            .push(Effect::message(MessageLevel::Warn, "Nothing to copy here")),
     }
     Ok(CommandOutcome::default())
 }

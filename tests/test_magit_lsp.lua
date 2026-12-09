@@ -2526,9 +2526,76 @@ T["y y copies the value at point to the clipboard"] = function()
   child.type_keys(50, "yy")
   MiniTest.expect.equality(copied(), true, "the path was copied")
   MiniTest.expect.equality(child.lua_get([[vim.fn.getreg('+')]]), "f.txt")
+
+  -- The default cursor sits on the `Head:` header, which carries no copyable
+  -- value. That failing yank must say so visibly instead of looking like a
+  -- dead key.
+  child.lua([[
+    ORIGINAL_NOTIFY = vim.notify
+    NOTIFIES = {}
+    vim.notify = function(msg, level) table.insert(NOTIFIES, { msg = msg, level = level }) end
+  ]])
+  clear()
+  child.api.nvim_win_set_cursor(0, { 1, 0 })
+  child.type_keys(50, "yy")
+  local reported = vim.wait(5000, function()
+    return child.lua_get("#NOTIFIES") > 0
+  end, 20)
+  child.lua("vim.notify = ORIGINAL_NOTIFY; ORIGINAL_NOTIFY = nil")
+  MiniTest.expect.equality(reported, true, "the failing yank reported a message")
+  MiniTest.expect.equality(child.lua_get([[vim.fn.getreg('+')]]), "", "nothing was copied")
+  MiniTest.expect.equality(child.lua_get("NOTIFIES[1].msg"), "Nothing to copy here")
+  MiniTest.expect.equality(child.lua_get("NOTIFIES[1].level"), child.lua_get("vim.log.levels.WARN"))
 end
 
 local wait_menu = dofile("tests/magit_lsp/menu.lua")(T, child, setup_child)
+
+T["y y in dispatch copies the item label without an error"] = function()
+  -- A provider keeps `+` deterministic in headless runs.
+  child.lua([[
+    CLIP = nil
+    vim.g.clipboard = {
+      name = 'test',
+      copy = {
+        ['+'] = function(lines) CLIP = lines end,
+        ['*'] = function(lines) CLIP = lines end,
+      },
+      paste = {
+        ['+'] = function() return CLIP or { '' } end,
+        ['*'] = function() return CLIP or { '' } end,
+      },
+    }
+  ]])
+  setup_child()
+  child.type_keys(50, "g?")
+  local menu = wait_menu()
+  MiniTest.expect.equality(type(menu), "table", "the dispatch menu opened")
+
+  local target
+  for index, line in ipairs(menu.lines) do
+    if line:find("y y", 1, true) and line:find("Copy thing at point", 1, true) then
+      target = index
+    end
+  end
+  MiniTest.expect.equality(type(target), "number", "dispatch lists the copy item")
+  child.lua([[vim.fn.setreg('+', ''); vim.fn.setreg('"', '')]])
+  child.api.nvim_win_set_cursor(menu.win, { target, 0 })
+  child.type_keys(50, "yy")
+
+  local copied = vim.wait(5000, function()
+    return child.lua_get([[vim.fn.getreg('+')]]) == "Copy thing at point"
+  end, 20)
+  MiniTest.expect.equality(copied, true, "the dispatch item label was copied")
+  MiniTest.expect.equality(child.lua_get([[vim.fn.getreg('"')]]), "Copy thing at point")
+  MiniTest.expect.equality(child.v.errmsg, "", "no native error was raised")
+  MiniTest.expect.equality(
+    child.lua_get(
+      string.format("(function() return require('magit-lsp.view').views[%q] ~= nil end)()", menu.id)
+    ),
+    true,
+    "the dispatch menu stays open"
+  )
+end
 
 T["debug.snapshot reports the status view state"] = function()
   setup_child()
