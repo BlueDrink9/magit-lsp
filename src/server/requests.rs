@@ -131,16 +131,9 @@ pub(super) struct DeferredStatus {
 
 impl DeferredStatus {
     async fn run(self, shared: Shared) {
-        let shared_clone = shared.clone();
-        let repo_clone = self.repo_path.clone();
-        let trace = self.trace_id;
-        // `ensure_watcher` emits its own phase, so the trace id has to be
-        // installed on this blocking thread, not around the spawn call.
-        drop(tokio::task::spawn_blocking(move || {
-            crate::runner::with_trace_id(trace, move || {
-                shared_clone.ensure_watcher(&repo_clone);
-            });
-        }));
+        // The arm runs off the open's critical path and collapses with any
+        // other arm for the repository; carry this open's trace id onto it.
+        shared.spawn_watcher_arm_with_trace(&self.repo_path, self.trace_id);
         super::view_execution::acquire_status(
             shared,
             self.repository,

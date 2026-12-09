@@ -206,16 +206,10 @@ fn bootstrap_plain_view(
             .entry(repo.clone())
             .or_insert(published);
     }
-    // Arm the watcher on a deferred blocking task so the recursive inotify walk
-    // leaves the first-render critical path and the repository execution lock.
-    // `ensure_watcher` emits its own phase, so the trace id has to be installed
-    // on this blocking thread, not around the spawn call.
+    // Arm the watcher off the first-render critical path and the repository
+    // execution lock; the arm collapses with any other arm for this repository.
     let trace = crate::runner::current_trace_id();
-    let shared_clone = shared.clone();
-    let repo_clone = repo.clone();
-    drop(tokio::task::spawn_blocking(move || {
-        crate::runner::with_trace_id(trace, move || shared_clone.ensure_watcher(&repo_clone))
-    }));
+    shared.spawn_watcher_arm_with_trace(&repo, trace);
     if let Some(edit) = first {
         send_plain_edit(shared, uri, incarnation, edit);
     }

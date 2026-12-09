@@ -151,7 +151,7 @@ pub(super) fn open_view(shared: &Shared, params: Value) -> Result<Dispatched> {
     }
     // status opens arm in the deferred acquisition (`requests.rs`) so the early Head render never waits on the recursive inotify walk (`watcher.watch(…, Recursive)` at src/watcher.rs:110, measured 34–55 ms on the large repo).
     if !is_status {
-        shared.ensure_watcher(repo);
+        shared.spawn_watcher_arm(repo);
     }
 
     let delivery = std::time::Instant::now();
@@ -1049,7 +1049,7 @@ fn deliver_commit_admission(
         }
     }
     if pushed {
-        shared.ensure_watcher(repo);
+        shared.spawn_watcher_arm(repo);
     }
 }
 
@@ -1464,7 +1464,7 @@ pub(super) fn dispatched_outcome(
     // The watcher lifecycle rides the same effects: a new view arms the
     // watcher (idempotent), quitting the last view of the repo stops it.
     if repo_view_pushed {
-        shared.ensure_watcher(repo);
+        shared.spawn_watcher_arm(repo);
     }
     if repo_quit {
         shared.stop_watcher_if_idle(repo);

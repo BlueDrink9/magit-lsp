@@ -29,6 +29,7 @@ tests stay deterministic.
 | `MAGIT_LSP_DRAFT_DELIVERY_TIMEOUT_MS` | `src/server/plain.rs:1166` | test-only deadline override | ignored |
 | `MAGIT_LSP_DRAFT_OPEN_TIMEOUT_MS` | `src/server/plain.rs:1178` | test-only deadline override | ignored |
 | `MAGIT_LSP_WATCH_DEBOUNCE_MS` | `src/watcher.rs:53` | test-only timing override (`TASKS.md:148`) | ignored |
+| `MAGIT_LSP_WATCH_ARM_GATE` | `src/server.rs` (`ensure_watcher` test seam) | test-only: holds the recursive watcher walk after its start marker so tests prove key/view dispatch arms off the caller thread | ignored |
 | `MAGIT_LSP_WIRELOG` | `src/wirelog.rs:124` | shipped diagnostic: the release workflow records wire traffic from the **release** binary (`.github/workflows/release.yml:485`, `native-vscode-artifact-check`) | honored (deliberately not gated) |
 | `MAGIT_LSP_LOG`, `MAGIT_LSP_LOG_FILE`, `MAGIT_LSP_CONFIG`, `NO_COLOR`-style user env | `src/logging.rs`, `src/config.rs` | shipped user-facing configuration | honored |
 | `MAGIT_LSP_REBASE_PLAN_FILE`, `MAGIT_LSP_EDITOR_SOCKET`/`MAGIT_LSP_EDIT_ID`/`MAGIT_LSP_EDITOR_TOKEN`/`MAGIT_LSP_EDIT_SCOPE`, `MAGIT_LSP_TRACE`, `MAGIT_LSP_SEQUENCE_EDITOR` | `src/rebase_sequence_editor.rs:7`, `src/editor.rs`, `src/runner.rs:153` | internal server↔helper protocol, not user knobs | n/a |

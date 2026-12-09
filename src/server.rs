@@ -248,6 +248,10 @@ struct Shared {
     deferred_renders: Arc<Mutex<HashMap<String, Vec<ViewRender>>>>,
     /// Running repository watchers, keyed by repository root.
     watchers: Arc<Mutex<HashMap<String, RepoWatcher>>>,
+    /// Repositories with a watcher arm in flight, counting requests that joined
+    /// the current walk. A request arriving during a walk is honoured after it
+    /// so an arm that drops (no view open yet) never strands a later view.
+    watcher_arms: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 struct PlainEntry {
@@ -456,6 +460,7 @@ impl Shared {
             deferred_publications: Arc::new(Mutex::new(HashSet::new())),
             deferred_renders: Arc::new(Mutex::new(HashMap::new())),
             watchers: Arc::new(Mutex::new(HashMap::new())),
+            watcher_arms: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -687,6 +692,98 @@ impl Shared {
             .contains(repo)
     }
 
+    /// Arm the repository watcher without running the recursive walk on the
+    /// calling thread (R-3.5).
+    ///
+    /// The walk is slow on a large repository, so every key and view dispatch
+    /// arms through here. Concurrent requests for one repository collapse into
+    /// a single walk; a request that arrives while a walk runs is honoured
+    /// after it, so an arm that drops because no view was open yet cannot
+    /// strand a view opened meanwhile.
+    fn spawn_watcher_arm(&self, repo: &str) {
+        self.spawn_watcher_arm_with_trace(repo, crate::runner::current_trace_id());
+    }
+
+    /// Arm the watcher for `repo` under `trace_id`, off the calling thread.
+    fn spawn_watcher_arm_with_trace(&self, repo: &str, trace_id: u64) {
+        // Already armed or shutting down: nothing to walk. Trace synchronously,
+        // as the old inline arm did, so the phase keeps its ordering.
+        {
+            let watchers = self
+                .watchers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.closing.load(Ordering::SeqCst) || watchers.contains_key(repo) {
+                drop(watchers);
+                crate::runner::trace_current(
+                    "phase_watcher_setup",
+                    serde_json::json!({ "duration_ms": 0.0, "outcome": "already_armed" }),
+                );
+                return;
+            }
+        }
+        // Claim the arm, or join the walk already running for this repository.
+        {
+            let mut arms = self
+                .watcher_arms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let requested = arms.entry(repo.to_string()).or_insert(0);
+            *requested += 1;
+            if *requested > 1 {
+                return;
+            }
+        }
+        let shared = self.clone();
+        let repo_key = repo.to_string();
+        let walk = move || {
+            crate::runner::with_trace_id(trace_id, || loop {
+                shared.ensure_watcher(&repo_key);
+                // A request that joined during the walk is either satisfied by
+                // it or, if the walk dropped because no view was open yet,
+                // needs one more attempt now that the view exists.
+                let joined = {
+                    let mut arms = shared
+                        .watcher_arms
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    arms.remove(&repo_key).unwrap_or(1) > 1
+                };
+                if !joined || !shared.watcher_arm_needed(&repo_key) {
+                    break;
+                }
+            });
+        };
+        if let Some(runtime) = self.runtime.clone() {
+            drop(runtime.spawn_blocking(walk));
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(walk));
+        } else {
+            // Only a harness without a runtime reaches this; there is no
+            // caller thread to protect, so the walk runs inline.
+            walk();
+        }
+    }
+
+    /// Whether `repo` still needs an arm after a walk dropped for lack of a view.
+    ///
+    /// Locks `watchers` before `view_repos`, matching `stop_watcher_if_idle`,
+    /// so the answer cannot interleave with a close.
+    fn watcher_arm_needed(&self, repo: &str) -> bool {
+        let watchers = self
+            .watchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.closing.load(Ordering::SeqCst) || watchers.contains_key(repo) {
+            return false;
+        }
+        self.view_repos
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .any(|owner| owner.as_str() == repo)
+    }
+
     /// Start the repository watcher for `repo` unless one is already running
     /// (R-3.5).
     ///
@@ -748,6 +845,15 @@ impl Shared {
                 "outcome": "start",
             }),
         );
+        // Tests hold the walk here (after the start marker) to prove no
+        // dispatch path runs it on its caller. A release build ignores the
+        // test-only environment name.
+        if let Some(gate) = crate::cli::test_only_env("MAGIT_LSP_WATCH_ARM_GATE") {
+            let gate = std::path::PathBuf::from(gate);
+            while gate.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
         let result = RepoWatcher::start_with_presentation_files(
             Path::new(repo),
             WatcherConfig::from_env(),
