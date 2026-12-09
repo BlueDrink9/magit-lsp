@@ -664,7 +664,14 @@ T[":h magit resolves the shipped help file"] = function()
     true,
     "help documents the default-root behavior"
   )
-  for _, needle in ipairs({ "*magit*", "$MAGIT_LSP_BIN", "docs/KEYMAPS.md", "protocol mismatch" }) do
+  for _, needle in ipairs({
+    "*magit*",
+    "$MAGIT_LSP_BIN",
+    "docs/KEYMAPS.md",
+    "protocol mismatch",
+    "*magit-highlighting*",
+    "semantic-token legend",
+  }) do
     MiniTest.expect.equality(
       text:find(needle, 1, true) ~= nil,
       true,
@@ -1385,6 +1392,50 @@ T["semantic tokens highlight sections, files, hunks and diff lines"] = function(
   )
   MiniTest.expect.equality(child.lua_get("HELPERS.token_type_on('    +line3 CHANGED', 4)"), "added")
   MiniTest.expect.equality(child.lua_get("HELPERS.token_type_on('    -line3', 4)"), "removed")
+end
+
+T["log views use the client filetype and server semantic-token highlighting"] = function()
+  setup_child()
+  child.lua("M.invoke('log.current'); HELPERS.wait_idle()")
+  local state = child.lua_get([[(function()
+    local view = VIEW.current()
+    return {
+      kind = view and view.kind,
+      filetype = view and vim.api.nvim_get_option_value('filetype', { buf = view.buf }) or nil,
+    }
+  end)()]])
+  MiniTest.expect.equality(state.kind, "log", "the log view is focused")
+  MiniTest.expect.equality(state.filetype, "magit-lsp", "the log buffer keeps the client filetype")
+
+  local tokens = child.lua_get([[(function()
+    local view = VIEW.current()
+    return vim.wait(5000, function()
+      for line = 0, 50 do
+        local tokens = vim.lsp.semantic_tokens.get_at_pos(view.buf, line, 0)
+        if tokens and tokens[1] then
+          return true
+        end
+      end
+      return false
+    end, 20)
+  end)()]])
+  MiniTest.expect.equality(tokens, true, "semantic tokens arrive for the log buffer")
+
+  local missing = child.lua_get([[(function()
+    local view = VIEW.current()
+    local ft = vim.api.nvim_get_option_value('filetype', { buf = view.buf })
+    local client = vim.lsp.get_client_by_id(view.client_id)
+    local legend = client.server_capabilities.semanticTokensProvider.legend
+    local missing = {}
+    for _, name in ipairs(legend.tokenTypes) do
+      local hl = vim.api.nvim_get_hl(0, { name = '@lsp.type.' .. name .. '.' .. ft, link = true })
+      if not hl.link and not hl.fg then
+        missing[#missing + 1] = name
+      end
+    end
+    return missing
+  end)()]])
+  MiniTest.expect.equality(missing, {}, "every legend token type has a group for the log filetype")
 end
 
 T["every token type and modifier in the legend links to a theme group"] = function()

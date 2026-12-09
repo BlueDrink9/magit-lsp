@@ -128,6 +128,14 @@ file.  When nothing is usable, opening reports
 `$MAGIT_LSP_BIN`, build the checkout, or put `magit-lsp` on `$PATH`.
 
 ==============================================================================
+HIGHLIGHTING                                               *magit-highlighting*
+
+Rendered views such as status and log use the `magit-lsp` filetype and are
+highlighted from the server's semantic-token legend, so a new server token
+type needs no client change.  The native `gitcommit` filetype and its syntax
+apply only to the commit-message editor that edits a real COMMIT_EDITMSG file.
+
+==============================================================================
 KEYS                                                             *magit-keys*
 
 The default profile is `vim`; select `standard` with
