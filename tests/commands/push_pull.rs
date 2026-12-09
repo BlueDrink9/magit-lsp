@@ -49,7 +49,8 @@ fn push_to_upstream_reports_clean_and_advances_the_remote_ref() {
 
     let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
     test.ack();
-    let result = test.invoke("push.to-upstream");
+    test.ui().reply_confirm(true);
+    let result = test.invoke_ui("push.to-upstream");
 
     assert!(
         message_texts(&result.effects).contains(&"Pushed main to origin/main"),
@@ -84,7 +85,8 @@ fn push_refusal_keeps_the_seam_hint_and_both_histories() {
 
     let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
     test.ack();
-    let result = test.invoke("push.to-upstream");
+    test.ui().reply_confirm(true);
+    let result = test.invoke_ui("push.to-upstream");
 
     let (text, hint) = result
         .effects

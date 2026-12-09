@@ -185,7 +185,8 @@ fn drop_uses_the_selected_commit_after_renumbering() {
     let repo = repo_with_base();
     let (mut test, stash_id, target, newer) = renumbered_view(&repo);
 
-    let result = test.invoke_at("stash.drop", row_of(&test, &stash_id, &target));
+    let cursor = row_of(&test, &stash_id, &target);
+    let result = invoke_answering(&mut test, "stash.drop", cursor, PromptValue::Bool(true));
     assert!(
         common::message_texts(&result.effects)
             .iter()

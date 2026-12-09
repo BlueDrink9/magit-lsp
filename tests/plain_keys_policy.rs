@@ -4,7 +4,7 @@ use magit_lsp::dispatch::{DispatchRequest, DispatchTarget};
 use magit_lsp::keymap::Keymap;
 use magit_lsp::presentation::keys::eligible;
 use magit_lsp::protocol::Cursor;
-use magit_lsp::view::ViewMode;
+use magit_lsp::view::{Placement, ViewKind, ViewMode};
 
 use magit_lsp_test_support as common;
 
@@ -129,6 +129,11 @@ fn sweep_session() -> (common::RepoFixture, common::TestSession) {
             .build();
         fixture.git(&["branch", "topic"]);
         fixture.git(&["tag", "v1"]);
+        // Seed a stash entry without disturbing the dirty worktree: `stash
+        // create` builds the stash commit, `stash store` publishes it.
+        let stash = fixture.git(&["stash", "create"]);
+        assert!(!stash.trim().is_empty(), "the template stages a stash");
+        fixture.git(&["stash", "store", "-m", "sweep stash", stash.trim()]);
         (fixture, repo)
     });
     let test = common::TestSession::open_status(&fixture, Profile::Vim).0;
@@ -177,12 +182,41 @@ fn session_dispatch_sweep_cancels_destructive_first_prompt_without_mutation() {
         let ui = RecordingPromptUi::default();
         // The version must be the one the session holds now: a stale version
         // makes a positional command answer STALE_VIEW instead of running.
-        let version = test
-            .session
-            .views()
-            .get("v1")
-            .expect("the sweep dispatches into the root status view")
-            .version();
+        // `stash.drop` has no visible target in the status view, so it is
+        // dispatched into a stash view with the cursor on the seeded entry's
+        // commit node; that child view makes the session unusable and forces a
+        // rebuild after this iteration.
+        let (view_id, version, cursor) = if command.id == "stash.drop" {
+            let (descriptor, _) = test.open_view(
+                "stash-1",
+                ViewKind::Other("stash".to_string()),
+                Placement::Main,
+                common::WIDE_VIEWPORT,
+            );
+            let node = test
+                .tree_of(&descriptor.id)
+                .nodes
+                .iter()
+                .find(|node| node.kind == NodeKind::Commit)
+                .expect("the fixture has a seeded stash commit");
+            let version = test.version_of(&descriptor.id);
+            (
+                descriptor.id,
+                version,
+                Cursor {
+                    line: node.start_line,
+                    column: 0,
+                },
+            )
+        } else {
+            let version = test
+                .session
+                .views()
+                .get("v1")
+                .expect("the sweep dispatches into the root status view")
+                .version();
+            ("v1".to_string(), version, Cursor { line: 0, column: 0 })
+        };
         let action_target = (command.id == "status.discard").then(|| {
             let node = test
                 .tree()
@@ -197,9 +231,9 @@ fn session_dispatch_sweep_cancels_destructive_first_prompt_without_mutation() {
         let request = DispatchRequest {
             command: command.id.into(),
             target: DispatchTarget {
-                view_id: "v1".into(),
+                view_id,
                 version: Some(version),
-                cursor: Some(Cursor { line: 0, column: 0 }),
+                cursor: Some(cursor),
                 selection: None,
                 key: None,
             },

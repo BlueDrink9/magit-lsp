@@ -468,6 +468,11 @@ pub enum PromptAction {
         /// The stash commit selected when the prompt opened.
         commit: String,
     },
+    /// Confirm dropping the stash entry at this stable commit.
+    StashDrop {
+        /// The stash commit selected when the prompt opened.
+        commit: String,
+    },
     /// Set a description on the answered branch.
     BranchDescription,
     /// Second half of a description set: store it for this validated branch.
@@ -587,6 +592,16 @@ pub enum PromptAction {
     RemotePrune,
     /// Push the current branch to the answered remote.
     PushOther {
+        /// Git switches resolved from the push menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Confirm pushing the current branch to its push remote.
+    PushPushremote {
+        /// Git switches resolved from the push menu before the prompt opened.
+        switches: Vec<String>,
+    },
+    /// Confirm pushing the current branch to its configured upstream.
+    PushUpstream {
         /// Git switches resolved from the push menu before the prompt opened.
         switches: Vec<String>,
     },
@@ -1102,6 +1117,18 @@ pub fn resume_prompt(
                 &repo,
                 repo.stash_branch(&commit, &name),
                 format!("Created branch {name} from stash"),
+            )
+        }
+        PromptAction::StashDrop { commit } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                return Ok(CommandOutcome::default());
+            }
+            let repo = GitRepo::open(ctx.repo_path)?;
+            report_stash_result(
+                ctx,
+                &repo,
+                repo.stash_drop(&commit),
+                "Dropped stash".to_string(),
             )
         }
         PromptAction::BranchDescription => {
@@ -1833,6 +1860,18 @@ pub fn resume_prompt(
             )
         }
         PromptAction::PushOther { switches } => push_to_answered_remote(ctx, answer, &switches),
+        PromptAction::PushPushremote { switches } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                return Ok(CommandOutcome::default());
+            }
+            push_to_pushremote_confirmed(ctx, &switches)
+        }
+        PromptAction::PushUpstream { switches } => {
+            if !matches!(answer, PromptValue::Bool(true)) {
+                return Ok(CommandOutcome::default());
+            }
+            push_to_upstream_confirmed(ctx, &switches)
+        }
         PromptAction::PullOther { switches } => pull_from_answered_remote(ctx, answer, &switches),
         PromptAction::ResetMixed => reset_answered(ctx, answer, ResetMode::Mixed),
         PromptAction::ResetSoft => reset_answered(ctx, answer, ResetMode::Soft),
@@ -3804,18 +3843,49 @@ fn pull_current(
 
 /// Push the current branch to its configured upstream branch.
 fn push_to_upstream(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            push_confirm_prompt("Push current branch to its upstream?"),
+            PromptAction::PushUpstream { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Resolve the upstream destination and push after its confirmation.
+fn push_to_upstream_confirmed(
+    ctx: &mut CommandCtx<'_>,
+    switches: &[String],
+) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
     let Some((branch, remote, target)) = upstream_destination(ctx, &repo, "Pushing")? else {
         return Ok(CommandOutcome::default());
     };
-    let Some(switches) = push_switches(ctx)? else {
-        return Ok(CommandOutcome::default());
-    };
-    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+    push_current(ctx, &repo, &branch, &remote, &target, switches)
 }
 
 /// Push the current branch to its effective push remote.
 fn push_to_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let Some(switches) = push_switches(ctx)? else {
+        return Ok(CommandOutcome::default());
+    };
+    Ok(CommandOutcome {
+        prompt: Some((
+            push_confirm_prompt("Push current branch to its push remote?"),
+            PromptAction::PushPushremote { switches },
+        )),
+        ..Default::default()
+    })
+}
+
+/// Resolve the push-remote destination and push after its confirmation.
+fn push_to_pushremote_confirmed(
+    ctx: &mut CommandCtx<'_>,
+    switches: &[String],
+) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
     let Some(branch) = repo.current_branch() else {
         ctx.effects.push(Effect::message(
@@ -3832,10 +3902,7 @@ fn push_to_pushremote(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         return Ok(CommandOutcome::default());
     };
     let target = push_remote_target(&repo, &branch)?;
-    let Some(switches) = push_switches(ctx)? else {
-        return Ok(CommandOutcome::default());
-    };
-    push_current(ctx, &repo, &branch, &remote, &target, &switches)
+    push_current(ctx, &repo, &branch, &remote, &target, switches)
 }
 
 /// Prompt for a remote to push the current branch to.
@@ -4050,6 +4117,16 @@ fn hard_reset_confirm_prompt(revision: &str) -> ViewPromptParams {
         "",
         "yes",
     )
+}
+
+/// Build the confirmation prompt shown before a push starts.
+fn push_confirm_prompt(title: &str) -> ViewPromptParams {
+    let mut prompt = branch_name_prompt(title, "", "Confirm push");
+    prompt.kind = PromptKind::Confirm;
+    prompt.yes_label = Some("Push".to_string());
+    prompt.no_label = Some("Cancel".to_string());
+    prompt.destructive = Some(true);
+    prompt
 }
 
 /// Build a single-line text prompt for a branch name.
@@ -6204,19 +6281,21 @@ fn stash_pop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     )
 }
 
-/// Drop the stash entry at point.
+/// Drop the stash entry at point after confirming its stable commit.
 fn stash_drop(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     let Some(commit) = stash_commit_at_point(ctx) else {
         ctx.info("Place the cursor on a stash entry to drop it");
         return Ok(CommandOutcome::default());
     };
-    let repo = GitRepo::open(ctx.repo_path)?;
-    report_stash_result(
-        ctx,
-        &repo,
-        repo.stash_drop(&commit),
-        "Dropped stash".to_string(),
-    )
+    let mut prompt = branch_name_prompt(&format!("Drop stash {commit}?"), "", "Confirm drop");
+    prompt.kind = PromptKind::Confirm;
+    prompt.yes_label = Some("Drop".to_string());
+    prompt.no_label = Some("Keep".to_string());
+    prompt.destructive = Some(true);
+    Ok(CommandOutcome {
+        prompt: Some((prompt, PromptAction::StashDrop { commit })),
+        ..Default::default()
+    })
 }
 
 /// Prompt for a branch name, then create it from the stash entry at point.
