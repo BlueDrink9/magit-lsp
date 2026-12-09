@@ -1888,3 +1888,55 @@ fn toggling_a_commit_menu_switch_flips_its_token_role_on_the_next_request() {
         "the next request reflects the toggled switch"
     );
 }
+
+#[test]
+fn log_menu_reflog_current_opens_the_reflog_view_while_other_variants_stay_planned() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .commit("tip", [("f.txt", "tip\n")])
+        .build();
+    let base = tmp.git(&["rev-parse", "HEAD^"]).trim().to_string();
+    let tip = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (_log, _render) = test.open_via_command("open.log");
+    test.ack();
+
+    // The other reflog variants keep their Planned guard.
+    for (key, label) in [("O", "other"), ("H", "HEAD")] {
+        let outcome = test.press(key);
+        assert_eq!(
+            message_texts(&outcome.effects),
+            vec![format!("Not implemented yet: {label} (roadmap R-5.1)")],
+            "{key} stays planned-guarded"
+        );
+    }
+
+    let opened = test.press("r");
+    assert!(
+        message_texts(&opened.effects).is_empty(),
+        "r opens the view without a message: {:?}",
+        opened.effects
+    );
+    let reflog = opened
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::PushView { descriptor } => Some(descriptor.clone()),
+            _ => None,
+        })
+        .expect("r pushes the reflog view");
+    assert_eq!(reflog.kind, ViewKind::Other("reflog".to_string()));
+    let rows: Vec<&str> = test
+        .tree_of(&reflog.id)
+        .nodes
+        .iter()
+        .filter_map(|node| node.commit.as_deref())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![tip.as_str(), base.as_str()],
+        "one row per HEAD reflog entry"
+    );
+}

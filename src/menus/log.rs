@@ -114,7 +114,7 @@ pub fn definition() -> MenuDef {
                         "log.reflog-current",
                         "current",
                         "magit-reflog-current",
-                        "R-5.1",
+                        "",
                     ),
                     action(
                         "O",

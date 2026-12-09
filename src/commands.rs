@@ -2576,6 +2576,14 @@ fn build() -> Registry {
         command! { id: "log.all-branches", scope: Scope::MenuAction, doc: "Show commits reachable from branches", status: CommandStatus::Implemented, run: open_all_branch_log, effects: &[] },
         command! { id: "log.all-references", scope: Scope::MenuAction, doc: "Show commits reachable from all refs", status: CommandStatus::Implemented, run: open_all_reference_log, effects: &[] },
         command! {
+            id: "log.reflog-current",
+            scope: Scope::MenuAction,
+            doc: "Show the current branch's reflog",
+            status: CommandStatus::Implemented,
+            run: open_reflog,
+            effects: &[],
+        },
+        command! {
             id: "log.load-more",
             scope: Scope::Log,
             doc: "Load more commits",
@@ -5493,6 +5501,14 @@ fn open_current_log(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     Ok(CommandOutcome {
         open_view: Some((ViewKind::Log, Placement::Main)),
         open_args: ctx.args.cloned(),
+        ..Default::default()
+    })
+}
+
+/// Open the repository's server-rendered HEAD reflog view.
+fn open_reflog(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    Ok(CommandOutcome {
+        open_view: Some((ViewKind::Other("reflog".to_string()), Placement::Main)),
         ..Default::default()
     })
 }
