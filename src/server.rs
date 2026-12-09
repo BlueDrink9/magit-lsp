@@ -636,8 +636,8 @@ impl Shared {
     /// close, for the watcher thread.
     ///
     /// The watcher runs off the reader loop, so it may poll. A closing server
-    /// or an overdue window proceeds with the refresh anyway — bounded lanes
-    /// never deadlock, and the owning worker's guard drop backstops leaks.
+    /// or an overdue window returns to the caller, which abandons that burst
+    /// rather than wait on the session the owning worker needs to close it.
     fn wait_publication_window(&self, repo: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while self
@@ -765,6 +765,14 @@ impl Shared {
                     // watcher thread may wait bounded; the reader loop never
                     // waits, so nothing here can starve a confirm.
                     shared.wait_publication_window(&repo_for_handler);
+                    // If the bounded wait expired, do not take the session
+                    // lock needed by the worker that will close the window.
+                    // The worker refreshes the settled tree itself; a window
+                    // opened after this check is still caught under the lock
+                    // below, where its renders are withheld for that worker.
+                    if shared.publication_window_open(&repo_for_handler) {
+                        return;
+                    }
                     let renders = {
                         match shared.session(&repo_for_handler) {
                             Some(handle) => {
