@@ -7044,7 +7044,7 @@ fn checkout_invoke(
 
 #[test]
 fn branch_checkout_checks_out_local_branch_and_detached_revision() {
-    use magit_lsp::protocol::PromptValue;
+    use magit_lsp::protocol::{PromptChoiceAnswer, PromptValue};
     use magit_lsp::session::Execution;
     let (tmp, _) = RepoFixture::new()
         .commit("init", [("base.txt", "base\n")])
@@ -7058,7 +7058,9 @@ fn branch_checkout_checks_out_local_branch_and_detached_revision() {
     let Execution::Done(result) = checkout_invoke(
         &mut test,
         "branch.checkout",
-        Some(PromptValue::Text("other".into())),
+        Some(PromptValue::Choice(PromptChoiceAnswer::Id {
+            id: "other".into(),
+        })),
     ) else {
         panic!("a local branch answer must complete");
     };
@@ -7075,7 +7077,9 @@ fn branch_checkout_checks_out_local_branch_and_detached_revision() {
     let Execution::Done(result) = checkout_invoke(
         &mut test,
         "branch.checkout",
-        Some(PromptValue::Text(earlier.clone())),
+        Some(PromptValue::Choice(PromptChoiceAnswer::Custom {
+            custom: earlier.clone(),
+        })),
     ) else {
         panic!("a revision answer must complete");
     };
@@ -7092,6 +7096,143 @@ fn branch_checkout_checks_out_local_branch_and_detached_revision() {
         "a revision answer must detach HEAD"
     );
     assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), earlier);
+    assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
+fn branch_checkout_chooser_lists_branches_and_tags_and_detaches_on_tag() {
+    use magit_lsp::protocol::{PromptChoiceAnswer, PromptKind, PromptValue, ViewInvokeParams};
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .commit("second", [("second.txt", "second\n")])
+        .build();
+    tmp.git(&["branch", "topic"]);
+    tmp.git(&["tag", "v1.0", "HEAD~1"]);
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let earlier = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+    tmp.git(&["remote", "add", "origin", "."]);
+    tmp.git(&["update-ref", "refs/remotes/origin/feature", &head]);
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+
+    let Execution::Prompt(prompt) = test
+        .session
+        .start_invoke(&ViewInvokeParams {
+            view_id: test.view_id().to_string(),
+            command: "branch.checkout".into(),
+            version: Some(test.version()),
+            cursor: None,
+            selection: None,
+            args: None,
+        })
+        .unwrap()
+    else {
+        panic!("expected a checkout chooser");
+    };
+    assert_eq!(prompt.kind, PromptKind::Choice);
+    assert_eq!(prompt.allow_custom, Some(true));
+    let items = prompt.items.as_ref().expect("choice items");
+    let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    assert!(ids.contains(&"main"), "{ids:?}");
+    assert!(ids.contains(&"topic"), "{ids:?}");
+    assert!(ids.contains(&"v1.0"), "{ids:?}");
+    assert!(!ids.contains(&"origin/feature"), "{ids:?}");
+
+    let Execution::Done(result) = test
+        .session
+        .resume_prompt(
+            &prompt.prompt_id,
+            Some(PromptValue::Choice(PromptChoiceAnswer::Id {
+                id: "v1.0".into(),
+            })),
+        )
+        .unwrap()
+    else {
+        panic!("a tag choice must complete");
+    };
+    assert!(
+        message_texts(&result.effects)
+            .iter()
+            .any(|text| text.contains("detached HEAD")),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), earlier);
+    assert_eq!(
+        tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "HEAD"
+    );
+    assert!(!test.session.has_pending_prompt());
+}
+
+#[test]
+fn branch_checkout_chooser_custom_answer_fails_and_empty_answer_warns() {
+    use magit_lsp::protocol::{PromptChoiceAnswer, PromptValue};
+    use magit_lsp::session::Execution;
+    let (tmp, _) = RepoFixture::new()
+        .commit("init", [("base.txt", "base\n")])
+        .commit("second", [("second.txt", "second\n")])
+        .build();
+    let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let refs = tmp
+        .git(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])
+        .trim()
+        .to_owned();
+    let (mut test, _) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+
+    let Execution::Done(result) = checkout_invoke(
+        &mut test,
+        "branch.checkout",
+        Some(PromptValue::Choice(PromptChoiceAnswer::Custom {
+            custom: "aaa".into(),
+        })),
+    ) else {
+        panic!("a custom revision answer must complete");
+    };
+    assert!(
+        message_texts(&result.effects)
+            .iter()
+            .any(|text| !text.is_empty()),
+        "an unknown revision must produce a readable message: {:?}",
+        result.effects
+    );
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), head);
+    assert_eq!(
+        tmp.git(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])
+        .trim(),
+        refs,
+        "a failed checkout must not move refs"
+    );
+
+    let Execution::Done(result) = checkout_invoke(
+        &mut test,
+        "branch.checkout",
+        Some(PromptValue::Choice(PromptChoiceAnswer::Custom {
+            custom: "  ".into(),
+        })),
+    ) else {
+        panic!("an empty answer must complete");
+    };
+    assert!(
+        message_texts(&result.effects).contains(&"Enter a branch or revision to check out"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(tmp.git(&["rev-parse", "HEAD"]).trim(), head);
     assert!(!test.session.has_pending_prompt());
 }
 

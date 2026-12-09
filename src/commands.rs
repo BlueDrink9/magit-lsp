@@ -967,8 +967,11 @@ pub fn resume_prompt(
             )
         }
         PromptAction::BranchCheckout => {
-            let PromptValue::Text(label) = answer else {
-                return Err(crate::Error::new("Expected a branch or revision"));
+            let label = match answer {
+                PromptValue::Text(text) => text,
+                PromptValue::Choice(PromptChoiceAnswer::Id { id }) => id,
+                PromptValue::Choice(PromptChoiceAnswer::Custom { custom }) => custom,
+                _ => return Err(crate::Error::new("Expected a branch or revision")),
             };
             let label = label.trim().to_owned();
             if label.is_empty() {
@@ -4180,13 +4183,33 @@ fn branch_description_prompt(name: &str) -> ViewPromptParams {
     }
 }
 
-/// Prompt for a branch or revision to check out.
-fn branch_checkout(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+/// Prompt for a branch, tag or revision to check out.
+fn branch_checkout(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let mut names = repo.local_branch_names()?;
+    names.extend(repo.tag_names()?);
+    let mut prompt = branch_name_prompt("Check out branch or revision", "", "Branch or revision");
+    if names.is_empty() {
+        return Ok(CommandOutcome {
+            prompt: Some((prompt, PromptAction::BranchCheckout)),
+            ..Default::default()
+        });
+    }
+    prompt.kind = PromptKind::Choice;
+    prompt.items = Some(
+        names
+            .into_iter()
+            .map(|name| PromptItem {
+                id: name.clone(),
+                label: name,
+                description: None,
+                detail: None,
+            })
+            .collect(),
+    );
+    prompt.allow_custom = Some(true);
     Ok(CommandOutcome {
-        prompt: Some((
-            branch_name_prompt("Check out branch or revision", "", "Branch or revision"),
-            PromptAction::BranchCheckout,
-        )),
+        prompt: Some((prompt, PromptAction::BranchCheckout)),
         ..Default::default()
     })
 }

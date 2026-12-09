@@ -1468,6 +1468,17 @@ impl GitRepo {
             .collect())
     }
 
+    /// Every tag name.
+    pub fn tag_names(&self) -> Result<Vec<String>> {
+        let output = self.run(&["for-each-ref", "--format=%(refname:short)", "refs/tags"])?;
+        Ok(output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
     /// Every worktree attached to this repository, main worktree first.
     ///
     /// Parses `git worktree list --porcelain`. A path is the rest of the
