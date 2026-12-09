@@ -32,8 +32,8 @@ expanded. When the upstream differs from that push destination, an `Unpulled
 from <upstream>` section lists the commits the push destination lacks; it also
 starts closed and renders at most 20 rows when expanded. The header renders a
 `Tag: <short> <tag> <subject>` line when a tag points at `HEAD`, and omits it
-otherwise. These sections are display-only (no commit navigation yet), and the
-user's fold choices survive a refresh. A repository with no baseline, a
+otherwise. Enter (`common.visit`) on a commit row opens its revision view, and
+the user's fold choices survive a refresh. A repository with no baseline, a
 detached `HEAD` or no commits renders a labeled fallback header
 (`Unpushed (no upstream)`, `Unpushed (detached HEAD)`, `Unpushed (unborn branch)`,
 `Recent commits (no commits)`) instead of inventing a ref; with no baseline there

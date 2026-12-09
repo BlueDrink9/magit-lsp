@@ -9,10 +9,10 @@ use lsp_types::{Position, SymbolKind};
 use magit_lsp::config::Profile;
 use magit_lsp::git::{diff_invocation_count, FileEntry, GitRepo, Status};
 use magit_lsp::patch::{DiffLine, Hunk};
-use magit_lsp::protocol::Cursor;
+use magit_lsp::protocol::{Cursor, Effect};
 use magit_lsp::status_view::{self, StatusOpening, StatusView};
 use magit_lsp::tree::{NodeKind, Token, Tree, Visibility, VisibilityState};
-use magit_lsp::view::{Ctx, View, ViewMode, Viewport, VisibilityCommand};
+use magit_lsp::view::{Ctx, View, ViewKind, ViewMode, Viewport, VisibilityCommand};
 
 fn hunk(id: &str, lines: Vec<(char, &str)>) -> Hunk {
     Hunk {
@@ -1642,6 +1642,93 @@ fn recent_section_lists_a_short_commit_history() {
         tree.lines[heading + 2],
         format!("  {} init", short("HEAD~1"))
     );
+}
+
+/// A2: Recent and Unpushed commit rows carry the structured commit identity
+/// (`NodeKind::Commit` plus the full oid), not only display text, so navigation
+/// is keyed by the commit rather than the row position.
+#[test]
+fn status_commit_rows_carry_their_commit_identity() {
+    let (tmp, repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "base", "HEAD~1"]);
+    tmp.git(&["branch", "--set-upstream-to=base", "main"]);
+
+    let tree = status_view::build(&repo.status().expect("status"));
+    let oid = |rev: &str| tmp.git(&["rev-parse", rev]).trim().to_string();
+    let identities = |section: &str| -> Vec<String> {
+        tree.line_nodes
+            .iter()
+            .filter(|line| {
+                line.kind == NodeKind::Commit && line.section.as_deref() == Some(section)
+            })
+            .map(|line| {
+                tree.node(&line.node)
+                    .expect("commit row node")
+                    .commit
+                    .clone()
+                    .unwrap_or_else(|| panic!("{section} commit row has no commit identity"))
+            })
+            .collect()
+    };
+    assert_eq!(
+        identities("recent"),
+        vec![oid("HEAD"), oid("HEAD~1")],
+        "the recent rows name their own commits"
+    );
+    assert_eq!(
+        identities("unpushed"),
+        vec![oid("HEAD")],
+        "the unpushed row names its commit"
+    );
+}
+
+/// A1: Enter (`common.visit`) on a status commit row opens the revision view
+/// for that row's oid, on the Recent list and the Unpushed section alike.
+#[test]
+fn enter_on_a_status_commit_row_opens_its_revision_view() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("init", [("f.txt", TEN_LINES)])
+        .commit("second", [("g.txt", TEN_LINES)])
+        .build();
+    tmp.git(&["branch", "base", "HEAD~1"]);
+    tmp.git(&["branch", "--set-upstream-to=base", "main"]);
+
+    let (mut test, _initial) = TestSession::open_status(&tmp, Profile::Vim);
+    test.ack();
+    let oid = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let short = &oid[..oid.len().min(8)];
+
+    for section in ["recent", "unpushed"] {
+        test.focus("v1");
+        let line = test
+            .tree()
+            .line_nodes
+            .iter()
+            .position(|line| {
+                line.kind == NodeKind::Commit && line.section.as_deref() == Some(section)
+            })
+            .unwrap_or_else(|| panic!("no {section} commit row"));
+        let outcome = test.invoke_at("common.visit", Cursor { line, column: 0 });
+        assert!(
+            outcome.effects.iter().any(|effect| matches!(
+                effect,
+                Effect::PushView { descriptor }
+                    if descriptor.kind == ViewKind::Other("revision".to_string())
+            )),
+            "the {section} row opens a revision view: {:?}",
+            outcome.effects
+        );
+        let (render, _) = outcome.opened.first().expect("an opened revision view");
+        let text = render.text.as_ref().expect("the revision view text");
+        assert_eq!(
+            text[0],
+            format!("Revision {short}"),
+            "the {section} row oid"
+        );
+    }
 }
 
 /// A3: no-upstream, detached and unborn repositories render labeled fallbacks

@@ -6402,18 +6402,34 @@ fn visit(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
         .command_source_tree()
         .cloned()
         .unwrap_or_else(|| ctx.view.tree().clone());
-    let Some(location) = source.definition(
+    if let Some(location) = source.definition(
         ctx.repo_path,
         Position::new(cursor.line as u32, cursor.column as u32),
-    ) else {
-        ctx.info("Nothing to visit here");
+    ) {
+        ctx.effects.push(Effect::VisitFile {
+            uri: location.uri.as_str().to_string(),
+            line: location.range.start.line,
+            column: location.range.start.character,
+        });
         return Ok(CommandOutcome::default());
-    };
-    ctx.effects.push(Effect::VisitFile {
-        uri: location.uri.as_str().to_string(),
-        line: location.range.start.line,
-        column: location.range.start.character,
-    });
+    }
+    // Commit rows carry structured identity but no worktree path, so Enter on
+    // one opens its revision view. The lookup is by line node, so it holds
+    // wherever the cursor sits on the row.
+    let cursor_commit = source
+        .line_nodes
+        .get(cursor.line)
+        .and_then(|line| source.node(&line.node))
+        .filter(|node| node.kind == NodeKind::Commit)
+        .and_then(|node| node.commit.clone());
+    if let Some(oid) = cursor_commit {
+        return Ok(CommandOutcome {
+            open_view: Some((ViewKind::Other("revision".to_string()), Placement::Main)),
+            open_args: Some(serde_json::json!({ "oid": oid })),
+            ..Default::default()
+        });
+    }
+    ctx.info("Nothing to visit here");
     Ok(CommandOutcome::default())
 }
 

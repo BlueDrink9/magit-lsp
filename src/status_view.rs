@@ -2123,14 +2123,14 @@ where
         let text = format!("  {} {}", commit.short, commit.subject);
         self.tree.lines.push(text.clone());
 
-        let mut entry = LineNode::new(&entry_id, NodeKind::Message);
+        let mut entry = LineNode::new(&entry_id, NodeKind::Commit);
         entry.section = Some(section.to_string());
         self.tree.line_nodes.push(entry);
 
-        let mut node = Node::new(&entry_id, NodeKind::Message, text, line);
+        let mut node = Node::new(&entry_id, NodeKind::Commit, text, line);
         node.section = Some(section.to_string());
-        // Display-only until commit navigation arrives: no mutation identity or
-        // link, so file and hunk actions refuse these rows.
+        node.commit = Some(commit.oid.clone());
+        node.copy = Some(commit.oid.clone());
         self.tree.nodes.push(node);
         self.tree.tokens.push(Token {
             line,
@@ -2138,6 +2138,12 @@ where
             length: commit.short.len(),
             token_type: "identifier".to_string(),
             modifiers: Vec::new(),
+        });
+        self.tree.links.push(Link {
+            line,
+            start: 2,
+            length: commit.short.len(),
+            target: LinkTarget::Revision(commit.oid.clone()),
         });
         entry_id
     }
