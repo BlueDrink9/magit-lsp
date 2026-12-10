@@ -611,7 +611,8 @@ Historical reference mapping (not additional tasks or completion claims): R-VS/A
   - **Done when:** A reflog view can follow a named branch on open and refresh without changing existing HEAD-view results; `make test-rust FILTER="--test reflog_view"` passes.
   - **Constraints:** Do not change the existing direct `reflog` view's HEAD behavior or hand-parse Git output in commands. Do after this task: Wire log.reflog-current to the actual current branch.
 
-- [ ] **[P1] Wire log.reflog-current to the actual current branch** (`src/commands.rs`, `open_reflog`; `src/session.rs`, `create_view`; `tests/menus.rs`, log menu action checks)
+- [x] **[P1] Wire log.reflog-current to the actual current branch** (`src/commands.rs`, `open_reflog`; `src/session.rs`, `create_view`; `tests/menus.rs`, log menu action checks)
+  - Done: 2f58ff0
   - **Problem:** Even with a ref-aware view, `open_reflog` currently sends no ref argument, so `create_view` still constructs the HEAD view. A menu label and command documentation calling this the current branch's reflog cannot be satisfied by HEAD, especially after switching branches.
   - **Why it matters:** Correctness: the exposed action must use the selected branch's history, not a related but different reflog.
   - **Change:** Do after: Let the reflog view read a selected ref instead of always HEAD. Resolve the current symbolic branch ref in `open_reflog` (`GitRepo::head_identity` or an existing branch-ref helper); pass its full `refs/heads/...` name through `open_args`. In `create_view`'s `reflog` arm select the ref-aware constructor only when that argument is present; keep no-argument direct opens on HEAD. For detached/unborn HEAD, return a readable non-success effect rather than silently showing HEAD as a branch. Extend the log-menu action test with a switch to another branch and assert the opened rows include only that branch's reflog, not checkout-only HEAD entries.
