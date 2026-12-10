@@ -1527,7 +1527,14 @@ pub fn resume_prompt(
                     "{} {flag} for {value}",
                     if enabled { "Set" } else { "Cleared" }
                 )),
-                Err(error) => report_git_error(ctx, &error),
+                // A tracked-path refusal is user input feedback, not routine
+                // success chatter, so it must notify rather than stay silent.
+                Err(error) => match Effect::from_error(&error) {
+                    Some(effect) => ctx.effects.push(effect),
+                    None => ctx
+                        .effects
+                        .push(Effect::message(MessageLevel::Warn, error.to_string())),
+                },
             }
             Ok(CommandOutcome {
                 refresh: true,

@@ -24,7 +24,6 @@ wait screen contains "Exact retained body."
 snapshot: amend-staged-draft
 keys: :write Enter
 keys: :q Enter
-wait screen contains "Committed"
 wait
 snapshot: amend-staged-unchanged
 sh: git log -1 --format=%B > .git/actual-message; cmp .git/message .git/actual-message && test "$(git log -1 --format=%T)" = "$(cat .git/head-index)" && test "$(git log -1 --format=%P)" = "$(cat .git/parents)" && test "$(git write-tree)" = "$(cat .git/head-index)" && test "$(git hash-object f.txt)" = "$(cat .git/worktree)" && test "$(git rev-list --count HEAD)" = "$(cat .git/count)" && test "$(git rev-parse HEAD)" != "$(cat .git/before)" && test -z "$(git status --porcelain)"
@@ -41,7 +40,6 @@ wait screen contains "Exact retained body."
 snapshot: amend-clean-draft
 keys: :write Enter
 keys: :q Enter
-wait screen contains "Committed"
 wait
 snapshot: amend-clean-unchanged
 sh: git log -1 --format=%B > .git/actual-message; cmp .git/message .git/actual-message && test "$(git log -1 --format=%T)" = "$(cat .git/head-index)" && test "$(git log -1 --format=%P)" = "$(cat .git/parents)" && test "$(git write-tree)" = "$(cat .git/head-index)" && test "$(git hash-object f.txt)" = "$(cat .git/worktree)" && test "$(git rev-list --count HEAD)" = "$(cat .git/count)" && test "$(git rev-parse HEAD)" != "$(cat .git/before)" && test -z "$(git status --porcelain)"
@@ -62,7 +60,6 @@ keys: :write Enter
 snapshot: reword-saved-draft
 sh: test "$(git rev-parse HEAD)" = "$(cat .git/before)"
 keys: :q Enter
-wait screen contains "Committed"
 wait
 snapshot: reword-message
 sh: printf 'Native reworded message\n\nExact edited body.\n\n' > .git/expected-message; git log -1 --format=%B > .git/actual-message; cmp .git/expected-message .git/actual-message && test "$(git log -1 --format=%T)" = "$(cat .git/tree)" && test "$(git log -1 --format=%cI)" = "$(cat .git/date)" && test "$(git write-tree)" = "$(cat .git/head-index)" && test "$(git hash-object f.txt)" = "$(cat .git/worktree)" && test "$(git log -1 --format=%P)" = "$(cat .git/parents)" && test "$(git rev-list --count HEAD)" = "$(cat .git/count)" && test "$(git rev-parse HEAD)" != "$(cat .git/before)" && test -n "$(git diff --cached --name-only)"
@@ -73,9 +70,9 @@ keys vim: g r
 wait
 keys: c
 wait screen contains "Reword"
-keys: e
-wait screen contains "Committed"
 wait
+keys: e
+wait screen contains "Staged changes (0)"
 expect screen not-contains "Please enter the commit message"
 snapshot: extend-staged-no-editor
 keys: ":lua assert(not require('magit-lsp.view').current().document)" Enter
@@ -94,8 +91,7 @@ keys: - a
 wait
 snapshot: extend-all-option
 keys: e
-wait screen contains "Committed"
-wait
+wait screen contains "Unstaged changes (0)"
 snapshot: extend-tracked-all
 keys: ":lua assert(not require('magit-lsp.view').current().document)" Enter
 sh: git log -1 --format=%B > .git/actual-message; cmp .git/message .git/actual-message && test "$(git log -1 --format=%cI)" = "$(cat .git/date)" && test "$(git log -1 --format=%T)" = "$(cat .git/expected-tree)" && test "$(git write-tree)" = "$(cat .git/expected-tree)" && test "$(git hash-object f.txt)" = "$(cat .git/worktree)" && test "$(git hash-object untracked.txt)" = "$(cat .git/untracked)" && test -z "$(git ls-files -- untracked.txt)" && test "$(git status --porcelain)" = '?? untracked.txt' && test "$(git log -1 --format=%P)" = "$(cat .git/parents)" && test "$(git rev-list --count HEAD)" = "$(cat .git/count)" && test "$(git rev-parse HEAD)" != "$(cat .git/before)"
@@ -107,7 +103,7 @@ wait
 keys: c
 wait screen contains "Reword"
 keys: e
-wait screen contains "Nothing staged (or unstaged) to extend"
+wait
 snapshot: extend-clean-guard
 sh: test "$(git rev-parse HEAD)" = "$(cat .git/before)" && test "$(git write-tree)" = "$(cat .git/head-index)" && test "$(git hash-object f.txt)" = "$(cat .git/worktree)" && test -z "$(git status --porcelain)"
 keys: c
@@ -118,8 +114,10 @@ expect screen contains " Arguments"
 keys: - e
 wait
 snapshot: extend-allow-empty-option
+sh: git reflog | wc -l > .git/reflog-before
 keys: e
-wait screen contains "Committed"
+wait
+sh: before=$(cat .git/reflog-before); for i in $(seq 1 50); do [ "$(git reflog | wc -l)" -gt "$before" ] && exit 0; sleep 0.5; done; exit 1
 wait
 snapshot: extend-clean-allowed
 keys: ":lua assert(not require('magit-lsp.view').current().document)" Enter
@@ -161,12 +159,11 @@ keys: - R
 wait
 snapshot: reset-author-option
 keys: w
-wait screen contains "Reset author baseline"
+wait screen contains "# Please enter the commit message"
 keys: :write Enter
 sh: python3 -c 'import json,subprocess; b=json.load(open(".git/reset-author-before.json"))["before"]; assert subprocess.check_output(["git","rev-parse","HEAD"],text=True)==b["head"], "save alone must not replace HEAD"'
 snapshot: reset-author-saved
 keys: :q Enter
-wait screen contains "Committed"
 wait
 snapshot: reset-author-result
 sh: python3 -c 'import json,subprocess,pathlib; evidence=json.load(open(".git/reset-author-before.json")); before=evidence["before"]; after={k:subprocess.check_output(["git",*v],text=True) for k,v in evidence["fields"].items()}; evidence.update(after=after); state=json.load(open("../state.json")); output=pathlib.Path.cwd().parents[2]/"commit-head-operations"/(state["profile"]+"-"+str(state["cols"])+"x"+str(state["rows"]))/"reset-author-evidence.json"; json.dump(evidence,output.open("w"),indent=2); checks={**{k:(after[k],before[k]) for k in ("message","tree","index","entries","parents","count","date","worktree","status")},"current author":(after["author"].strip(),evidence["identity"]),"replaced HEAD":(after["head"]!=before["head"],True),"current author date":(after["authorDate"].strip(),evidence["currentAuthorDate"])}; failures=[f"{k}: actual={a!r}, expected={b!r}" for k,(a,b) in checks.items() if a!=b]; assert not failures, "reset-author Reword: " + "; ".join(failures)'

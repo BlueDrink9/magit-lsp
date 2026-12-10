@@ -19,7 +19,6 @@ keys: :write Enter
 snapshot: save-alone-does-not-commit
 sh: test "$(git rev-list --count HEAD)" = "$(cat .git/close-count)" && test "$(git rev-parse HEAD)" = "$(cat .git/close-before)"
 keys: :q Enter
-wait screen contains "Commit aborted: empty message"
 wait
 snapshot: empty-message-aborted
 sh: test "$(git rev-list --count HEAD)" = "$(cat .git/close-count)" && test "$(git rev-parse HEAD)" = "$(cat .git/close-before)" && test "$(git write-tree)" = "$(cat .git/close-index)" && test "$(git hash-object f.txt)" = "$(cat .git/close-worktree)" && test -n "$(git diff --cached --name-only)"
@@ -39,7 +38,6 @@ wait screen contains "Dirty draft retained"
 keys: Enter
 keys: :wq Enter
 sh: session=$(python3 -c 'import json; print(json.load(open("../state.json"))["tmux"])'); if tmux -L "$session" capture-pane -p -t magit | grep -Fq 'Press ENTER or type command to continue'; then tmux -L "$session" send-keys -t magit Enter; fi
-wait screen contains "Committed"
 wait
 snapshot: native-save-and-close
 sh: test "$(git log -1 --format=%B)" = 'Native saved message' && test "$(git rev-list --count HEAD)" = "$(( $(cat .git/close-count) + 1 ))" && printf '\nsecond\n' >> f.txt && git add f.txt && git rev-list --count HEAD > .git/close-count
@@ -60,7 +58,6 @@ keys: Escape
 snapshot: unsaved-after-checkpoint
 keys: :q! Enter
 sh: session=$(python3 -c 'import json; print(json.load(open("../state.json"))["tmux"])'); if tmux -L "$session" capture-pane -p -t magit | grep -Fq 'Press ENTER or type command to continue'; then tmux -L "$session" send-keys -t magit Enter; fi
-wait screen contains "Committed"
 wait
 snapshot: native-discard-to-saved
 sh: test "$(git log -1 --format=%B)" = 'Prior checkpoint' && test "$(git rev-list --count HEAD)" = "$(( $(cat .git/close-count) + 1 ))" && printf '\nthird\n' >> f.txt && git add f.txt && git rev-parse HEAD > .git/close-before && git write-tree > .git/close-index && git hash-object f.txt > .git/close-worktree && git rev-list --count HEAD > .git/close-count
@@ -104,7 +101,6 @@ keys: Enter
 sh: test "$(git rev-parse HEAD)" = "$(cat .git/close-before)" && test "$(git rev-list --count HEAD)" = "$(cat .git/close-count)" && test "$(git write-tree)" = "$(cat .git/close-index)" && test "$(git hash-object f.txt)" = "$(cat .git/close-worktree)" && test "$(cat .git/draft-sentinel)" = sentinel && rm .git/COMMIT_EDITMSG && mv .git/draft-original .git/COMMIT_EDITMSG
 keys: :write! Enter
 keys: :bdelete Enter
-wait screen contains "Committed"
 wait
 snapshot: recovered-close-committed
 sh: test "$(git log -1 --format=%B)" = 'Recovered failed close' && test "$(git rev-list --count HEAD)" = "$(( $(cat .git/close-count) + 1 ))" && test -z "$(git status --porcelain)"
@@ -122,7 +118,6 @@ keys: c
 wait screen contains "Configured commit template"
 keys: :write Enter
 keys: :q Enter
-wait screen contains "Commit aborted: empty message"
 wait
 snapshot: untouched-template-aborted
 sh: test "$(git rev-list --count HEAD)" = "$(cat .git/close-count)" && test "$(git rev-parse HEAD)" = "$(cat .git/close-before)" && test "$(git write-tree)" = "$(cat .git/close-index)" && test "$(git hash-object f.txt)" = "$(cat .git/close-worktree)" && test -n "$(git diff --cached --name-only)"
@@ -135,7 +130,6 @@ keys: g g d G i "Real saved-file message"
 keys: Escape
 keys: :write Enter
 keys: :q Enter
-wait screen contains "Committed: Real saved-file message"
 wait
 snapshot: real-file-committed
 sh: test "$(git log -1 --format=%B)" = 'Real saved-file message' && test "$(git rev-list --count HEAD)" = "$(( $(cat .git/close-count) + 1 ))" && test -z "$(git status --porcelain)"

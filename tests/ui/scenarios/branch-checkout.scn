@@ -28,14 +28,15 @@ keys: g
 wait
 expect screen matches /Head: \S+ main base/
 
-# Row 1: `b b` checks out the `topic` revision.
+# Row 1: `b b` checks out the `topic` revision from the branch/tag picker
+# (`main` first, `topic` second, then the custom-value row).
 keys: b
 wait
 expect screen contains "checkout new branch"
 keys: b
 wait prompt
 expect screen contains "Check out branch or revision"
-keys: topic Enter
+keys: 2 Enter
 wait
 expect screen matches /Head: \S+ topic topic-tip/
 sh: test "$(git rev-parse --abbrev-ref HEAD)" = topic && test "$(git rev-parse HEAD)" = "$(git rev-parse topic)" && test -z "$(git rev-parse --abbrev-ref 'topic@{upstream}' 2>/dev/null || true)"
@@ -124,7 +125,8 @@ wait
 keys: b
 wait prompt
 expect screen contains "Check out branch or revision"
-keys: topic Enter
+# Local branches now sort feature, main, remote-topic, topic; topic is fourth.
+keys: 4 Enter
 wait
 expect screen contains "Your local changes"
 expect screen not-contains "Checked out branch topic"

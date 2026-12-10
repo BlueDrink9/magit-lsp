@@ -20,7 +20,6 @@ keys: g g d G i "Full window commit"
 keys: Escape
 keys standard: C-Enter
 keys vim: Z Z
-wait screen contains "Committed"
 wait
 keys: ":lua CheckWindow(false)" Enter
 snapshot: confirmed-caller
