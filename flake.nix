@@ -86,6 +86,7 @@
               clippy
               shellcheck
               stylua
+              prettier
               typescript-language-server
               ps  # used for tests to check child processes
 
