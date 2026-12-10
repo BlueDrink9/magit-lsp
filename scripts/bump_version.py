@@ -7,8 +7,11 @@ literal version only because the protected ``flake.nix`` reads it. A stable
 ``X.Y.Z`` target is validated with the release checker's pattern, every file is
 read and checked before the first write, tracked worktree or index changes and
 an existing ``refs/tags/vX.Y.Z`` are refused, and ``Cargo.lock`` is refreshed
-with an offline Cargo invocation. The changed version files are committed as
-``Bump version to X.Y.Z`` and the annotated ``vX.Y.Z`` tag is created on that
+with an offline Cargo invocation. The version-bearing example frames and the
+derived schema references are regenerated with the existing Make generators; a
+generator failure leaves no new commit or tag. The changed version files are
+committed as ``Bump version to X.Y.Z``, changed generated references are
+committed separately, and the annotated ``vX.Y.Z`` tag is created on the final
 commit; nothing is pushed. Run by ``make bump-version X.Y.Z``.
 """
 
@@ -16,6 +19,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 CARGO_MANIFEST = Path('Cargo.toml')
@@ -29,6 +33,8 @@ VSCODE_MANIFEST = Path('clients/vscode/package.json')
 LUA_VERSION = Path('clients/neovim/lua/magit-lsp/version.lua')
 MASON_PACKAGE = Path('clients/mason/package.yaml')
 CARGO_LOCK = Path('Cargo.lock')
+GENERATED_REFERENCE_MESSAGE = 'docs: regenerate version-bearing examples and schema'
+GENERATE_TARGETS = ('update-examples', 'update-schema')
 MANAGED_PATHS = frozenset(
     str(path)
     for path in (
@@ -68,7 +74,7 @@ class BumpError(Exception):
     """One failed precondition, reported without a traceback."""
 
 
-def fail(reason):
+def fail(reason) -> NoReturn:
     raise BumpError(reason)
 
 
@@ -219,20 +225,8 @@ def git_detail(result):
     return ' | '.join(detail[-4:]) or 'no output'
 
 
-def commit_and_tag(target):
-    """Commit only the managed paths, then tag that commit; return both names."""
-    paths = sorted(MANAGED_PATHS)
-    result = subprocess.run(
-        ['git', 'commit', '--message', f'Bump version to {target}', '--', *paths],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        fail(
-            'git commit failed: ' + git_detail(result)
-            + ' (version files are written but nothing was committed)'
-        )
+def head_commit():
+    """Return the current ``HEAD`` hash, failing on Git errors."""
     commit = subprocess.run(
         ['git', 'rev-parse', 'HEAD'],
         cwd=ROOT,
@@ -241,7 +235,59 @@ def commit_and_tag(target):
     )
     if commit.returncode != 0:
         fail('git rev-parse HEAD failed: ' + git_detail(commit))
-    commit_sha = commit.stdout.strip()
+    return commit.stdout.strip()
+
+
+def commit_paths(message, paths):
+    """Commit exactly ``paths``; return the new commit hash."""
+    result = subprocess.run(
+        ['git', 'commit', '--message', message, '--', *sorted(paths)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        fail(f'git commit {message!r} failed: ' + git_detail(result))
+    return head_commit()
+
+
+def regenerate_references():
+    """Regenerate version-bearing examples then schema, failing closed."""
+    try:
+        result = subprocess.run(
+            ['make', *GENERATE_TARGETS],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        fail(f'cannot run reference generators: {error}')
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        fail(
+            'reference regeneration failed: '
+            + (' | '.join(detail[-10:]) or 'no output')
+            + ' (version files are written but nothing was committed or tagged)'
+        )
+
+
+def commit_and_tag(target):
+    """Commit version files and regenerated references, then tag final HEAD."""
+    version_paths = sorted(MANAGED_PATHS)
+    try:
+        version_commit = commit_paths(f'Bump version to {target}', version_paths)
+    except BumpError as error:
+        fail(f'{error} (version files are written but nothing was committed)')
+    generated = sorted(git_dirty_paths() - MANAGED_PATHS)
+    if generated:
+        try:
+            commit_paths(GENERATED_REFERENCE_MESSAGE, generated)
+        except BumpError as error:
+            fail(
+                f'{error} (version commit {version_commit} was created but the '
+                'generated references were not committed)'
+            )
+    commit_sha = head_commit()
     tag = f'v{target}'
     result = subprocess.run(
         ['git', 'tag', '--annotate', tag, '--message', f'Release {tag}'],
@@ -331,6 +377,7 @@ def bump(args):
         refresh_lock()
     except BumpError as error:
         fail(f'{error} (version files are written but nothing was committed)')
+    regenerate_references()
     commit, tag = commit_and_tag(target)
     print(f'bump-version: {current} -> {target} (commit {commit}, tag {tag})')
 

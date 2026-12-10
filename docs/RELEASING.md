@@ -370,6 +370,24 @@ installation evidence is implied by the command-line smoke.
   human go/no-go** for the next release remain required. No tag/publish
   approval is implied.
 
+### Local version bump procedure
+
+`make bump-version X.Y.Z` is the only supported way to move the repository
+version; the version is positional and must be a stable `X.Y.Z`. It rewrites
+every version declaration (workspace and package manifests, extension, Lua
+client and Mason package), refreshes `Cargo.lock` offline, regenerates the
+version-bearing example frames (`make update-examples`) and the derived worked
+exchanges (`make update-schema`), commits the declarations and lock as
+`Bump version to X.Y.Z`, commits the changed generated references separately,
+and creates the annotated `vX.Y.Z` tag on the final commit. It never pushes.
+It refuses tracked worktree or index changes, an existing `vX.Y.Z` tag and an
+already-current version, and a generator failure leaves no new commit or tag.
+Run it in a clean checkout and inspect both commits and the generated diff.
+
+Creating the local commits and tag does not authorize a release. Publishing
+still requires pushing the tag, and that push needs the explicit human pre-tag
+go/no-go and the protection/registration gates recorded above.
+
 ### Crate publication scope audit (2026-11-21)
 
 The publisher has no crate lane and this audit does not add one. The crates.io

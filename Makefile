@@ -456,13 +456,14 @@ mason-package-check:
 	$(call run,mason-package-check,PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_mason_package.py)
 
 # Move every current version declaration to the positional stable X.Y.Z,
-# refresh Cargo.lock offline, then commit only the version files and create the
-# annotated `vX.Y.Z` tag (never push). Words after `bump-version` are its
-# argument, so they are neutralised here; without this `make` would reject them
-# as unknown goals before the recipe could report a bad argument. A misspelled
-# goal on its own still fails, because nothing is neutralised unless
-# `bump-version` is among the goals. Recorded version frames regenerate
-# separately (`make update-examples update-schema`).
+# refresh Cargo.lock offline, regenerate the version-bearing example frames and
+# derived schema references, then commit version declarations and generated
+# references separately and create the annotated `vX.Y.Z` tag on the final
+# commit (never push). A generation failure creates neither commit nor tag.
+# Words after `bump-version` are its argument, so they are neutralised here;
+# without this `make` would reject them as unknown goals before the recipe could
+# report a bad argument. A misspelled goal on its own still fails, because
+# nothing is neutralised unless `bump-version` is among the goals.
 BUMP_ARGS := $(if $(filter bump-version,$(MAKECMDGOALS)),$(filter-out bump-version,$(MAKECMDGOALS)))
 ifneq (,$(BUMP_ARGS))
 .PHONY: $(BUMP_ARGS)
