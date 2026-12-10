@@ -7108,7 +7108,9 @@ fn branch_checkout_chooser_lists_branches_and_tags_and_detaches_on_tag() {
         .commit("second", [("second.txt", "second\n")])
         .build();
     tmp.git(&["branch", "topic"]);
+    tmp.git(&["branch", "release"]);
     tmp.git(&["tag", "v1.0", "HEAD~1"]);
+    tmp.git(&["tag", "release", "HEAD~1"]);
     let head = tmp.git(&["rev-parse", "HEAD"]).trim().to_owned();
     let earlier = tmp.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
     tmp.git(&["remote", "add", "origin", "."]);
@@ -7136,15 +7138,23 @@ fn branch_checkout_chooser_lists_branches_and_tags_and_detaches_on_tag() {
     let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
     assert!(ids.contains(&"main"), "{ids:?}");
     assert!(ids.contains(&"topic"), "{ids:?}");
-    assert!(ids.contains(&"v1.0"), "{ids:?}");
+    assert!(ids.contains(&"release"), "{ids:?}");
+    assert!(ids.contains(&"refs/tags/v1.0"), "{ids:?}");
+    assert!(ids.contains(&"refs/tags/release"), "{ids:?}");
     assert!(!ids.contains(&"origin/feature"), "{ids:?}");
+    let tag_item = items
+        .iter()
+        .find(|item| item.id == "refs/tags/release")
+        .expect("tag item");
+    assert_eq!(tag_item.label, "release");
+    assert_eq!(tag_item.description.as_deref(), Some("tag"));
 
     let Execution::Done(result) = test
         .session
         .resume_prompt(
             &prompt.prompt_id,
             Some(PromptValue::Choice(PromptChoiceAnswer::Id {
-                id: "v1.0".into(),
+                id: "refs/tags/v1.0".into(),
             })),
         )
         .unwrap()
@@ -7162,6 +7172,52 @@ fn branch_checkout_chooser_lists_branches_and_tags_and_detaches_on_tag() {
     assert_eq!(
         tmp.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
         "HEAD"
+    );
+    assert!(!test.session.has_pending_prompt());
+
+    let Execution::Done(result) = checkout_invoke(
+        &mut test,
+        "branch.checkout",
+        Some(PromptValue::Choice(PromptChoiceAnswer::Id {
+            id: "refs/tags/release".into(),
+        })),
+    ) else {
+        panic!("a same-name tag choice must complete");
+    };
+    assert!(
+        message_texts(&result.effects).contains(&"Checked out tag release (detached HEAD)"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "HEAD"]).trim(),
+        earlier,
+        "the tag id must detach at the tag commit"
+    );
+
+    let Execution::Done(result) = checkout_invoke(
+        &mut test,
+        "branch.checkout",
+        Some(PromptValue::Choice(PromptChoiceAnswer::Id {
+            id: "release".into(),
+        })),
+    ) else {
+        panic!("a same-name branch choice must complete");
+    };
+    assert!(
+        message_texts(&result.effects).contains(&"Checked out branch release"),
+        "{:?}",
+        result.effects
+    );
+    assert_eq!(
+        tmp.git(&["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/release",
+        "the bare name must attach HEAD to the branch"
+    );
+    assert_eq!(
+        tmp.git(&["rev-parse", "HEAD"]).trim(),
+        head,
+        "the branch id must check out the branch commit"
     );
     assert!(!test.session.has_pending_prompt());
 }

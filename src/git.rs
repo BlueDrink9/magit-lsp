@@ -1457,24 +1457,28 @@ impl GitRepo {
         .is_ok()
     }
 
-    /// Every local branch name.
+    /// Every local branch name, independent of same-named tags: Git's short
+    /// refname becomes `heads/<name>` when ambiguous, so the full ref is read
+    /// and the fixed prefix stripped instead.
     pub fn local_branch_names(&self) -> Result<Vec<String>> {
-        let output = self.run(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
+        let output = self.run(&["for-each-ref", "--format=%(refname)", "refs/heads"])?;
         Ok(output
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .filter_map(|line| line.strip_prefix("refs/heads/"))
             .map(str::to_string)
             .collect())
     }
 
-    /// Every tag name.
+    /// Every tag name, independent of same-named branches: Git's short
+    /// refname becomes `tags/<name>` when ambiguous, so the full ref is read
+    /// and the fixed prefix stripped instead.
     pub fn tag_names(&self) -> Result<Vec<String>> {
-        let output = self.run(&["for-each-ref", "--format=%(refname:short)", "refs/tags"])?;
+        let output = self.run(&["for-each-ref", "--format=%(refname)", "refs/tags"])?;
         Ok(output
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .filter_map(|line| line.strip_prefix("refs/tags/"))
             .map(str::to_string)
             .collect())
     }

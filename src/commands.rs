@@ -969,7 +969,20 @@ pub fn resume_prompt(
         PromptAction::BranchCheckout => {
             let label = match answer {
                 PromptValue::Text(text) => text,
-                PromptValue::Choice(PromptChoiceAnswer::Id { id }) => id,
+                PromptValue::Choice(PromptChoiceAnswer::Id { id }) => {
+                    // A qualified tag ref checks out that exact tag, which may
+                    // share its bare name with a branch at another commit.
+                    if let Some(tag) = id.strip_prefix("refs/tags/") {
+                        let tag = tag.to_owned();
+                        let repo = GitRepo::open(ctx.repo_path)?;
+                        return report_git_result(
+                            ctx,
+                            repo.checkout_detached(&id),
+                            format!("Checked out tag {tag} (detached HEAD)"),
+                        );
+                    }
+                    id
+                }
                 PromptValue::Choice(PromptChoiceAnswer::Custom { custom }) => custom,
                 _ => return Err(crate::Error::new("Expected a branch or revision")),
             };
@@ -4193,18 +4206,20 @@ fn branch_description_prompt(name: &str) -> ViewPromptParams {
 /// Prompt for a branch, tag or revision to check out.
 fn branch_checkout(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     let repo = GitRepo::open(ctx.repo_path)?;
-    let mut names = repo.local_branch_names()?;
-    names.extend(repo.tag_names()?);
+    let branches = repo.local_branch_names()?;
+    let tags = repo.tag_names()?;
     let mut prompt = branch_name_prompt("Check out branch or revision", "", "Branch or revision");
-    if names.is_empty() {
+    if branches.is_empty() && tags.is_empty() {
         return Ok(CommandOutcome {
             prompt: Some((prompt, PromptAction::BranchCheckout)),
             ..Default::default()
         });
     }
+    // Tag ids are qualified refs so a tag sharing a branch's name stays
+    // distinguishable: the bare name keeps checking out the branch.
     prompt.kind = PromptKind::Choice;
     prompt.items = Some(
-        names
+        branches
             .into_iter()
             .map(|name| PromptItem {
                 id: name.clone(),
@@ -4212,6 +4227,12 @@ fn branch_checkout(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
                 description: None,
                 detail: None,
             })
+            .chain(tags.into_iter().map(|name| PromptItem {
+                id: format!("refs/tags/{name}"),
+                label: name,
+                description: Some("tag".into()),
+                detail: None,
+            }))
             .collect(),
     );
     prompt.allow_custom = Some(true);
