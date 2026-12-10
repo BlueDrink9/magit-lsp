@@ -309,12 +309,60 @@ Node.js, pnpm, Neovim, tmux and shellcheck therefore come from one pinned
 nixpkgs revision instead of separate toolchain/action installs. The jobs cover
 formatting, the release contract, Rust/Lua/VSCode tests, Rust coverage,
 documentation and UI scenarios; `make vscode-test` still installs the locked
-VSCode dependencies from `pnpm-lock.yaml`. The Windows/macOS `native-test` lanes
+VSCode dependencies from `pnpm-lock.yaml`. The Windows/macOS native lanes
 deliberately keep each runner's native toolchain: Nix has no native Windows
 support and those lanes exist to cover native OS behavior, so they make no Nix
 coverage claim. `release.yml` also stays outside the shell, because it builds
 on Ubuntu 22.04 with its fixed Rust 1.94.1 toolchain to preserve the glibc
 baseline; `publish.yml` only validates artifacts that workflow already built.
+
+#### CI job graph and retained compilations
+
+Before NREL-15 every CI job started independently: nothing waited for the cheap
+formatting and release-contract checks, so an expensive suite could finish
+before a trivial static failure was reported, and every compilation was just
+part of some job's command sequence with no stated role. The current graph
+makes the two cheap static jobs (`format-check`, `release-contract`) the gates
+for every expensive Linux job (`test`, `coverage`, `documentation`, `ui-test`).
+The native `native-test` (macOS, required) and `windows-test` (informational)
+lanes stay independent: they compile on the runner's own toolchain and share no
+workspace or shell with the Linux jobs. Nothing depends on `documentation`, so
+a docs-generator build never serializes the other suites.
+
+This inventory names each compilation CI retains and why:
+
+| Job | Compilation | Why it is retained |
+| --- | --- | --- |
+| `format-check` | none | `make vscode-deps` installs the locked Prettier; `make format-check FORMAT_BASE=<event base>` runs rustfmt/StyLua/Prettier over the changed files. A cheap static gate that shares its target with release. |
+| `release-contract` | none | shellcheck plus the Python download/packaging contract tests. |
+| `test` | `make source-checks`, then `make vscode-test` | `source-checks` is the shared gate: `hygiene` (clippy over all targets, capped to warnings), `test-rust` (the ordinary Rust suite; compiles the library, binaries and integration harnesses once into the job's `target/`) and `test-lua` (its `build` prerequisite supplies `target/debug/magit-lsp`; `test-rust` already built that profile in the same workspace, so the second Cargo invocation recompiles nothing). `vscode-test` typechecks and unit-tests the extension sources and checks the generated keymaps against the debug server the same workspace already built. |
+| `coverage` | `make coverage-rust` | Instruments and reruns the Rust suite under `cargo-llvm-cov` in the `build/coverage/` namespace. Retained as an instrumented coverage build: it cannot reuse the `test` job's objects (different rustc flags, different runner) and must publish only instrumented results. |
+| `documentation` | `make docs-artifacts-check docs-check` | Generator build: `schema-check` and `registry-docs-check` run the `generate-schema` and `generate-docs` binaries, because the committed docs artifacts are verified by regenerating them from source. |
+| `ui-test` | `make build`, then the UI harness suite | One debug server build. `ui-unit` (in the `.#vscode` shell), `ui-file` and `ui-test` consume that exact binary; their `build` prerequisites are no-ops in the same workspace, so this is a prebuilt-binary consumer rather than a second compilation. |
+| `native-test`, `windows-test` | one `cargo test --workspace --locked` each | Native OS coverage on each runner's own toolchain, deliberately outside the locked Nix shell. |
+
+Each job's ephemeral workspace (`target/`, `build/`) is its only build cache:
+GitHub gives every job a fresh runner and no workflow configures
+`actions/cache`, a Nix store cache or a binary cache, so there is no cross-run
+cache to key on OS/architecture, the flake-lock compiler, `Cargo.lock` or trust.
+Adding one needs measurements first and is out of scope. Because nothing is
+written across runs, a fork pull request can neither read nor write a trusted
+cache; every checkout sets `persist-credentials: false` under the workflow's
+`contents: read`, and no job uses a repository secret other than the coverage
+upload's optional `CODECOV_TOKEN`.
+
+The coverage job owns its results end to end: profiles named
+`magit-lsp-%p.profraw`, the LCOV/log/summary under `build/coverage/`, the
+`rust-coverage` artifact and the `rust` Codecov flag. No other job reads or
+writes those paths, and the Codecov upload runs only when `CODECOV_TOKEN` is
+set, so fork pull requests keep the artifact and skip the upload.
+
+CI and release invoke the same source-check Make targets without reciprocal
+workflow recursion: `release.yml`'s `source-checks` job runs
+`make format-check source-checks`, the same two targets `ci.yml` runs
+(`format-check` with the triggering event's base, `source-checks` in the `test`
+job). Neither workflow calls the other, and CI never invokes the release
+producer.
 
 ### Rust line coverage
 

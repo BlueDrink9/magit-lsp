@@ -30,13 +30,12 @@ NATIVE_POLICY = "continue-on-error: ${{ matrix.informational }}"
 LINUX_JOB_COMMANDS = {
     "format-check": (
         f"{NIX_DEVELOP} make vscode-deps",
-        f'{NIX_DEVELOP} python3 scripts/format.py --base "$base"',
+        f'{NIX_DEVELOP} make format-check FORMAT_BASE="$base"',
     ),
     "release-contract": (f"{NIX_DEVELOP} make release-contract-check",),
     "test": (
-        f"{NIX_DEVELOP} make test-rust",
+        f"{NIX_DEVELOP} make source-checks",
         f"{NIX_DEVELOP} make vscode-test",
-        f"{NIX_DEVELOP} make test-lua",
     ),
     "coverage": (f"{NIX_DEVELOP} make coverage-rust",),
     "documentation": (f"{NIX_DEVELOP} make docs-artifacts-check docs-check",),
@@ -445,9 +444,9 @@ class CIWorkflowEnvironmentTest(unittest.TestCase):
     def test_missing_nix_format_execution_is_rejected(self) -> None:
         """A formatter run outside the shell and an ad hoc install are reported."""
         workflow = self.workflow().replace(
-            f'{NIX_DEVELOP} python3 scripts/format.py --base "$base"',
+            f'{NIX_DEVELOP} make format-check FORMAT_BASE="$base"',
             "cargo install stylua --version 2.6.0 --locked\n"
-            '          python3 scripts/format.py --base "$base"',
+            '          make format-check FORMAT_BASE="$base"',
         )
         violations = workflow_environment_violations(workflow)
         self.assertTrue(any("format-check:" in v for v in violations), violations)

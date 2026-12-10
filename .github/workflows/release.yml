@@ -16,9 +16,11 @@ permissions:
 
 jobs:
   source-checks:
-    # Read-only source checks reuse the same Make targets as CI. This job is the
-    # mandatory precondition for every producer; it never invokes the release
-    # producer. NREL-15 finalizes the full CI/release target reuse.
+    # Read-only source checks reuse the same Make targets as CI
+    # (`make format-check` and `make source-checks`, the same targets
+    # `.github/workflows/ci.yml` invokes). This job is the mandatory
+    # precondition for every producer; it never invokes the release producer and
+    # CI never invokes this workflow, so there is no reciprocal recursion.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +30,7 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
 
       - name: Check the release source
-        run: nix develop --no-update-lock-file -c make format-check hygiene test-rust test-lua V=1
+        run: nix develop --no-update-lock-file -c make format-check source-checks V=1
 
   vsix:
     needs: source-checks

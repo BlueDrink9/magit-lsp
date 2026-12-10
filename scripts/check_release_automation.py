@@ -130,7 +130,10 @@ NATIVE_CONSUMER_JOB = 'native-consumers'
 NATIVE_FUNCTIONAL_JOB = 'native-functional-consumers'
 NATIVE_VSCODE_JOB = 'native-vscode-consumers'
 FALLBACK_TARGET = ASSET
-SOURCE_CHECK_TARGETS = ('format-check', 'hygiene', 'test-rust', 'test-lua')
+# `source-checks` is the Makefile aggregate for the shared read-only suite set
+# (`hygiene test-rust test-lua`). CI's `test` job and this workflow both invoke
+# that one target name, so the source gate has exactly one definition.
+SOURCE_CHECK_TARGETS = ('format-check', 'source-checks')
 NATIVE_MATRIX = (
     ('ubuntu-22.04', 'x86_64-unknown-linux-gnu'),
     ('macos-26', 'aarch64-apple-darwin'),
@@ -5949,12 +5952,12 @@ def run_self_tests():
                '      contents: write\n    runs-on: ubuntu-22.04', 1),),
              'not read-only'),
             ('build workflow with an unlocked source-check invocation',
-             (('make format-check hygiene test-rust test-lua V=1',
-               'make format-check hygiene test-rust V=1', 1),),
-             'make test-lua'),
+             (('make format-check source-checks V=1',
+               'make format-check V=1', 1),),
+             'make source-checks'),
             ('build workflow source checks invoking the release producer',
-             (('make format-check hygiene test-rust test-lua V=1',
-               'make format-check hygiene test-rust test-lua V=1 release-locked', 1),),
+             (('make format-check source-checks V=1',
+               'make format-check source-checks V=1 release-locked', 1),),
              'must not invoke the release producer'),
              ('VSIX provenance inferring source from another run',
               (('          RELEASE_SOURCE_SHA: ${{ github.sha }}\n'
@@ -6020,8 +6023,8 @@ def run_self_tests():
              (('  workflow_dispatch:\n', '', 1),),
              'workflow_dispatch plus push tags'),
             ('build workflow trying to publish',
-             (('make format-check hygiene test-rust test-lua V=1',
-               'make format-check hygiene test-rust test-lua V=1 && cargo publish --locked',
+             (('make format-check source-checks V=1',
+               'make format-check source-checks V=1 && cargo publish --locked',
                1),),
              'publication step'),
             ('build workflow moving the fallback off the Ubuntu 22.04 baseline',

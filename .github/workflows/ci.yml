@@ -38,7 +38,7 @@ jobs:
           else
             base=$PUSH_BEFORE
           fi
-          nix develop --no-update-lock-file -c python3 scripts/format.py --base "$base"
+          nix develop --no-update-lock-file -c make format-check FORMAT_BASE="$base" V=1
 
   release-contract:
     runs-on: ubuntu-24.04
@@ -53,6 +53,9 @@ jobs:
         run: nix develop --no-update-lock-file -c make release-contract-check V=1
 
   test:
+    # The cheap static gates run first; a formatting or release-contract
+    # failure stops the expensive suites instead of surfacing after them.
+    needs: [format-check, release-contract]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,18 +66,19 @@ jobs:
 
       # TODO: cache the Nix store once CI time matters.
 
-      - name: make test-rust
-        run: nix develop --no-update-lock-file -c make test-rust V=1
+      # The same read-only source-check target release.yml's `source-checks`
+      # job runs: the hygiene sweep plus the Rust and Lua suites.
+      - name: make source-checks
+        run: nix develop --no-update-lock-file -c make source-checks V=1
 
-      # The vscode Make target installs locked dependencies when needed.
+      # The vscode Make target installs locked dependencies when needed. It is
+      # CI-only: the release workflow packages the VSIX from these sources.
       - name: make vscode-test
         run: nix develop --no-update-lock-file -c make vscode-test V=1
 
-      - name: make test-lua
-        run: nix develop --no-update-lock-file -c make test-lua V=1
-
 
   coverage:
+    needs: [format-check, release-contract]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -121,6 +125,7 @@ jobs:
 
 
   documentation:
+    needs: [format-check, release-contract]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,6 +138,7 @@ jobs:
         run: nix develop --no-update-lock-file -c make docs-artifacts-check docs-check V=1
 
   ui-test:
+    needs: [format-check, release-contract]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

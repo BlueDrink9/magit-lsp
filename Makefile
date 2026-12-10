@@ -1,4 +1,4 @@
-.PHONY: build build-timings dist test-parallel vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim readme-shots-vscode readme-shots-menu hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
+.PHONY: build build-timings dist test-parallel source-checks vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim readme-shots-vscode readme-shots-menu hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
 
 .SILENT:
 MAKEFLAGS += --no-print-directory
@@ -91,8 +91,13 @@ check-test-premises:
 format:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/format.py --working-tree --write
 
+# FORMAT_BASE narrows the check to the files changed since that commit (CI
+# supplies the triggering event's base); unset checks the whole working tree.
+# CI and release both invoke this target, so the formatting gate cannot drift
+# into two different command lines.
+FORMAT_BASE ?=
 format-check:
-	$(call run,format-check,PYTHONDONTWRITEBYTECODE=1 python3 scripts/format.py --working-tree)
+	$(call run,format-check,PYTHONDONTWRITEBYTECODE=1 python3 scripts/format.py $(if $(strip $(FORMAT_BASE)),--base "$(FORMAT_BASE)",--working-tree))
 
 # Diagnostic lint sweep over the whole workspace and all targets. Findings are
 # reported, never escalated: `--cap-lints warn` keeps deny-by-default lints
@@ -162,6 +167,13 @@ test-parallel: build
 	status=0; \
 	for pid in $$pids; do wait $$pid || status=1; done; \
 	exit $$status
+
+# Read-only source checks shared verbatim by CI (`.github/workflows/ci.yml`,
+# `test` job) and the release producer (`.github/workflows/release.yml`,
+# `source-checks` job). Both workflows also invoke `format-check` above; sharing
+# these targets, never workflows, keeps the two gates from drifting and means
+# neither workflow calls the other. CI adds its VSCode extension suite.
+source-checks: hygiene test-rust test-lua
 
 vscode-keybindings-generate:
 	$(call run,vscode-keybindings-generate,MAGIT_LSP_BIN="$${MAGIT_LSP_BIN:-$(CURDIR)/target/debug/magit-lsp}" node clients/vscode/scripts/gen-keybindings.mjs)
