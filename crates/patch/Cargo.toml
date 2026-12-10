@@ -1,6 +1,6 @@
 [package]
 name = "magit-lsp-patch"
-version = "0.2.0"
+version.workspace = true
 license = "GPL-3.0-only"
 edition = "2021"
 publish = false

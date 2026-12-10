@@ -1,4 +1,4 @@
-.PHONY: build build-timings dist test-parallel source-checks vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim readme-shots-vscode readme-shots-menu hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check nvim-startup-check nvim-startup-strace nvim-startup-perf
+.PHONY: build build-timings dist test-parallel source-checks vscode-host-spike release release-locked release-artifact-check release-native-build release-pipeline-check release-automation-unit release-publish release-contract-unit native-artifact-unit native-artifact-inspect native-artifact-check native-vscode-artifact-check vsix-candidate-unit test test-rust test-rust-artifact test-timings test-lua test-file ui-unit ui-test ui-file ui-tour neovim native-neovim-artifact-check plain-neovim lazy-install-check coverage-rust update-snapshots update-examples registry-docs-generate registry-docs-check vscode-test readme-shots readme-shots-nvim readme-shots-vscode readme-shots-menu hygiene format-check clippy hooks-install hooks-remove hooks-run hooks-run-pre-push format format-all format-all-check format-all-check-worktree format-all-list format-test docs-check check-test-premises vscode-deps-refresh vscode-download-startup release-automation-check release-contract-check workflows-check mason-package-check bump-version nvim-startup-check nvim-startup-strace nvim-startup-perf
 
 .SILENT:
 MAKEFLAGS += --no-print-directory
@@ -454,6 +454,13 @@ workflows-check:
 # Cargo.toml and the release archive contract.
 mason-package-check:
 	$(call run,mason-package-check,PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_mason_package.py)
+
+# Move every current version declaration to VERSION (stable X.Y.Z) and refresh
+# Cargo.lock offline. Recorded version frames regenerate separately at bump time.
+bump-version:
+	@test -n "$(VERSION)" || { echo 'bump-version: VERSION is required (make bump-version VERSION=X.Y.Z)' >&2; exit 2; }
+	$(call run,bump-version,PYTHONDONTWRITEBYTECODE=1 python3 scripts/bump_version.py "$(VERSION)")
+	@echo 'bump-version: for a real bump, run `make update-examples update-schema`.'
 
 vscode-version-startup: vscode-prereqs build vscode-deps
 	$(call run,vscode-version-startup,MAGIT_VSCODE_VERSION_ONLY=1 node clients/vscode/test/e2e/run.mjs)
