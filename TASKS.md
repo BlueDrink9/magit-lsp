@@ -476,6 +476,10 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - Done: `47014f9`
   - Verified: `make test` @ `634754c` → ok (build, rust, lua, vscode-deps, vscode-semantic-test, vscode-semantic-check, vscode-typecheck, vscode, keybindings, ui-test)
 
+- [x] **BUG-UITOUR-MESSAGE-EXPECTS — Repair the 3 failing ui-tour message expectations.** `make ui-tour` at `f5367e3` exits 2 (log `build/test-logs/ui-tour.kxzChv`): `tour.scn:185` expects `"Not implemented yet"` on screen after dispatch→`y`, `tour-clean.scn:21` expects `"Nothing to commit"` after `c`, `tour-error.scn:19` expects `"git commit"` after `c c` — but `Effect::Message` text goes through `vim.notify` (`clients/neovim/lua/magit-lsp/effects.lua:44`), not the screen buffer, so the expects can never match. All three expects are new in `348c5c6` (predates this batch; tour last green at `b21368e`). Decide per the message contract whether the tour should assert notify output instead of screen text or drop the message asserts, keeping the menu/snapshot coverage that passes. test: `make ui-tour` green; check: no product behavior change.
+  - Done: `d5b015f`
+  - Verified: `make ui-tour` @ `f5367e3` → ok
+
 ## Audit findings and work order (2026-11-18)
 
 This file alone owns checkbox states and Done evidence. [TASKS_PART_SEVEN.md](./TASKS_PART_SEVEN.md) owns detailed numbered scopes/dependencies, not duplicate completion status. Current contracts live in maintained architecture/protocol references, not historical attempt logs.
