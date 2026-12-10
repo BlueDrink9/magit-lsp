@@ -3167,6 +3167,9 @@ fn patch_apply_plain(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
 /// Resolve a prompt-supplied patch path to a readable file inside the repository.
 ///
 /// Option-like and out-of-repo paths are refused here, before Git sees them.
+/// The returned path is relative to the repository root: Git runs with the
+/// root as its working directory, and an absolute canonical path is not
+/// portable there (notably the Windows canonical `\\?\` prefix).
 fn resolve_patch_path(root: &Path, input: &str) -> std::result::Result<PathBuf, &'static str> {
     if input.starts_with('-') {
         return Err("the path must not start with '-'");
@@ -3189,7 +3192,10 @@ fn resolve_patch_path(root: &Path, input: &str) -> std::result::Result<PathBuf, 
         return Err("the patch path is not a file");
     }
     std::fs::File::open(&canonical).map_err(|_| "the patch file is unreadable")?;
-    Ok(canonical)
+    canonical
+        .strip_prefix(&root)
+        .map(Path::to_path_buf)
+        .map_err(|_| "the patch file is outside the repository")
 }
 
 /// Build the warning for a patch Git refused.
@@ -3260,6 +3266,51 @@ fn apply_plain_patch(
         refresh: true,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod patch_path_tests {
+    use super::resolve_patch_path;
+
+    fn repo_with_patch(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let patch = dir.join(name);
+        if let Some(parent) = patch.parent() {
+            std::fs::create_dir_all(parent).expect("create patch parent");
+        }
+        std::fs::write(&patch, "patch\n").expect("write patch");
+        patch
+    }
+
+    #[test]
+    fn git_facing_patch_path_is_repository_relative() {
+        let dir = tempfile::tempdir().expect("temp repo root");
+        let root = dir.path();
+        repo_with_patch(root, "change.patch");
+        let nested = repo_with_patch(root, "nested dir/change.patch");
+
+        for input in [
+            "change.patch".to_string(),
+            root.join("change.patch").to_string_lossy().into_owned(),
+            "nested dir/change.patch".to_string(),
+            nested.to_string_lossy().into_owned(),
+        ] {
+            let resolved = resolve_patch_path(root, &input).expect("in-repo patch resolves");
+            assert!(
+                resolved.is_relative(),
+                "Git-facing path must be repository-relative, got {resolved:?} for {input:?}"
+            );
+        }
+        assert_eq!(
+            resolve_patch_path(root, "change.patch").expect("relative resolves"),
+            std::path::Path::new("change.patch")
+        );
+        assert_eq!(
+            resolve_patch_path(root, "nested dir/change.patch").expect("nested resolves"),
+            std::path::Path::new("nested dir/change.patch")
+        );
+        assert!(resolve_patch_path(root, "-oops.patch").is_err());
+        assert!(resolve_patch_path(root, "missing.patch").is_err());
+    }
 }
 
 /// Abort the merge in progress, refusing when no merge owns the worktree.

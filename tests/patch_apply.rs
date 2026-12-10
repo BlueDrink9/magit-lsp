@@ -99,6 +99,63 @@ fn apply_plain_applies_the_patch_reports_success_and_refreshes() {
 }
 
 #[test]
+fn apply_plain_accepts_absolute_in_repo_path() {
+    let repo = repo_with_base();
+    write_patch(&repo, "change.patch", "changed\n");
+    let absolute = repo
+        .path()
+        .join("change.patch")
+        .to_string_lossy()
+        .into_owned();
+
+    let (mut test, _) = TestSession::open_status_at(&repo, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let result = invoke_answering(&mut test, "patch.apply-plain", PromptValue::Text(absolute));
+
+    assert!(
+        common::message_texts(&result.effects)
+            .iter()
+            .any(|text| text.contains("Applied patch") && text.contains("change.patch")),
+        "a success info message names the patch: {:?}",
+        result.effects
+    );
+    assert_eq!(
+        worktree(&repo),
+        "changed\n",
+        "the patch reaches the worktree"
+    );
+    assert!(result.render.is_some(), "the view refreshes after applying");
+}
+
+#[test]
+fn apply_plain_accepts_nested_path_with_spaces() {
+    let repo = repo_with_base();
+    write_patch(&repo, "nested dir/change.patch", "changed\n");
+
+    let (mut test, _) = TestSession::open_status_at(&repo, Profile::Standard, WIDE_VIEWPORT);
+    test.ack();
+    let result = invoke_answering(
+        &mut test,
+        "patch.apply-plain",
+        PromptValue::Text("nested dir/change.patch".into()),
+    );
+
+    assert!(
+        common::message_texts(&result.effects)
+            .iter()
+            .any(|text| text.contains("Applied patch") && text.contains("change.patch")),
+        "a success info message names the patch: {:?}",
+        result.effects
+    );
+    assert_eq!(
+        worktree(&repo),
+        "changed\n",
+        "the patch reaches the worktree"
+    );
+    assert!(result.render.is_some(), "the view refreshes after applying");
+}
+
+#[test]
 fn patch_failing_check_is_refused_without_mutating_worktree_or_index() {
     let repo = repo_with_base();
     write_patch(&repo, "change.patch", "changed\n");
