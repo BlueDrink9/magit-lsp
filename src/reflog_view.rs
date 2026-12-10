@@ -1,4 +1,5 @@
-//! Server-rendered list of the repository's HEAD reflog.
+//! Server-rendered list of a reflog, HEAD unless the view was opened for an
+//! explicit ref.
 //!
 //! Like [`crate::refs_view::RefsView`], repository access happens when the view
 //! is created or refreshed; rendering reads only the cached
@@ -11,22 +12,44 @@ use crate::tree::{LineNode, Node, NodeKind, Tree};
 use crate::view::{Ctx, Scope, View, ViewKind};
 use crate::Result;
 
-/// A read-only view of the repository's reflog.
+/// A read-only view of a reflog.
 pub struct ReflogView {
     repo: GitRepo,
     entries: Vec<ReflogEntry>,
+    reference: Option<String>,
 }
 
 impl ReflogView {
-    /// Create the view, loading the reflog once.
+    /// Create the view for HEAD, loading the reflog once.
     pub fn new(repo: GitRepo) -> Result<Self> {
-        let entries = repo.reflog_entries()?;
-        Ok(Self { repo, entries })
+        Self::load(repo, None)
+    }
+
+    /// Create the view for an explicit `reference`, loading its reflog once.
+    pub fn new_for_ref(repo: GitRepo, reference: &str) -> Result<Self> {
+        Self::load(repo, Some(reference.to_string()))
+    }
+
+    fn load(repo: GitRepo, reference: Option<String>) -> Result<Self> {
+        let entries = read_entries(&repo, reference.as_deref())?;
+        Ok(Self {
+            repo,
+            entries,
+            reference,
+        })
     }
 
     /// The cached reflog entries this view renders.
     pub fn entries(&self) -> &[ReflogEntry] {
         &self.entries
+    }
+}
+
+/// Read the reflog for `reference`, or HEAD when it is `None`.
+fn read_entries(repo: &GitRepo, reference: Option<&str>) -> Result<Vec<ReflogEntry>> {
+    match reference {
+        Some(reference) => repo.reflog_entries_for_ref(reference),
+        None => repo.reflog_entries(),
     }
 }
 
@@ -52,8 +75,9 @@ impl View for ReflogView {
         render(&self.entries)
     }
     fn on_refresh(&mut self) -> Result<()> {
-        // New entries are prepended whenever HEAD moves, so re-read on refresh.
-        self.entries = self.repo.reflog_entries()?;
+        // New entries are prepended whenever the ref moves, so re-read on
+        // refresh, keeping the ref this view follows.
+        self.entries = read_entries(&self.repo, self.reference.as_deref())?;
         Ok(())
     }
 }

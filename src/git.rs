@@ -3852,12 +3852,31 @@ impl GitRepo {
     /// Each entry carries the full commit object ID so callers open revisions by
     /// identity; the selector is only a display label.
     pub fn reflog_entries(&self) -> Result<Vec<ReflogEntry>> {
-        let output = match self.run(&["reflog", "--format=%H%x00%gD%x00%gs"]) {
+        self.reflog_entries_with_ref(None)
+    }
+
+    /// Every reflog entry for `reference`, newest first.
+    ///
+    /// `reference` is forwarded to Git after the format options. An option-like
+    /// value is refused here so user text can never select a different `git
+    /// reflog` mode.
+    pub fn reflog_entries_for_ref(&self, reference: &str) -> Result<Vec<ReflogEntry>> {
+        Self::reject_option_like("ref", reference)?;
+        self.reflog_entries_with_ref(Some(reference))
+    }
+
+    /// Read the reflog for `reference`, or HEAD when it is `None`.
+    fn reflog_entries_with_ref(&self, reference: Option<&str>) -> Result<Vec<ReflogEntry>> {
+        let mut args = vec!["reflog", "--format=%H%x00%gD%x00%gs"];
+        if let Some(reference) = reference {
+            args.push(reference);
+        }
+        let output = match self.run(&args) {
             Ok(output) => output,
             Err(error) => {
                 // An unborn repository has no HEAD and so no reflog; it lists no
                 // entries instead of surfacing Git's "no commits yet" failure.
-                if !self.head_present()? {
+                if reference.is_none() && !self.head_present()? {
                     return Ok(Vec::new());
                 }
                 return Err(error);
