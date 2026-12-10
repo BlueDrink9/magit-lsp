@@ -29,6 +29,9 @@ jobs:
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
 
+      - name: Install VSCode dependencies
+        run: nix develop --no-update-lock-file -c make vscode-deps V=1
+
       - name: Check the release source
         run: nix develop --no-update-lock-file -c make format-check source-checks V=1
 
