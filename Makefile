@@ -455,12 +455,23 @@ workflows-check:
 mason-package-check:
 	$(call run,mason-package-check,PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_mason_package.py)
 
-# Move every current version declaration to VERSION (stable X.Y.Z) and refresh
-# Cargo.lock offline. Recorded version frames regenerate separately at bump time.
+# Move every current version declaration to the positional stable X.Y.Z,
+# refresh Cargo.lock offline, then commit only the version files and create the
+# annotated `vX.Y.Z` tag (never push). Words after `bump-version` are its
+# argument, so they are neutralised here; without this `make` would reject them
+# as unknown goals before the recipe could report a bad argument. A misspelled
+# goal on its own still fails, because nothing is neutralised unless
+# `bump-version` is among the goals. Recorded version frames regenerate
+# separately (`make update-examples update-schema`).
+BUMP_ARGS := $(if $(filter bump-version,$(MAKECMDGOALS)),$(filter-out bump-version,$(MAKECMDGOALS)))
+ifneq (,$(BUMP_ARGS))
+.PHONY: $(BUMP_ARGS)
+$(BUMP_ARGS):
+	@:
+endif
+
 bump-version:
-	@test -n "$(VERSION)" || { echo 'bump-version: VERSION is required (make bump-version VERSION=X.Y.Z)' >&2; exit 2; }
-	$(call run,bump-version,PYTHONDONTWRITEBYTECODE=1 python3 scripts/bump_version.py "$(VERSION)")
-	@echo 'bump-version: for a real bump, run `make update-examples update-schema`.'
+	$(call run,bump-version,PYTHONDONTWRITEBYTECODE=1 python3 scripts/bump_version.py $(BUMP_ARGS))
 
 vscode-version-startup: vscode-prereqs build vscode-deps
 	$(call run,vscode-version-startup,MAGIT_VSCODE_VERSION_ONLY=1 node clients/vscode/test/e2e/run.mjs)

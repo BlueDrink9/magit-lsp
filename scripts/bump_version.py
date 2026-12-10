@@ -5,9 +5,11 @@ The workspace version in the root ``Cargo.toml`` is the single source; crate
 members inherit it with ``version.workspace = true``. The root package keeps a
 literal version only because the protected ``flake.nix`` reads it. A stable
 ``X.Y.Z`` target is validated with the release checker's pattern, every file is
-read and checked before the first write, unrelated tracked changes are refused,
-and ``Cargo.lock`` is refreshed with an offline Cargo invocation. Run by
-``make bump-version VERSION=X.Y.Z``.
+read and checked before the first write, tracked worktree or index changes and
+an existing ``refs/tags/vX.Y.Z`` are refused, and ``Cargo.lock`` is refreshed
+with an offline Cargo invocation. The changed version files are committed as
+``Bump version to X.Y.Z`` and the annotated ``vX.Y.Z`` tag is created on that
+commit; nothing is pushed. Run by ``make bump-version X.Y.Z``.
 """
 
 import re
@@ -199,11 +201,71 @@ def refresh_lock():
         )
 
 
-def bump(target):
-    if not target:
-        fail('VERSION is required (make bump-version VERSION=X.Y.Z)')
+def tag_exists(target):
+    """Return whether ``refs/tags/vX.Y.Z`` already exists, failing on Git errors."""
+    tag = f'v{target}'
+    result = subprocess.run(
+        ['git', 'show-ref', '--verify', '--quiet', f'refs/tags/{tag}'],
+        cwd=ROOT,
+    )
+    if result.returncode not in (0, 1):
+        fail(f'git show-ref failed for refs/tags/{tag}')
+    return result.returncode == 0
+
+
+def git_detail(result):
+    """Return the last few diagnostic lines of a failed Git invocation."""
+    detail = (result.stderr or result.stdout).strip().splitlines()
+    return ' | '.join(detail[-4:]) or 'no output'
+
+
+def commit_and_tag(target):
+    """Commit only the managed paths, then tag that commit; return both names."""
+    paths = sorted(MANAGED_PATHS)
+    result = subprocess.run(
+        ['git', 'commit', '--message', f'Bump version to {target}', '--', *paths],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        fail(
+            'git commit failed: ' + git_detail(result)
+            + ' (version files are written but nothing was committed)'
+        )
+    commit = subprocess.run(
+        ['git', 'rev-parse', 'HEAD'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if commit.returncode != 0:
+        fail('git rev-parse HEAD failed: ' + git_detail(commit))
+    commit_sha = commit.stdout.strip()
+    tag = f'v{target}'
+    result = subprocess.run(
+        ['git', 'tag', '--annotate', tag, '--message', f'Release {tag}'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        fail(
+            'git tag failed: ' + git_detail(result)
+            + f' (commit {commit_sha} was created but {tag} was not)'
+        )
+    return commit_sha, tag
+
+
+def bump(args):
+    if len(args) != 1:
+        fail(
+            'expected exactly one stable X.Y.Z version argument '
+            '(make bump-version X.Y.Z)'
+        )
+    target = args[0]
     if not STABLE_VERSION.fullmatch(target):
-        fail(f'VERSION {target!r} is not a stable X.Y.Z version')
+        fail(f'version {target!r} is not a stable X.Y.Z version')
 
     cargo_text = read(CARGO_MANIFEST)
     member_texts = {path: read(path) for path in MEMBER_MANIFESTS}
@@ -253,21 +315,29 @@ def bump(target):
         return
 
     dirty = git_dirty_paths()
-    unexpected = sorted(dirty - MANAGED_PATHS)
-    if unexpected:
-        fail('refusing to bump with unrelated tracked changes: ' + ', '.join(unexpected))
+    if dirty:
+        fail(
+            'refusing to bump with tracked worktree or index changes: '
+            + ', '.join(sorted(dirty))
+        )
+    if tag_exists(target):
+        fail(f'refusing to bump: refs/tags/v{target} already exists')
 
     write(CARGO_MANIFEST, new_cargo)
     write(VSCODE_MANIFEST, new_vscode)
     write(LUA_VERSION, new_lua)
     write(MASON_PACKAGE, new_mason)
-    refresh_lock()
-    print(f'bump-version: {current} -> {target}')
+    try:
+        refresh_lock()
+    except BumpError as error:
+        fail(f'{error} (version files are written but nothing was committed)')
+    commit, tag = commit_and_tag(target)
+    print(f'bump-version: {current} -> {target} (commit {commit}, tag {tag})')
 
 
 def main(argv):
     try:
-        bump(argv[1] if len(argv) > 1 else '')
+        bump(argv[1:])
     except BumpError as error:
         print(f'FAILED: bump-version: {error}', file=sys.stderr)
         return 1
