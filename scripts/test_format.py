@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -279,6 +280,13 @@ class FormatSweepTest(unittest.TestCase):
             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
 
+    def run_format(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run the production format script inside the fixture repository."""
+        return subprocess.run(
+            [sys.executable, str(FORMAT_PY), *args], cwd=self.repo, env=self.env,
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
     def install_hook(self) -> None:
         """Copy the production dispatcher and hook into the fixture."""
         (self.repo / "scripts").mkdir(exist_ok=True)
@@ -371,6 +379,56 @@ class FormatSweepTest(unittest.TestCase):
         result = self.run_hook(MAGIT_FORMAT_SWEEP="rustfmt")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("ok\n", self.git("show", ":src/lib.rs"))
+
+    def test_base_unavailable_falls_back_to_head_sources(self) -> None:
+        """An absent base checks committed HEAD instead of passing an empty diff."""
+        absent = "f" * 40
+        result = self.run_format("--base", absent)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("unavailable", result.stderr)
+        joined = "\n".join(self.calls())
+        self.assertIn("src/main.rs", joined)
+        self.assertIn("rustfmt", joined)
+        self.write("src/main.rs", "bad\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "bad rust")
+        self.assertEqual("", self.git("status", "--porcelain"))
+        result = self.run_format("--base", absent)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("unavailable", result.stderr)
+        joined = "\n".join(self.calls())
+        self.assertIn("src/main.rs", joined)
+
+    def test_base_valid_selects_only_changed(self) -> None:
+        """A valid base checks only changed eligible files; EMPTY_TREE checks HEAD."""
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("src/main.rs", "ok changed\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "touch main")
+        result = self.run_format("--base", base)
+        self.assertEqual(0, result.returncode, result.stderr)
+        joined = "\n".join(self.calls())
+        self.assertIn("src/main.rs", joined)
+        self.assertNotIn("src/lib.rs", joined)
+        self.write("src/main.rs", "bad\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "bad main")
+        self.assertEqual("", self.git("status", "--porcelain"))
+        result = self.run_format("--base", "EMPTY_TREE")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("src/main.rs", "\n".join(self.calls()))
+
+    def test_base_without_merge_base_falls_back(self) -> None:
+        """A present base without a merge base falls back instead of failing."""
+        previous = self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.git("checkout", "--orphan", "disjoint")
+        self.git("commit", "-qam", "disjoint")
+        orphan = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", previous)
+        result = self.run_format("--base", orphan)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("unavailable", result.stderr)
+        self.assertIn("src/main.rs", "\n".join(self.calls()))
 
 
 class CIWorkflowEnvironmentTest(unittest.TestCase):

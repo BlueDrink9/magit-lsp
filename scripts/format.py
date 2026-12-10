@@ -35,6 +35,21 @@ def clean_git_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
+def history_available(base: str) -> bool:
+    """Return whether base and its merge base with HEAD can be compared."""
+    base_check = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if base_check.returncode:
+        return False
+    merge_check = subprocess.run(
+        ["git", "merge-base", base, "HEAD"],
+        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    return merge_check.returncode == 0
+
+
 def changed_paths(base: str | None) -> list[str]:
     """Return changed paths using NUL-delimited Git output, including rename destinations."""
     if base is None:
@@ -43,6 +58,13 @@ def changed_paths(base: str | None) -> list[str]:
         raw = run_git("diff", "--cached", "--name-status", "-z", "--find-renames")
     else:
         if base == "EMPTY_TREE":
+            raw = run_git("diff", "--name-status", "-z", "--find-renames", base_tree(), "HEAD")
+        elif not history_available(base):
+            print(
+                f"format: base {base} unavailable (missing object or merge base);"
+                " checking all committed HEAD sources",
+                file=sys.stderr,
+            )
             raw = run_git("diff", "--name-status", "-z", "--find-renames", base_tree(), "HEAD")
         else:
             raw = run_git("diff", "--name-status", "-z", "--find-renames", f"{base}...HEAD")
