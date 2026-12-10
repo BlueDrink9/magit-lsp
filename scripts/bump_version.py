@@ -185,7 +185,7 @@ def git_dirty_paths():
 def refresh_lock():
     """Rewrite ``Cargo.lock`` for the new manifest versions, offline only."""
     result = subprocess.run(
-        ['cargo', 'metadata', '--offline', '--format-version', '1'],
+        ['cargo', 'update', '--offline', '--workspace'],
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -194,7 +194,7 @@ def refresh_lock():
     if result.returncode != 0:
         detail = result.stderr.strip().splitlines()
         fail(
-            'cargo metadata --offline failed: '
+            'cargo update --offline --workspace failed: '
             + (' | '.join(detail[-6:]) or 'no output')
         )
 
