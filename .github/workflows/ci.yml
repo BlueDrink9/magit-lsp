@@ -66,9 +66,6 @@ jobs:
 
       # TODO: cache the Nix store once CI time matters.
 
-      - name: Install VSCode dependencies
-        run: nix develop --no-update-lock-file -c make vscode-deps V=1
-
       # The same read-only source-check target release.yml's `source-checks`
       # job runs: the hygiene sweep plus the Rust and Lua suites.
       - name: make source-checks
@@ -96,9 +93,6 @@ jobs:
 
       # cargo-llvm-cov and the LLVM tools come from the same locked dev shell, so
       # llvm-cov/llvm-profdata always match the rustc that instruments the tests.
-
-      - name: Install VSCode dependencies
-        run: nix develop --no-update-lock-file -c make vscode-deps V=1
 
       # The same target as local use. It runs the ordinary Rust suite under
       # instrumentation, so a failing test fails this job instead of yielding a
@@ -139,9 +133,6 @@ jobs:
           persist-credentials: false
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
-
-      - name: Install VSCode dependencies
-        run: nix develop --no-update-lock-file -c make vscode-deps V=1
 
       - name: make docs-artifacts-check docs-check
         run: nix develop --no-update-lock-file -c make docs-artifacts-check docs-check V=1
