@@ -2,7 +2,7 @@
   "name": "magit-lsp",
   "displayName": "magit-lsp",
   "description": "Magit-style Git views rendered by the magit-lsp language server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "BlueDrink9",
   "private": true,
   "license": "Apache-2.0",

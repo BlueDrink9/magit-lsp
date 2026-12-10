@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "magit-lsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "expect-test",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "magit-lsp-patch"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "sha2",
@@ -613,14 +613,14 @@ dependencies = [
 
 [[package]]
 name = "magit-lsp-quirks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "magit-lsp-test-support"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "lsp-server",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "magit-lsp-wire"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lsp-types",
  "schemars",

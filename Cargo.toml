@@ -3,13 +3,13 @@ members = ["crates/patch", "crates/quirks", "crates/test-support", "crates/wire"
 default-members = [".", "crates/patch", "crates/quirks", "crates/test-support", "crates/wire"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 
 [package]
 name = "magit-lsp"
 # flake.nix reads this field; `scripts/bump_version.py` keeps it in step with
 # the workspace version above (protected: flake.nix must not be edited).
-version = "0.2.0"
+version = "0.3.0"
 license = "GPL-3.0-only"
 description = "A Git repository interface for editors over the Language Server Protocol"
 repository = "https://github.com/BlueDrink9/magit-lsp"
