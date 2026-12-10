@@ -620,12 +620,11 @@ fn run_stylua(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result
     })
 }
 
-/// Pipe `raw` through the repo-locked Prettier, failing readably instead of
+/// Pipe `raw` through Prettier from `PATH`, failing readably instead of
 /// falling back to unformatted text.
 fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result<String> {
-    let tool = repo_root.join("clients/vscode/node_modules/.bin/prettier");
     let config = repo_root.join(".prettierrc.json");
-    let mut child = Command::new(&tool)
+    let mut child = Command::new("prettier")
         .args([
             "--config",
             &config.to_string_lossy(),
@@ -640,10 +639,7 @@ fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Resu
         .map_err(|error| {
             std::io::Error::new(
                 error.kind(),
-                format!(
-                    "cannot run {} (install locked VSCode dependencies with `make vscode-deps`): {error}",
-                    tool.display()
-                ),
+                format!("cannot run prettier from PATH (provided by the flake dev shell): {error}"),
             )
         })?;
     child
@@ -673,8 +669,9 @@ fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Resu
 ///
 /// Raw schema/type renderers stay pure; this pass canonicalizes their text so
 /// committed bytes match what the formatters would produce. The two Lua files
-/// go through StyLua from `PATH`, the two JS/TS files through the repo-locked
-/// Prettier. Repository config and the output pathname travel explicitly in
+/// go through StyLua from `PATH`, the two JS/TS files through Prettier from
+/// `PATH` (provided by the flake dev shell). Repository config and the output
+/// pathname travel explicitly in
 /// stdin/filepath mode, resolved from the generator's repository root rather
 /// than the output root.
 fn formatted_client_files() -> std::io::Result<Vec<FormattedClientFile>> {
