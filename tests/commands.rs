@@ -1465,6 +1465,7 @@ fn offered_request(
     }
 }
 
+#[cfg(unix)]
 #[path = "commands/absorb.rs"]
 mod absorb;
 #[path = "commands/additional.rs"]

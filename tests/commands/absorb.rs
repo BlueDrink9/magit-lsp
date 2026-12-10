@@ -6,6 +6,7 @@
 
 use super::*;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
@@ -161,11 +162,33 @@ fn absorb_runs_git_absorb_with_expected_args() {
 fn absorb_without_git_absorb_warns_with_install_guidance() {
     const CHILD: &str = "MAGIT_LSP_ABSORB_MISSING_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        // A PATH with only real git and sh: no git-absorb can resolve there.
+        // A PATH mirroring the parent's executables except git-absorb: the
+        // probe cannot resolve it, while Git's auxiliary shell helpers
+        // (notably the `basename`/`sed`/`uname` used by Homebrew's
+        // git-submodule on macOS) keep resolving. Child-only; the parent
+        // environment is untouched.
         let bin = tempfile::TempDir::new().expect("scrubbed bin");
+        let mut seen = std::collections::HashSet::new();
+        for dir in std::env::split_paths(&std::env::var_os("PATH").expect("PATH")) {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name == "git-absorb" || !seen.insert(name.clone()) {
+                    continue;
+                }
+                let target = entry.path();
+                if target.is_file() {
+                    let _ = std::os::unix::fs::symlink(&target, bin.path().join(&name));
+                }
+            }
+        }
         for name in ["git", "sh"] {
-            std::os::unix::fs::symlink(real_on_path(name), bin.path().join(name))
-                .expect("link tool");
+            if !bin.path().join(name).exists() {
+                std::os::unix::fs::symlink(real_on_path(name), bin.path().join(name))
+                    .expect("link tool");
+            }
         }
         let output = spawn_child(
             "absorb::absorb_without_git_absorb_warns_with_install_guidance",
