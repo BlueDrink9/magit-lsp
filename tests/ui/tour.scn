@@ -182,7 +182,7 @@ keys: ?
 wait
 keys: y
 wait
-expect screen contains "Not implemented yet"
+expect screen contains "Transient and dwim commands"
 snapshot: unavailable-command
 
 keys: q

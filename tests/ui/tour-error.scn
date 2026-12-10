@@ -16,6 +16,6 @@ keys: c
 wait
 keys: c
 wait
-expect screen contains "git commit"
+wait screen contains "git commit"
 expect screen not-contains "Committing"
 snapshot: hook-error
