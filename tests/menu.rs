@@ -1940,3 +1940,113 @@ fn log_menu_reflog_current_opens_the_reflog_view_while_other_variants_stay_plann
         "one row per HEAD reflog entry"
     );
 }
+
+/// Reflog push effects with no view pushed, and exactly one Warn naming `state`.
+fn assert_reflog_warning(effects: &[Effect], state: &str) {
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PushView { .. })),
+        "no reflog view is pushed: {effects:?}"
+    );
+    let warns: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Message { level, text, .. }
+                if *level == magit_lsp::protocol::MessageLevel::Warn =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warns.len(), 1, "one warning: {effects:?}");
+    assert!(
+        warns[0].contains(state),
+        "the warning names {state}: {warns:?}"
+    );
+}
+
+#[test]
+fn log_menu_reflog_current_lists_only_the_current_branchs_reflog() {
+    let (tmp, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .build();
+    let base = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    tmp.git(&["checkout", "-q", "-b", "other"]);
+    std::fs::write(tmp.path().join("f.txt"), "other\n").unwrap();
+    tmp.git(&["commit", "-q", "-am", "other commit"]);
+    let other = tmp.git(&["rev-parse", "HEAD"]).trim().to_string();
+    tmp.git(&["checkout", "-q", "main"]);
+
+    let (mut test, _initial) = TestSession::open_status_at(&tmp, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    let (_log, _render) = test.open_via_command("open.log");
+    test.ack();
+
+    let opened = test.press("r");
+    assert!(
+        message_texts(&opened.effects).is_empty(),
+        "r opens the view without a message: {:?}",
+        opened.effects
+    );
+    let reflog = opened
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::PushView { descriptor } => Some(descriptor.clone()),
+            _ => None,
+        })
+        .expect("r pushes the reflog view");
+    let rows: Vec<&str> = test
+        .tree_of(&reflog.id)
+        .nodes
+        .iter()
+        .filter_map(|node| node.commit.as_deref())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![base.as_str()],
+        "only the checked-out branch's own movement, no checkout rows or other-branch commits"
+    );
+    assert!(
+        !rows.contains(&other.as_str()),
+        "the other branch's commit is absent: {rows:?}"
+    );
+
+    // A direct no-argument open still renders HEAD's own reflog, which here
+    // carries the checkout entries and the other branch's commit.
+    test.open_view(
+        "reflog-head",
+        ViewKind::Other("reflog".to_string()),
+        Placement::Main,
+        WIDE_VIEWPORT,
+    );
+    let head_rows: Vec<&str> = test
+        .tree_of("reflog-head")
+        .nodes
+        .iter()
+        .filter_map(|node| node.commit.as_deref())
+        .collect();
+    assert!(
+        head_rows.contains(&other.as_str()),
+        "a no-argument open still renders HEAD: {head_rows:?}"
+    );
+}
+
+#[test]
+fn log_reflog_current_warns_without_a_view_when_head_is_detached_or_unborn() {
+    let (detached, _repo) = RepoFixture::new()
+        .commit("base", [("f.txt", "base\n")])
+        .detached()
+        .build();
+    let (mut test, _initial) = TestSession::open_status_at(&detached, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    assert_reflog_warning(&test.invoke("log.reflog-current").effects, "detached");
+
+    let (unborn, _repo) = RepoFixture::new().unborn().build();
+    let (mut test, _initial) = TestSession::open_status_at(&unborn, Profile::Vim, WIDE_VIEWPORT);
+    test.ack();
+    assert_reflog_warning(&test.invoke("log.reflog-current").effects, "unborn");
+}

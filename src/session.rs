@@ -3438,13 +3438,24 @@ fn create_view(
             crate::refs_view::RefsView::new(GitRepo::open(repo_path)?)
                 .map(|view| Box::new(view) as Box<dyn View>),
         )),
-        ViewKind::Other(name) if name == "reflog" => Ok(read_view_or_message(
-            kind,
-            "Reflog".to_string(),
-            "refs",
-            crate::reflog_view::ReflogView::new(GitRepo::open(repo_path)?)
-                .map(|view| Box::new(view) as Box<dyn View>),
-        )),
+        ViewKind::Other(name) if name == "reflog" => {
+            // A `ref` argument selects that branch's reflog; without one the
+            // view shows HEAD, as a direct no-argument open expects.
+            let reference = args
+                .and_then(|args| args.get("ref"))
+                .and_then(Value::as_str);
+            let repo = GitRepo::open(repo_path)?;
+            let view = match reference {
+                Some(reference) => crate::reflog_view::ReflogView::new_for_ref(repo, reference),
+                None => crate::reflog_view::ReflogView::new(repo),
+            };
+            Ok(read_view_or_message(
+                kind,
+                "Reflog".to_string(),
+                "refs",
+                view.map(|view| Box::new(view) as Box<dyn View>),
+            ))
+        }
         ViewKind::Other(name) if name == "cherries" => {
             let arg = |key: &str| {
                 args.and_then(|args| args.get(key))

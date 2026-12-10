@@ -5557,10 +5557,32 @@ fn open_current_log(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
     })
 }
 
-/// Open the repository's server-rendered HEAD reflog view.
-fn open_reflog(_ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+/// Open the server-rendered reflog view for the current branch.
+///
+/// Detached or unborn HEAD has no current branch, so it yields a readable
+/// warning with no view rather than silently showing HEAD's own reflog.
+fn open_reflog(ctx: &mut CommandCtx<'_>) -> Result<CommandOutcome> {
+    let repo = GitRepo::open(ctx.repo_path)?;
+    let reference = match repo.head_identity() {
+        Ok((_commit, Some(reference))) => reference,
+        Ok((_commit, None)) => {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                "HEAD is detached; no current branch reflog to show",
+            ));
+            return Ok(CommandOutcome::default());
+        }
+        Err(_) => {
+            ctx.effects.push(Effect::message(
+                MessageLevel::Warn,
+                "HEAD is unborn; no current branch reflog to show",
+            ));
+            return Ok(CommandOutcome::default());
+        }
+    };
     Ok(CommandOutcome {
         open_view: Some((ViewKind::Other("reflog".to_string()), Placement::Main)),
+        open_args: Some(serde_json::json!({ "ref": reference })),
         ..Default::default()
     })
 }
