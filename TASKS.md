@@ -417,6 +417,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 - [ ] **Fix latest CI failures.** Ad hoc batch (2026-12-11, Parts 1–3, do not tick until Part 3). Part 1 (this change): provision pinned StyLua 2.6.0 on both native Rust lanes and run their Test Rust steps with `--no-fail-fast` so later binaries are no longer concealed; evidence `docs/evidence/latest-ci-native-stylua.md`. Remaining for later parts: `ui-test` `commit-head-operations` (`Unstaged changes (0)` wait) and the three informational Windows `plain_harness` gate failures; full hosted green still pending user-triggered CI.
   - Part 1 evidence: `docs/evidence/latest-ci-native-stylua.md`.
   - Part 1 commit: `cb2d9a6`.
+  - Part 2 evidence: `docs/evidence/latest-ci-commit-head-operations.md` (scenario-only: `wait settled` + `(--all)  [x]` barriers at both Extend hops; `make ui-file` green twice, runs `20261211-061402-8875f230420efeaa` + `20261211-061444-838f4cbdebe841c3`).
 
 ## Bugfix
 
