@@ -50,7 +50,9 @@ expect document "before-edit" unchanged
 snapshot: refused-edit
 keys vim: V j s
 keys standard: s
-wait
+# Wait on the staged render itself, not bare idle: idle also gates on trailing
+# progress/token settling, which outlasts the published staged render.
+wait screen contains "Staged changes (1)"
 expect screen contains "Staged changes (1)"
 snapshot: staged-hunk
 # Stash block: seed a real stash, then prove the Stashes header follows the
