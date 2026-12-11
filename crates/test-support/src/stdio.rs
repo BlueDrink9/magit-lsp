@@ -773,7 +773,11 @@ fn append_stderr_log(log: &mut String, chunk: &[u8], pinned: &mut Option<String>
         *pinned = pinned_line(log);
     }
     if log.len() > 200_000 {
-        log.drain(..100_000);
+        let mut end = 100_000.min(log.len());
+        while !log.is_char_boundary(end) {
+            end += 1;
+        }
+        log.drain(..end);
         if let Some(line) = pinned {
             if !log.contains(line.as_str()) {
                 log.insert_str(0, &format!("{line}\n"));
@@ -893,6 +897,81 @@ mod tests {
             "pinned socket line missing after truncation"
         );
         assert_eq!(pinned.as_deref(), Some(marker_line.as_str()));
+    }
+
+    #[test]
+    fn unicode_flood_truncates_at_character_boundary() {
+        let marker_line = format!("{PINNED_STDERR_MARKER}{}", "/tmp/magit-lsp-bridge.sock");
+        let mut log = String::new();
+        let mut pinned = None;
+        append_stderr_log(&mut log, format!("{marker_line}\n").as_bytes(), &mut pinned);
+        append_stderr_log(&mut log, b"OLD-SENTINEL-12345\n", &mut pinned);
+        // Align the filler so byte 100_000 lands inside a two-byte `é`: the
+        // filler starts at `log.len()`, so pad when the offset is even.
+        if (100_000 - log.len()) % 2 == 0 {
+            append_stderr_log(&mut log, b"x", &mut pinned);
+        }
+        assert_eq!((100_000 - log.len()) % 2, 1);
+        let filler = "é".repeat(120_000);
+        let tail = "TAIL-\u{2713}-done";
+        append_stderr_log(&mut log, format!("{filler}{tail}").as_bytes(), &mut pinned);
+        assert!(
+            log.len() < 200_000,
+            "flood should have triggered a drain, log is {} bytes",
+            log.len()
+        );
+        assert!(
+            log.contains(marker_line.as_str()),
+            "pinned socket line missing after unicode truncation"
+        );
+        assert!(
+            log.contains(tail),
+            "recent tail missing after unicode truncation"
+        );
+        assert!(
+            !log.contains("OLD-SENTINEL-12345"),
+            "drained filler should have been evicted"
+        );
+    }
+
+    #[test]
+    fn split_multibyte_chunks_survive_repeated_truncation() {
+        let marker_line = format!("{PINNED_STDERR_MARKER}{}", "/tmp/magit-lsp-bridge.sock");
+        let mut log = String::new();
+        let mut pinned = None;
+        append_stderr_log(&mut log, format!("{marker_line}\n").as_bytes(), &mut pinned);
+        // Same alignment as above so the first truncation cuts inside an `é`.
+        if (100_000 - log.len()) % 2 == 0 {
+            append_stderr_log(&mut log, b"x", &mut pinned);
+        }
+        let euro = "€".as_bytes();
+        let filler = "é".repeat(20_000);
+        // Trigger the first truncation on pure `é` filler so the cutoff
+        // deterministically lands inside a multibyte character.
+        append_stderr_log(&mut log, filler.as_bytes(), &mut pinned);
+        for _ in 0..8 {
+            // Feed one valid multibyte character split across two reads; each
+            // half decodes lossily on its own by design (no cross-read
+            // reassembly asserted here).
+            append_stderr_log(&mut log, &euro[..1], &mut pinned);
+            append_stderr_log(&mut log, &euro[1..], &mut pinned);
+            append_stderr_log(&mut log, filler.as_bytes(), &mut pinned);
+        }
+        let tail = "SPLIT-TAIL-\u{2713}-end";
+        append_stderr_log(&mut log, tail.as_bytes(), &mut pinned);
+        assert!(
+            log.contains(marker_line.as_str()),
+            "pinned socket line missing after repeated truncation"
+        );
+        assert!(
+            log.contains(tail),
+            "recent tail missing after repeated truncation"
+        );
+        assert!(
+            log.len() < 300_000,
+            "repeated floods should keep draining, log is {} bytes",
+            log.len()
+        );
     }
 
     #[test]
