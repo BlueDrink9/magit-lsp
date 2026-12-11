@@ -142,6 +142,12 @@ function PlainUI.snapshot()
     stale_feedback = vim.fn
       .execute("messages")
       :find("This view is stale; please retry on the current view.", 1, true) ~= nil,
+    -- The durable destructive Plain-key refusal: the transient screen text is
+    -- erased by the authoritative repair, but `:messages` history survives,
+    -- so scenarios poll this instead of the pane.
+    destructive_refused = vim.fn
+      .execute("messages")
+      :find("destructive command; use the code action", 1, true) ~= nil,
     capabilities = client and client.config.capabilities,
   }
 end

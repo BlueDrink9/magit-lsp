@@ -21,7 +21,7 @@ keys: x
 keys: Escape
 wait
 wait state authoritative_match == true
-expect screen contains "destructive command; use the code action"
+wait state destructive_refused == true
 expect document "authoritative-status" unchanged
 expect screen not-contains "s  M f.txt"
 expect no_message /Cannot execute Plain key/
