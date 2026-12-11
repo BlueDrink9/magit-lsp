@@ -19,7 +19,7 @@ use tempfile::TempDir;
 fn stderr_tokens_survive_semantic_token_encoding() {
     let repo = TempDir::new().unwrap();
     let cwd = repo.path().display().to_string();
-    runner::global_log().record(
+    let failed_id = runner::global_log().record(
         Path::new(&cwd),
         &["failed"],
         1,
@@ -27,13 +27,24 @@ fn stderr_tokens_survive_semantic_token_encoding() {
         b"",
         b"failure text",
     );
-    runner::global_log().record(
+    let warned_id = runner::global_log().record(
         Path::new(&cwd),
         &["warning"],
         0,
         Duration::ZERO,
         b"",
         b"warning text",
+    );
+    // Deterministic unrelated noise in the process-global ring: the old
+    // unscoped global-count assertion sees three stderr tokens even when this
+    // test runs alone, so it would fail without record scoping.
+    runner::global_log().record(
+        Path::new(&cwd),
+        &["unrelated"],
+        1,
+        Duration::ZERO,
+        b"",
+        b"unrelated noise",
     );
 
     let mut test = TestSession::new(&cwd, Profile::Vim);
@@ -60,9 +71,37 @@ fn stderr_tokens_survive_semantic_token_encoding() {
             )
         })
         .collect();
+    // The noise record renders an error token too, so the unscoped global
+    // count can no longer pin the two owned spans.
+    let noise_line = tree
+        .lines
+        .iter()
+        .position(|line| line == "  stderr: unrelated noise")
+        .expect("noise stderr renders") as u32;
+    assert!(decoded.contains(&(
+        noise_line,
+        0,
+        "  stderr: unrelated noise".len() as u32,
+        "error"
+    )));
+    // Scope to the two owned records via their id-derived node ranges, so
+    // unrelated global records (noise or siblings in this binary) cannot leak
+    // in. The view renders the whole process-global log (src/process_log.rs:40-42),
+    // and each record's node spans its own lines (src/process_log.rs:121-124).
+    let owned = [failed_id, warned_id].map(|id| {
+        let node = tree
+            .node(&format!("process-log:record:{id}"))
+            .unwrap_or_else(|| panic!("owned record node {id} missing"));
+        (node.start_line as u32, node.end_line as u32)
+    });
+    let in_owned = |line: u32| {
+        owned
+            .iter()
+            .any(|(start, end)| (*start..=*end).contains(&line))
+    };
     let stderr: Vec<_> = decoded
         .into_iter()
-        .filter(|token| matches!(token.3, "error" | "warning"))
+        .filter(|token| matches!(token.3, "error" | "warning") && in_owned(token.0))
         .collect();
     assert_eq!(stderr.len(), 2, "encoded stderr tokens: {stderr:?}");
     for (message, token_type) in [("failure text", "error"), ("warning text", "warning")] {
