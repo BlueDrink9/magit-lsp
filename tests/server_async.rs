@@ -2668,6 +2668,20 @@ fn prepared_rebase_submit_through_real_server_keys_restores_caller() {
         .commit("three", [("three", "3\n")])
         .build();
     let base = tmp.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+    let snapshot = || {
+        (
+            tmp.git(&["rev-parse", "HEAD"]),
+            tmp.git(&["symbolic-ref", "HEAD"]),
+            tmp.git(&["write-tree"]),
+            tmp.git(&["ls-files", "--stage"]),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["show-ref"]),
+            ["base", "one", "two", "three"].map(|name| std::fs::read(tmp.path().join(name)).ok()),
+            tmp.path().join(".git/rebase-merge").exists()
+                || tmp.path().join(".git/rebase-apply").exists(),
+        )
+    };
+    let before = snapshot();
     let mut server = TestServer::spawn(&[]);
     assert!(server.initialize_rich(json!({}))["error"].is_null());
     let (status, status_version) = open_view_versioned(&mut server, 2, &repo_param(tmp.path()));
@@ -2768,6 +2782,32 @@ fn prepared_rebase_submit_through_real_server_keys_restores_caller() {
             .any(|effect| effect["type"] == "focusView" && effect["viewId"] == status),
         "{submitted}"
     );
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: the repository keeps its exact
+        // pre-submit state and no worker ever opens an editor.
+        let drained = drain_until_managed_draft_refusal(&mut server);
+        assert!(
+            !drained.iter().any(|message| {
+                message["params"]["effects"]
+                    .as_array()
+                    .is_some_and(|effects| {
+                        effects
+                            .iter()
+                            .any(|effect| effect["type"] == "editDocument")
+                    })
+            }),
+            "no worker may open an editor after the scope refusal: {drained:?}"
+        );
+        assert_eq!(snapshot(), before, "refused submit mutated the repo");
+        server.send(json!({"jsonrpc":"2.0","id":90,"method":"view/resync",
+            "params":{"viewId":status}}));
+        let resynced = server.response_with_id(90);
+        assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+        shutdown_and_exit(&mut server);
+        assert!(server.finish(Duration::from_secs(10)).success());
+        return;
+    }
     // Dispatch only pops the todo; the detached worker completes the rebase and
     // reports it through `view/effects` before the repository has its new state.
     wait_for_effects_message(&mut server, |text| text == "Rebase completed");
@@ -3776,6 +3816,20 @@ fn prepared_rebase_message_actions_drive_managed_editor_through_real_server_subm
             .commit("two", [("two", "2\n")])
             .build();
         let base = tmp.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
+        let snapshot = || {
+            (
+                tmp.git(&["rev-parse", "HEAD"]),
+                tmp.git(&["symbolic-ref", "HEAD"]),
+                tmp.git(&["write-tree"]),
+                tmp.git(&["ls-files", "--stage"]),
+                tmp.git(&["status", "--porcelain"]),
+                tmp.git(&["show-ref"]),
+                ["base", "one", "two"].map(|name| std::fs::read(tmp.path().join(name)).ok()),
+                tmp.path().join(".git/rebase-merge").exists()
+                    || tmp.path().join(".git/rebase-apply").exists(),
+            )
+        };
+        let before = snapshot();
         let mut server = TestServer::spawn(&[]);
         assert!(server.initialize_rich(json!({}))["error"].is_null());
         let (status, status_version) = open_view_versioned(&mut server, 2, &repo_param(tmp.path()));
@@ -3850,6 +3904,33 @@ fn prepared_rebase_message_actions_drive_managed_editor_through_real_server_subm
                 .any(|e| e["type"] == "popView" && e["viewId"] == todo),
             "{submitted}"
         );
+        if !cfg!(unix) {
+            // Managed drafts require Unix, so the prepared submit is refused
+            // asynchronously before Git runs: both the reword and the squash
+            // submit leave the repository in its exact pre-submit state and
+            // no worker ever opens an editor.
+            let drained = drain_until_managed_draft_refusal(&mut server);
+            assert!(
+                !drained.iter().any(|message| {
+                    message["params"]["effects"]
+                        .as_array()
+                        .is_some_and(|effects| {
+                            effects
+                                .iter()
+                                .any(|effect| effect["type"] == "editDocument")
+                        })
+                }),
+                "no worker may open an editor after the scope refusal: {drained:?}"
+            );
+            assert_eq!(snapshot(), before, "refused submit mutated the repo");
+            server.send(json!({"jsonrpc":"2.0","id":90,"method":"view/resync",
+                "params":{"viewId":status}}));
+            let resynced = server.response_with_id(90);
+            assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+            shutdown_and_exit(&mut server);
+            assert!(server.finish(Duration::from_secs(10)).success());
+            continue;
+        }
         let edit = loop {
             let message = server.recv();
             if message["method"] == "view/effects" {
@@ -3898,6 +3979,20 @@ fn prepared_rebase_edit_pause_is_abortable_from_usable_caller() {
         .commit("two", [("two", "2\n")])
         .build();
     let base = tmp.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
+    let snapshot = || {
+        (
+            tmp.git(&["rev-parse", "HEAD"]),
+            tmp.git(&["symbolic-ref", "HEAD"]),
+            tmp.git(&["write-tree"]),
+            tmp.git(&["ls-files", "--stage"]),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["show-ref"]),
+            ["base", "one", "two"].map(|name| std::fs::read(tmp.path().join(name)).ok()),
+            tmp.path().join(".git/rebase-merge").exists()
+                || tmp.path().join(".git/rebase-apply").exists(),
+        )
+    };
+    let before = snapshot();
     let original = (
         tmp.git(&["rev-parse", "HEAD"]),
         tmp.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
@@ -3976,6 +4071,33 @@ fn prepared_rebase_edit_pause_is_abortable_from_usable_caller() {
             .any(|e| e["type"] == "popView" && e["viewId"] == todo),
         "{submitted}"
     );
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: the repository keeps its exact
+        // pre-submit state, no edit pause is ever reached, and no worker
+        // ever opens an editor.
+        let drained = drain_until_managed_draft_refusal(&mut server);
+        assert!(
+            !drained.iter().any(|message| {
+                message["params"]["effects"]
+                    .as_array()
+                    .is_some_and(|effects| {
+                        effects
+                            .iter()
+                            .any(|effect| effect["type"] == "editDocument")
+                    })
+            }),
+            "no worker may open an editor after the scope refusal: {drained:?}"
+        );
+        assert_eq!(snapshot(), before, "refused submit mutated the repo");
+        server.send(json!({"jsonrpc":"2.0","id":90,"method":"view/resync",
+            "params":{"viewId":status}}));
+        let resynced = server.response_with_id(90);
+        assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+        shutdown_and_exit(&mut server);
+        assert!(server.finish(Duration::from_secs(10)).success());
+        return;
+    }
     // The detached worker pauses at the `edit` and only then publishes its
     // caller render and completion notification.
     let drained = wait_for_effects_message(&mut server, |text| text == "Rebase completed");
@@ -4011,6 +4133,20 @@ fn prepared_rebase_conflict_can_be_resolved_and_continued_from_caller() {
         .commit("second", [("file", "second\n")])
         .build();
     let base = tmp.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
+    let snapshot = || {
+        (
+            tmp.git(&["rev-parse", "HEAD"]),
+            tmp.git(&["symbolic-ref", "HEAD"]),
+            tmp.git(&["write-tree"]),
+            tmp.git(&["ls-files", "--stage"]),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["show-ref"]),
+            std::fs::read(tmp.path().join("file")).ok(),
+            tmp.path().join(".git/rebase-merge").exists()
+                || tmp.path().join(".git/rebase-apply").exists(),
+        )
+    };
+    let before = snapshot();
     // The caller's status render after resolving is watcher-driven, so keep the
     // debounce short instead of the harness's default parked value.
     let mut server = TestServer::spawn(&[
@@ -4083,6 +4219,33 @@ fn prepared_rebase_conflict_can_be_resolved_and_continued_from_caller() {
             .any(|e| e["type"] == "popView" && e["viewId"] == todo),
         "{submitted}"
     );
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: no conflict is ever left in the
+        // worktree, the repository keeps its exact pre-submit state, and no
+        // worker ever opens an editor.
+        let drained = drain_until_managed_draft_refusal(&mut server);
+        assert!(
+            !drained.iter().any(|message| {
+                message["params"]["effects"]
+                    .as_array()
+                    .is_some_and(|effects| {
+                        effects
+                            .iter()
+                            .any(|effect| effect["type"] == "editDocument")
+                    })
+            }),
+            "no worker may open an editor after the scope refusal: {drained:?}"
+        );
+        assert_eq!(snapshot(), before, "refused submit mutated the repo");
+        server.send(json!({"jsonrpc":"2.0","id":90,"method":"view/resync",
+            "params":{"viewId":status}}));
+        let resynced = server.response_with_id(90);
+        assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+        shutdown_and_exit(&mut server);
+        assert!(server.finish(Duration::from_secs(10)).success());
+        return;
+    }
     // The worker reports the stopped rebase asynchronously, after it has left
     // the conflict in the worktree.
     wait_for_effects_message(&mut server, |text| text.starts_with("Rebase failed:"));
@@ -4222,6 +4385,61 @@ fn stale_prepared_rebase_submit_pops_todo_and_reports_head_change() {
             .any(|e| e["type"] == "popView" && e["viewId"] == todo),
         "{stale}"
     );
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: the stale-HEAD worker validation is
+        // never reached, the repository keeps its exact pre-dispatch state
+        // (including the external commit), and no worker ever opens an editor.
+        let drained = drain_until_managed_draft_refusal(&mut server);
+        assert!(
+            drained.iter().all(|message| {
+                !(message["method"] == "view/render" && message["params"]["viewId"] == todo)
+            }),
+            "the popped todo must not render again: {drained:?}"
+        );
+        assert!(
+            !drained.iter().any(|message| {
+                message["params"]["effects"]
+                    .as_array()
+                    .is_some_and(|effects| {
+                        effects
+                            .iter()
+                            .any(|effect| effect["type"] == "editDocument")
+                    })
+            }),
+            "no worker may open an editor after the scope refusal: {drained:?}"
+        );
+        assert_eq!(
+            (
+                tmp.git(&["rev-parse", "HEAD"]),
+                tmp.git(&["status", "--porcelain=v2"]),
+                std::fs::read(tmp.path().join(".git/index")).unwrap(),
+                tmp.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+                ["base", "one", "two"].map(|name| std::fs::read(tmp.path().join(name)).ok()),
+                tmp.path().join(".git/rebase-merge").exists(),
+                tmp.path().join(".git/rebase-apply").exists()
+            ),
+            pre_dispatch
+        );
+        assert_eq!(tmp.git(&["rev-parse", "HEAD"]), external);
+        // The popped todo leaves nothing to cancel; the caller status view is still
+        // usable.
+        server.send(json!({"jsonrpc":"2.0","id":12,"method":"view/invoke","params":{"viewId":status,"command":"common.refresh"}}));
+        let refreshed = server.response_with_id(12);
+        assert!(
+            refreshed["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{refreshed}"
+        );
+        let caller_render = server.recv();
+        assert_eq!(caller_render["method"], "view/render");
+        assert_eq!(caller_render["params"]["viewId"], status);
+        shutdown_and_exit(&mut server);
+        assert!(server.finish(Duration::from_secs(10)).success());
+        return;
+    }
     let drained = wait_for_effects_message(&mut server, |text| text.contains("HEAD changed"));
     assert!(
         drained.iter().all(|message| {
@@ -4292,6 +4510,47 @@ fn wait_for_effects_message(
                         .iter()
                         .any(|effect| effect["text"].as_str().is_some_and(&mut wanted))
                 });
+        drained.push(message);
+        if done {
+            return drained;
+        }
+    }
+}
+
+/// Drain until the Unix-only managed-draft refusal arrives.
+///
+/// A prepared submit is refused asynchronously at the scope boundary on
+/// non-Unix (`src/editor.rs:732-742`; `src/server/view_execution.rs:1965-1970`),
+/// so the `window/showMessage` refusal surfaces on the notification stream
+/// rather than in the submit response, and no worker ever opens an editor or
+/// publishes an outcome. Acknowledge intervening renders so incremental
+/// publication continues, and return everything drained through the refusal.
+/// This is the non-Unix oracle; the success path keeps using
+/// [`wait_for_effects_message`].
+#[track_caller]
+fn drain_until_managed_draft_refusal(server: &mut TestServer) -> Vec<Value> {
+    fn is_refusal(message: &Value) -> bool {
+        message["method"] == "window/showMessage"
+            && message["params"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("managed commit drafts require Unix"))
+    }
+    let mut drained: Vec<Value> = std::mem::take(&mut server.notifications);
+    if drained.iter().any(is_refusal) {
+        return drained;
+    }
+    loop {
+        let message = server.recv();
+        if message["method"] == "view/render" {
+            if let (Some(view), Some(version)) = (
+                message["params"]["viewId"].as_str(),
+                message["params"]["version"].as_u64(),
+            ) {
+                server.send(json!({"jsonrpc":"2.0","method":"view/rendered",
+                    "params":{"viewId":view,"version":version}}));
+            }
+        }
+        let done = is_refusal(&message);
         drained.push(message);
         if done {
             return drained;
