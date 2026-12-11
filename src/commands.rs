@@ -3179,12 +3179,10 @@ fn resolve_patch_path(root: &Path, input: &str) -> std::result::Result<PathBuf, 
     } else {
         root.join(input)
     };
-    let canonical = candidate
-        .canonicalize()
+    let canonical = crate::path::canonical_existing(&candidate)
         .map_err(|_| "the patch file is missing or unreadable")?;
-    let root = root
-        .canonicalize()
-        .map_err(|_| "the repository root is unreadable")?;
+    let root =
+        crate::path::canonical_existing(root).map_err(|_| "the repository root is unreadable")?;
     if !canonical.starts_with(&root) {
         return Err("the patch file is outside the repository");
     }
@@ -3310,6 +3308,83 @@ mod patch_path_tests {
         );
         assert!(resolve_patch_path(root, "-oops.patch").is_err());
         assert!(resolve_patch_path(root, "missing.patch").is_err());
+    }
+
+    #[test]
+    fn patch_path_refusals_keep_their_strings_and_precedence() {
+        let dir = tempfile::tempdir().expect("temp repo root");
+        let root = dir.path();
+        repo_with_patch(root, "change.patch");
+        std::fs::create_dir(root.join("a-dir")).expect("create dir");
+        let outside_dir = tempfile::tempdir().expect("outside dir");
+        let outside_patch = outside_dir.path().join("outside.patch");
+        std::fs::write(&outside_patch, "patch\n").expect("write outside patch");
+
+        assert_eq!(
+            resolve_patch_path(root, "-oops.patch").unwrap_err(),
+            "the path must not start with '-'"
+        );
+        assert_eq!(
+            resolve_patch_path(root, "missing.patch").unwrap_err(),
+            "the patch file is missing or unreadable"
+        );
+        // A missing path outside the repository still reports the candidate
+        // error: candidate resolution runs before root resolution.
+        assert_eq!(
+            resolve_patch_path(
+                root,
+                &outside_dir.path().join("nope.patch").to_string_lossy()
+            )
+            .unwrap_err(),
+            "the patch file is missing or unreadable"
+        );
+        assert_eq!(
+            resolve_patch_path(root, &outside_patch.to_string_lossy()).unwrap_err(),
+            "the patch file is outside the repository"
+        );
+        assert_eq!(
+            resolve_patch_path(root, "a-dir").unwrap_err(),
+            "the patch path is not a file"
+        );
+
+        // The candidate exists (absolute), but the root does not: the root
+        // branch reports an unreadable repository root.
+        let existing_absolute = root.join("change.patch").to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_patch_path(&root.join("no-such-root"), &existing_absolute).unwrap_err(),
+            "the repository root is unreadable"
+        );
+        // Candidate resolution precedes root resolution: both missing reports
+        // the candidate error, not the root error.
+        assert_eq!(
+            resolve_patch_path(&root.join("no-such-root"), "missing.patch").unwrap_err(),
+            "the patch file is missing or unreadable"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn patch_path_symlinks_resolve_through_the_filesystem() {
+        let dir = tempfile::tempdir().expect("temp repo root");
+        let root = dir.path();
+        repo_with_patch(root, "change.patch");
+        let outside_dir = tempfile::tempdir().expect("outside dir");
+        let outside_patch = outside_dir.path().join("outside.patch");
+        std::fs::write(&outside_patch, "patch\n").expect("write outside patch");
+
+        // A dangling symlink cannot be resolved, so it stays a missing path.
+        std::os::unix::fs::symlink(root.join("nope.patch"), root.join("dangling.patch"))
+            .expect("symlink");
+        assert_eq!(
+            resolve_patch_path(root, "dangling.patch").unwrap_err(),
+            "the patch file is missing or unreadable"
+        );
+        // An in-root symlink to an outside file escapes containment.
+        std::os::unix::fs::symlink(&outside_patch, root.join("escape.patch")).expect("symlink");
+        assert_eq!(
+            resolve_patch_path(root, "escape.patch").unwrap_err(),
+            "the patch file is outside the repository"
+        );
     }
 }
 

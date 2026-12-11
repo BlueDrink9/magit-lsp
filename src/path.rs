@@ -9,11 +9,24 @@
 //! different sources can be compared as strings. On Unix the result is exactly
 //! [`std::fs::canonicalize`]. A path that does not exist cannot be resolved
 //! that way; it falls back to a lexical normalize, and [`canonical_or_raw`]
-//! returns it verbatim. Inputs that were never canonicalized are compared with
-//! [`same_object`].
+//! returns it verbatim. Strict callers that must not accept a nonexistent path
+//! use [`canonical_existing`]. Inputs that were never canonicalized are
+//! compared with [`same_object`].
 
 use normpath::PathExt;
 use std::path::{Path, PathBuf};
+
+/// Resolve an existing `path` to its canonical absolute form, failing otherwise.
+///
+/// This is the strict seam behind [`canonical`]: the same filesystem
+/// resolution plus [`std::fs::canonicalize`] normalization, without the
+/// lexical fallback. Security-sensitive callers (for example patch-path
+/// resolution) use this so a missing or unreadable path stays an error
+/// instead of becoming a lexical success.
+pub fn canonical_existing(path: &Path) -> std::io::Result<PathBuf> {
+    // windows-ok: `std::fs::canonicalize` is the documented cross-platform resolver (GetFinalPathNameByHandleW on Windows), and the verbatim-prefix stripping below is the portability adaptation that makes its output usable un-gated.
+    Ok(strip_verbatim(std::fs::canonicalize(path)?))
+}
 
 /// Resolve `path` to its canonical absolute form.
 ///
@@ -30,9 +43,8 @@ use std::path::{Path, PathBuf};
 /// spelling. Callers that can legitimately see nonexistent paths should use
 /// [`canonical_or_raw`] instead.
 pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
-    // windows-ok: `std::fs::canonicalize` is the documented cross-platform resolver (GetFinalPathNameByHandleW on Windows), and the verbatim-prefix stripping below is the portability adaptation that makes its output usable un-gated.
-    match std::fs::canonicalize(path) {
-        Ok(resolved) => Ok(strip_verbatim(resolved)),
+    match canonical_existing(path) {
+        Ok(resolved) => Ok(resolved),
         Err(_) => Ok(path.normalize()?.into_path_buf()),
     }
 }
@@ -118,6 +130,26 @@ mod tests {
             canonical(&link.join("child")).expect("canonical through link"),
             std::fs::canonicalize(target.join("child")).expect("canonicalize target child")
         );
+    }
+
+    #[test]
+    fn canonical_existing_resolves_but_never_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // An existing input uses the shared filesystem resolution.
+        assert_eq!(
+            canonical_existing(dir.path()).expect("canonical_existing"),
+            std::fs::canonicalize(dir.path()).expect("canonicalize")
+        );
+        // A missing input stays an error instead of becoming a lexical
+        // success: the fallback helper accepts this same input verbatim, so
+        // this assertion fails if the strict body is replaced by
+        // `canonical_or_raw`. (`canonical` coincides with the strict result
+        // for missing inputs on Unix, where its fallback also requires
+        // existence; the substitution pin there is structural — the resolver
+        // must call the strict helper — plus Windows CI.)
+        let missing = dir.path().join("does-not-exist");
+        assert!(canonical_existing(&missing).is_err());
+        assert_eq!(canonical_or_raw(&missing), missing);
     }
 
     #[test]
