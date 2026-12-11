@@ -934,7 +934,11 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
         )
     };
     let before = snapshot();
-    let mut server = TestServer::spawn(&[]);
+    // Keep the trace outside the worktree so the status view does not refresh
+    // (and invalidate the menu origin) as the trace file grows.
+    let trace_dir = TempDir::new().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    let mut server = TestServer::spawn(&[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
     assert!(server.initialize_rich(json!({}))["error"].is_null());
     let (status, status_version) = open_status_view(&mut server, 2, tmp.path());
 
@@ -1023,12 +1027,68 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
             .any(|effect| effect["type"] == "focusView" && effect["viewId"] == status),
         "{submitted}"
     );
+    // The `sid` values of the exact `--signoff` invocations started so far.
+    let started_sids = |events: &str| {
+        let mut sids = std::collections::HashSet::new();
+        for line in events.lines() {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let launches = event["event"] == "start"
+                && event["argv"].as_array().is_some_and(|argv| {
+                    argv.iter().any(|arg| arg == "rebase")
+                        && argv.iter().any(|arg| arg == "--signoff")
+                });
+            if launches {
+                if let Some(sid) = event["sid"].as_str() {
+                    sids.insert(sid.to_owned());
+                }
+            }
+        }
+        sids
+    };
+    // Exit codes of the exact invocations above, by `sid`.
+    let exit_codes = |events: &str| {
+        let started = started_sids(events);
+        let mut codes = Vec::new();
+        for line in events.lines() {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if event["event"] == "exit"
+                && event["sid"]
+                    .as_str()
+                    .is_some_and(|sid| started.contains(sid))
+            {
+                codes.push(event["code"].to_string());
+            }
+        }
+        codes
+    };
+    // The exact invocation terminated (successfully or not); pairing the
+    // terminal `exit` with the launch `sid` avoids both pre-start and
+    // mid-rebase false positives from the subject poll.
+    let terminated = |events: &str| !exit_codes(events).is_empty();
+    let succeeded = |events: &str| exit_codes(events).iter().any(|code| code == "0");
     wait_for_repository(|| {
-        tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]) == "one\ntwo\n"
+        std::fs::read_to_string(&trace)
+            .map(|events| terminated(&events))
+            .unwrap_or(false)
     });
+    let events = std::fs::read_to_string(&trace).unwrap_or_default();
+    let tail: Vec<_> = events.lines().rev().take(20).collect();
+    assert!(
+        succeeded(&events),
+        "the exact --signoff invocation did not succeed (exits {:?}): {}",
+        exit_codes(&events),
+        tail.join("\n")
+    );
     assert_eq!(
         tmp.git(&["log", "--format=%s", "--reverse", &format!("{base}..HEAD")]),
-        "one\ntwo\n"
+        "one\ntwo\n",
+        "final graph missing after successful rebase; exits {:?}:\n{}",
+        exit_codes(&events),
+        tail.join("\n")
     );
     let bodies = tmp.git(&["log", "--format=%B", &format!("{base}..HEAD")]);
     assert_eq!(
@@ -1038,7 +1098,19 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
         2,
         "the menu-selected --signoff never reached git rebase: {bodies}"
     );
-    assert!(!tmp.path().join(".git/rebase-merge").exists());
+    assert_eq!(
+        tmp.git(&["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/main",
+        "branch not restored after successful rebase: {}",
+        tmp.git(&["symbolic-ref", "HEAD"])
+    );
+    assert!(
+        !tmp.path().join(".git/rebase-merge").exists()
+            && !tmp.path().join(".git/rebase-apply").exists(),
+        "rebase state remains after successful rebase; exits {:?}:\n{}",
+        exit_codes(&events),
+        tail.join("\n")
+    );
     server.shutdown_and_exit();
     assert!(server.finish(std::time::Duration::from_secs(10)).success());
 }
