@@ -921,6 +921,19 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
         .commit("three", [("three", "3\n")])
         .build();
     let base = tmp.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+    let snapshot = || {
+        (
+            tmp.git(&["rev-parse", "HEAD"]),
+            tmp.git(&["symbolic-ref", "HEAD"]),
+            tmp.git(&["write-tree"]),
+            tmp.git(&["ls-files", "--stage"]),
+            tmp.git(&["status", "--porcelain"]),
+            tmp.git(&["show-ref"]),
+            tmp.path().join(".git/rebase-merge").exists()
+                || tmp.path().join(".git/rebase-apply").exists(),
+        )
+    };
+    let before = snapshot();
     let mut server = TestServer::spawn(&[]);
     assert!(server.initialize_rich(json!({}))["error"].is_null());
     let (status, status_version) = open_status_view(&mut server, 2, tmp.path());
@@ -973,6 +986,30 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
     // Edit the plan (drop the last commit) and submit it.
     press_key(&mut server, 500, &todo, 1, "d", 2);
     let submitted = press_key(&mut server, 501, &todo, 1, "ctrl+s", 0);
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: the repository keeps its exact
+        // pre-submit state.
+        let mut observed = std::mem::take(&mut server.notifications);
+        observed.extend(server.drain_notifications());
+        assert!(
+            observed
+                .iter()
+                .any(|message| message["method"] == "window/showMessage"
+                    && message["params"]["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("managed commit drafts require Unix"))),
+            "the Unix-only refusal was not delivered: {observed:#?}"
+        );
+        assert_eq!(snapshot(), before, "refused submit mutated the repo");
+        server.send(json!({"jsonrpc":"2.0","id":600,"method":"view/resync",
+            "params":{"viewId":status}}));
+        let resynced = server.response_with_id(600);
+        assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+        server.shutdown_and_exit();
+        assert!(server.finish(std::time::Duration::from_secs(10)).success());
+        return;
+    }
     let effects = submitted["result"]["effects"].as_array().unwrap();
     assert!(
         effects
@@ -1010,6 +1047,7 @@ fn menu_selected_rebase_flags_reach_the_launched_git_rebase() {
 fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
     magit_lsp_test_support::cargo_server_binary!();
     let (tmp, _repo, base) = merged_repo();
+    let before = state(tmp.path());
     // Keep the trace outside the worktree so the status view does not refresh
     // (and invalidate the menu origin) as the trace file grows.
     let trace_dir = TempDir::new().unwrap();
@@ -1072,6 +1110,38 @@ fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
     open_pushed_view(&mut server, &todo);
 
     let submitted = press_key(&mut server, 500, &todo, 1, "ctrl+s", 0);
+    if !cfg!(unix) {
+        // Managed drafts require Unix, so the prepared submit is refused
+        // asynchronously before Git runs: the repository keeps its exact
+        // pre-submit state and no launch is ever recorded.
+        assert!(
+            submitted["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|effect| effect["type"] != "message"),
+            "refusal arrived as a response effect instead of window/showMessage: {submitted}"
+        );
+        let mut observed = std::mem::take(&mut server.notifications);
+        observed.extend(server.drain_notifications());
+        assert!(
+            observed
+                .iter()
+                .any(|message| message["method"] == "window/showMessage"
+                    && message["params"]["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("managed commit drafts require Unix"))),
+            "the Unix-only refusal was not delivered: {observed:#?}"
+        );
+        assert_eq!(state(tmp.path()), before, "refused submit mutated the repo");
+        server.send(json!({"jsonrpc":"2.0","id":600,"method":"view/resync",
+            "params":{"viewId":status}}));
+        let resynced = server.response_with_id(600);
+        assert!(resynced["error"].is_null(), "transport stalled: {resynced}");
+        server.shutdown_and_exit();
+        assert!(server.finish(std::time::Duration::from_secs(10)).success());
+        return;
+    }
     assert!(
         submitted["result"]["effects"]
             .as_array()
@@ -1080,38 +1150,91 @@ fn rebase_merges_menu_flag_launches_and_recreates_the_merge() {
             .all(|effect| effect["type"] != "message"),
         "launch reported an error: {submitted}"
     );
-    let rebase_merges_ran = |events: &str| {
-        events.lines().any(|line| {
+    // The `sid` values of the exact `--rebase-merges` invocations started so far.
+    let started_sids = |events: &str| {
+        let mut sids = std::collections::HashSet::new();
+        for line in events.lines() {
             let Ok(event) = serde_json::from_str::<Value>(line) else {
-                return false;
+                continue;
             };
-            event["event"] == "start"
+            let launches = event["event"] == "start"
                 && event["argv"].as_array().is_some_and(|argv| {
                     argv.iter().any(|arg| arg == "rebase")
                         && argv.iter().any(|arg| arg == "--rebase-merges")
-                })
-        })
+                });
+            if launches {
+                if let Some(sid) = event["sid"].as_str() {
+                    sids.insert(sid.to_owned());
+                }
+            }
+        }
+        sids
     };
+    // Exit codes of the exact invocations above, by `sid`.
+    let exit_codes = |events: &str| {
+        let started = started_sids(events);
+        let mut codes = Vec::new();
+        for line in events.lines() {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if event["event"] == "exit"
+                && event["sid"]
+                    .as_str()
+                    .is_some_and(|sid| started.contains(sid))
+            {
+                codes.push(event["code"].to_string());
+            }
+        }
+        codes
+    };
+    // The exact invocation terminated (successfully or not); pairing the
+    // terminal `exit` with the launch `sid` avoids both pre-start and
+    // mid-rebase false positives from the merge-count poll.
+    let terminated = |events: &str| !exit_codes(events).is_empty();
+    let succeeded = |events: &str| exit_codes(events).iter().any(|code| code == "0");
     wait_for_repository(|| {
         std::fs::read_to_string(&trace)
-            .map(|events| rebase_merges_ran(&events))
+            .map(|events| terminated(&events))
             .unwrap_or(false)
     });
+    let events = std::fs::read_to_string(&trace).unwrap_or_default();
+    let tail: Vec<_> = events.lines().rev().take(20).collect();
+    assert!(
+        succeeded(&events),
+        "the exact --rebase-merges invocation did not succeed (exits {:?}): {}",
+        exit_codes(&events),
+        tail.join("\n")
+    );
     assert_eq!(
         git(
             tmp.path(),
             &["rev-list", "--count", "--merges", &format!("{base}..HEAD")]
         )
         .trim(),
-        "1"
+        "1",
+        "final one-merge graph missing after successful rebase; exits {:?}:\n{}",
+        exit_codes(&events),
+        tail.join("\n")
+    );
+    assert_eq!(
+        git(tmp.path(), &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/main",
+        "branch not restored after successful rebase: {}",
+        git(tmp.path(), &["symbolic-ref", "HEAD"])
+    );
+    assert!(
+        !tmp.path().join(".git/rebase-merge").exists()
+            && !tmp.path().join(".git/rebase-apply").exists(),
+        "rebase state remains after successful rebase"
     );
     server.shutdown_and_exit();
     assert!(server.finish(std::time::Duration::from_secs(10)).success());
 
-    let events = std::fs::read_to_string(&trace).unwrap();
     assert!(
-        rebase_merges_ran(&events),
-        "--rebase-merges never reached git rebase: {events}"
+        succeeded(&events),
+        "--rebase-merges never reached git rebase: {}",
+        tail.join("\n")
     );
 }
 
