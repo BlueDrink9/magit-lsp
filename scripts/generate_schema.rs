@@ -639,7 +639,7 @@ fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Resu
         .map_err(|error| {
             std::io::Error::new(
                 error.kind(),
-                format!("cannot run prettier from PATH (provided by the flake dev shell): {error}"),
+                format!("cannot run prettier from PATH (install Prettier 3.9.10, or use the flake dev shell on Linux): {error}"),
             )
         })?;
     child
@@ -670,7 +670,8 @@ fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Resu
 /// Raw schema/type renderers stay pure; this pass canonicalizes their text so
 /// committed bytes match what the formatters would produce. The two Lua files
 /// go through StyLua from `PATH`, the two JS/TS files through Prettier from
-/// `PATH` (provided by the flake dev shell). Repository config and the output
+/// `PATH` (Prettier 3.9.10 installed natively, or the flake dev shell on
+/// Linux). Repository config and the output
 /// pathname travel explicitly in
 /// stdin/filepath mode, resolved from the generator's repository root rather
 /// than the output root.
