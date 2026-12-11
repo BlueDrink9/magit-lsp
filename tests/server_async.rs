@@ -2114,22 +2114,21 @@ fn status_open_refresh_wait_reports_killed_git_child_as_acquisition_failure() {
         "{text:?}"
     );
 
-    // The reproduced signature: the killed child never entered the gate, never
-    // reached its invocation-log echo, and only the below-recommendation probe
-    // that follows a reaped failed child ran.
+    // The reproduced signature: the killed child never entered the gate, and
+    // the failure probe that follows a reaped failed child ran. The kill
+    // fixture self-kills the first `status` before its log echo, so a
+    // `status` line is never proof the killed child survived: it is a later,
+    // real Git run (under release timing a watcher follow-up can log one
+    // before this assertion), and only the spawn/reap pair below identifies
+    // the killed child itself.
     assert!(
         !gate.has_entered(),
         "the killed child can never enter the gate"
     );
-    assert_eq!(gate.invocation_count(), 0);
     let log = gate.invocation_log();
     assert!(
         log.lines().any(|line| line.trim() == "--version"),
         "the failure probe must run after the reaped child: {log:?}"
-    );
-    assert!(
-        !log.lines().any(|line| line.trim() == "status"),
-        "the killed child died before its log echo: {log:?}"
     );
     // Three-way evidence: the spawn line proves the gated script ran, so this
     // is not an exec-time kill, while its subcommand echo stays absent. Read
@@ -2198,6 +2197,44 @@ fn status_open_refresh_wait_reports_killed_git_child_as_acquisition_failure() {
     assert!(
         spawn < reap,
         "the spawn witness must precede the reap witness:\n{stderr}"
+    );
+
+    // The failed acquisition stays interactive: a deliberate follow-up
+    // refresh runs a real `status` (the kill slot is already claimed, so the
+    // fixture runs Git) and the view publishes a healthy render. The fresh
+    // file is written before the refresh, so a render showing it causally
+    // requires a status run after the failure; the surviving `status` log
+    // entry is the corrected oracle, coexisting with the killed-child
+    // evidence above instead of invalidating it.
+    write(
+        &tmp.path().join("followup-fresh.txt"),
+        "fresh after killed child\n",
+    );
+    server.send(json!({"jsonrpc":"2.0","id":3,"method":"view/invoke",
+        "params":{"viewId":view,"command":"common.refresh"}}));
+    let refreshed = server.response_with_id(3);
+    assert!(refreshed["error"].is_null(), "{refreshed}");
+    let healthy = server.until_resync("refreshed status after killed child", &view, |lines| {
+        !lines
+            .iter()
+            .any(|line| line.contains("Loading repository status"))
+            && !lines
+                .iter()
+                .any(|line| line.contains("Unable to load repository status"))
+            && (lines.iter().any(|line| line == "Untracked files (1)")
+                || lines.iter().any(|line| line.contains("followup-fresh.txt")))
+    });
+    let healthy_lines: Vec<String> =
+        serde_json::from_value(healthy["result"]["text"].clone()).unwrap();
+    assert!(
+        healthy_lines.iter().any(|line| line.contains("Head:")),
+        "{healthy_lines:?}"
+    );
+    assert!(
+        gate.invocation_log()
+            .lines()
+            .any(|line| line.trim() == "status"),
+        "the follow-up refresh must leave a surviving real status entry"
     );
 
     shutdown_and_exit(&mut server);
