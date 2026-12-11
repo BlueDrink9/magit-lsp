@@ -197,8 +197,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Schema generation pipes Lua through StyLua from PATH
+      # (scripts/generate_schema.rs:579-599); the native lanes run outside
+      # Nix, so provision the mandated pin here. cargo install needs no host
+      # binary and lands on PATH via the toolchain's cargo bin dir.
+      - name: Install StyLua 2.6.0
+        run: cargo install stylua --version 2.6.0 --locked
+
       - name: Test Rust
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       # A child killed by the OOM killer or a code-signing termination otherwise
       # shows up only as a client-side test timeout; collect it on failure.
@@ -233,8 +240,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Schema generation pipes Lua through StyLua from PATH
+      # (scripts/generate_schema.rs:579-599); the native lanes run outside
+      # Nix, so provision the mandated pin here. cargo install needs no host
+      # binary and lands on PATH via the toolchain's cargo bin dir.
+      - name: Install StyLua 2.6.0
+        run: cargo install stylua --version 2.6.0 --locked
+
       - name: Test Rust
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       # The explicit bash shell gives the Windows lane the same guarded script
       # as the required lane; evidence collection never changes the result.
