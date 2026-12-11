@@ -197,12 +197,26 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # Schema generation pipes Lua through StyLua from PATH
-      # (scripts/generate_schema.rs:579-599); the native lanes run outside
-      # Nix, so provision the mandated pin here. cargo install needs no host
-      # binary and lands on PATH via the toolchain's cargo bin dir.
+      # Schema generation pipes Lua through StyLua and JSON/TS through
+      # Prettier, both from PATH (scripts/generate_schema.rs:579-599 and
+      # :625-642); the native lanes run outside Nix, so provision the
+      # mandated pins here. cargo install needs no host binary and lands on
+      # PATH via the toolchain's cargo bin dir.
       - name: Install StyLua 2.6.0
         run: cargo install stylua --version 2.6.0 --locked --features lua54,luajit,luau
+
+      # Node comes from the pinned setup-node action (same pin as
+      # release.yml/publish.yml) rather than the runner image, so the npm
+      # install below runs against a known toolchain. The global install
+      # lands on PATH for subsequent steps, where run_prettier resolves it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install Prettier 3.9.10
+        run: |
+          npm install -g prettier@3.9.10
+          prettier --version
 
       - name: Test Rust
         run: cargo test --workspace --locked --no-fail-fast
@@ -240,12 +254,26 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # Schema generation pipes Lua through StyLua from PATH
-      # (scripts/generate_schema.rs:579-599); the native lanes run outside
-      # Nix, so provision the mandated pin here. cargo install needs no host
-      # binary and lands on PATH via the toolchain's cargo bin dir.
+      # Schema generation pipes Lua through StyLua and JSON/TS through
+      # Prettier, both from PATH (scripts/generate_schema.rs:579-599 and
+      # :625-642); the native lanes run outside Nix, so provision the
+      # mandated pins here. cargo install needs no host binary and lands on
+      # PATH via the toolchain's cargo bin dir.
       - name: Install StyLua 2.6.0
         run: cargo install stylua --version 2.6.0 --locked --features lua54,luajit,luau
+
+      # Node comes from the pinned setup-node action (same pin as
+      # release.yml/publish.yml) rather than the runner image, so the npm
+      # install below runs against a known toolchain. The global install
+      # lands on PATH for subsequent steps, where run_prettier resolves it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install Prettier 3.9.10
+        run: |
+          npm install -g prettier@3.9.10
+          prettier --version
 
       - name: Test Rust
         run: cargo test --workspace --locked --no-fail-fast
