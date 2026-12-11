@@ -414,6 +414,10 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
   - Done: `11510c0` (gate `P`/`k` via `MenuStatus::Disabled`, refuse in the two setters) + `f84fbe6` (regenerated schema/client declarations)
   - Verified: `make test-rust FILTER="--test config --test menus --test keymap --test docs_generation"` @ `11510c0` → `ok: rust`; A4: KEYMAPS §5.4.7 + CONFIGURATION §Server document the rich-client-owned rows and where keymaps live instead.
 
+- [ ] **Fix latest CI failures.** Ad hoc batch (2026-12-11, Parts 1–3, do not tick until Part 3). Part 1 (this change): provision pinned StyLua 2.6.0 on both native Rust lanes and run their Test Rust steps with `--no-fail-fast` so later binaries are no longer concealed; evidence `docs/evidence/latest-ci-native-stylua.md`. Remaining for later parts: `ui-test` `commit-head-operations` (`Unstaged changes (0)` wait) and the three informational Windows `plain_harness` gate failures; full hosted green still pending user-triggered CI.
+  - Part 1 evidence: `docs/evidence/latest-ci-native-stylua.md`.
+  - Part 1 commit: `cb2d9a6`.
+
 ## Bugfix
 
 - [x] **UI-COMPACT-SCENARIO-EXPECTATIONS — Update native scenarios for collapsed menu arguments.** Full `make test` at `3f93f27` fails five 80x24 scenarios because the first bare `-` now expands collapsed Arguments instead of starting a prefix, and `log-view` waits on text already present in the enriched status header (`build/test-logs/ui-test.7LSggf`). Update only the affected scenario expectations: `chord-prefix` expands before its pending-prefix assertion, `flag-colours`/`latency-menu-open`/`commit-head-operations` expand before their `- <arg>` sequences, and `log-view` waits for a log-only subject before snapshotting. Preserve every assertion and do not change product behavior. test: the five `make ui-file` targets pass. check: full `make test` is green afterward.
