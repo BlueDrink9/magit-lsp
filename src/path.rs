@@ -138,7 +138,7 @@ mod tests {
         // An existing input uses the shared filesystem resolution.
         assert_eq!(
             canonical_existing(dir.path()).expect("canonical_existing"),
-            std::fs::canonicalize(dir.path()).expect("canonicalize")
+            strip_verbatim(std::fs::canonicalize(dir.path()).expect("canonicalize"))
         );
         // A missing input stays an error instead of becoming a lexical
         // success: the fallback helper accepts this same input verbatim, so
