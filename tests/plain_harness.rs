@@ -2013,12 +2013,35 @@ fn plain_gate_background_refresh_preserves_todo_offer_without_rich_notifications
         client.server.stderr_text()
     );
     assert!(result["error"].is_null(), "{result}");
-    assert_eq!(
-        repo.git(&["log", "--reverse", "--format=%s"]),
-        "watcher base\nkeep replay\n"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD^"]), base);
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    if cfg!(unix) {
+        assert_eq!(
+            repo.git(&["log", "--reverse", "--format=%s"]),
+            "watcher base\nkeep replay\n"
+        );
+        assert_eq!(repo.git(&["rev-parse", "HEAD^"]), base);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    } else {
+        // Non-Unix has no editor bridge, so the prepared submit is refused
+        // before Git runs: the repository keeps all three commits.
+        assert!(
+            result["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "message"
+                    && effect["text"] == "Rebase failed: the editor bridge is not running"),
+            "{result}"
+        );
+        assert_eq!(
+            repo.git(&["log", "--reverse", "--format=%s"]),
+            "watcher base\nkeep replay\ndrop replay\n"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert!(
+            !plain_code_actions(&mut client, &uri, 0).is_empty(),
+            "transport still serves after the refusal"
+        );
+    }
     plain_gate_finish(client);
 }
 
@@ -2275,32 +2298,52 @@ fn plain_gate_rebase_selected_base_edited_todo_continue_and_cancel() {
     }
     assert!(execute_plain_action(&mut client, drop)["error"].is_null());
     plain_gate_run(&mut client, &uri, "first replay", "rebase.todo-edit", None);
-    plain_gate_run(
+    let submitted = plain_gate_run(
         &mut client,
         &uri,
         "first replay",
         "rebase.todo-submit",
         None,
     );
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), first);
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
-    assert!(repo.path().join(".git/rebase-merge").exists());
-    plain_gate_run(&mut client, &uri, "", "open.rebase", None);
-    plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("r"));
-    assert_eq!(
-        repo.git(&["log", "--reverse", "--format=%s"]),
-        "selected base\nfirst replay\nlast replay\n"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), base);
-    assert_eq!(
-        repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]),
-        "f.txt\none\nthree\n"
-    );
-    assert_eq!(repo.git(&["show", "HEAD:f.txt"]), "base\n");
-    assert_eq!(repo.git(&["show", "HEAD:one"]), "one\n");
-    assert_eq!(repo.git(&["show", "HEAD:three"]), "three\n");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
-    assert!(!repo.path().join(".git/rebase-merge").exists());
+    if cfg!(unix) {
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), first);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert!(repo.path().join(".git/rebase-merge").exists());
+        plain_gate_run(&mut client, &uri, "", "open.rebase", None);
+        plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("r"));
+        assert_eq!(
+            repo.git(&["log", "--reverse", "--format=%s"]),
+            "selected base\nfirst replay\nlast replay\n"
+        );
+        assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), base);
+        assert_eq!(
+            repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]),
+            "f.txt\none\nthree\n"
+        );
+        assert_eq!(repo.git(&["show", "HEAD:f.txt"]), "base\n");
+        assert_eq!(repo.git(&["show", "HEAD:one"]), "one\n");
+        assert_eq!(repo.git(&["show", "HEAD:three"]), "three\n");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+    } else {
+        // Non-Unix has no editor bridge, so the prepared submit is refused
+        // before Git runs: the repository keeps its exact pre-submit state.
+        assert!(
+            submitted["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "message"
+                    && effect["text"] == "Rebase failed: the editor bridge is not running"),
+            "{submitted}"
+        );
+        assert_eq!(plain_gate_state(&repo), before);
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+        assert!(
+            !plain_code_actions(&mut client, &uri, 0).is_empty(),
+            "transport still serves after the refusal"
+        );
+    }
     plain_gate_finish(client);
 }
 
@@ -2324,76 +2367,96 @@ fn plain_gate_rebase_conflict_is_readable_and_abort_restores_exact_state() {
         "rebase.todo-submit",
         None,
     );
-    assert!(
-        result["result"]["effects"]
-            .as_array()
+    if cfg!(unix) {
+        assert!(
+            result["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "message"
+                    && effect["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty())),
+            "{result}"
+        );
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), base);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "UU f.txt\n");
+        assert_eq!(repo.git(&["show", ":1:f.txt"]), "first\n");
+        assert_eq!(repo.git(&["show", ":2:f.txt"]), "base\n");
+        assert_eq!(repo.git(&["show", ":3:f.txt"]), "second\n");
+        assert_eq!(repo.git(&["rev-parse", "REBASE_HEAD"]).trim(), second);
+        assert!(fs::read_to_string(repo.path().join("f.txt"))
             .unwrap()
-            .iter()
-            .any(|effect| effect["type"] == "message"
-                && effect["text"]
-                    .as_str()
-                    .is_some_and(|text| !text.trim().is_empty())),
-        "{result}"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), base);
-    assert_eq!(repo.git(&["status", "--porcelain"]), "UU f.txt\n");
-    assert_eq!(repo.git(&["show", ":1:f.txt"]), "first\n");
-    assert_eq!(repo.git(&["show", ":2:f.txt"]), "base\n");
-    assert_eq!(repo.git(&["show", ":3:f.txt"]), "second\n");
-    assert_eq!(repo.git(&["rev-parse", "REBASE_HEAD"]).trim(), second);
-    assert!(fs::read_to_string(repo.path().join("f.txt"))
-        .unwrap()
-        .starts_with("<<<<<<< HEAD\nbase\n=======\nsecond\n>>>>>>> "));
-    plain_gate_run(&mut client, &uri, "", "open.rebase", None);
-    plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("a"));
-    assert_eq!(plain_gate_state(&repo), before);
+            .starts_with("<<<<<<< HEAD\nbase\n=======\nsecond\n>>>>>>> "));
+        plain_gate_run(&mut client, &uri, "", "open.rebase", None);
+        plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("a"));
+        assert_eq!(plain_gate_state(&repo), before);
 
-    // Resolve the same conflict and continue through offered Plain actions.
-    plain_gate_plan(&mut client, &uri, "conflict base");
-    plain_gate_run(&mut client, &uri, "first change", "rebase.todo-drop", None);
-    plain_gate_run(&mut client, &uri, "second change", "rebase.todo-up", None);
-    plain_gate_run(
-        &mut client,
-        &uri,
-        "second change",
-        "rebase.todo-submit",
-        None,
-    );
-    assert_eq!(repo.git(&["status", "--porcelain"]), "UU f.txt\n");
-    fs::write(repo.path().join("f.txt"), "resolved\n").unwrap();
-    // Conflict rows need not render resolved file text. The structured section
-    // action stages the tracked resolution without waiting for a text change.
-    plain_gate_run(&mut client, &uri, "Unstaged changes", "status.stage", None);
-    // A silently skipped stage leaves the conflict unresolved and would only
-    // surface later as a failed continue: assert the index holds the resolution.
-    assert_eq!(repo.git(&["show", ":f.txt"]), "resolved\n");
-    assert!(
-        !repo.git(&["status", "--porcelain"]).contains("UU f.txt"),
-        "stage left the conflict unresolved: {}",
-        repo.git(&["status", "--porcelain"])
-    );
-    plain_gate_run(&mut client, &uri, "", "open.rebase", None);
-    let continued = plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("r"));
-    // A failed continue reports a warn message; a successful one has no message
-    // effects at all (tests/server_async.rs:1829-1832).
-    assert!(
-        !continued["result"]["effects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|effect| effect["type"] == "message"),
-        "continue reported a message effect: {continued}"
-    );
-    assert_eq!(
-        repo.git(&["log", "--reverse", "--format=%s"]),
-        "conflict base\nsecond change\n"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD^"]), base);
-    assert_eq!(repo.git(&["show", "HEAD:f.txt"]), "resolved\n");
-    assert_eq!(fs::read(repo.path().join("f.txt")).unwrap(), b"resolved\n");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
-    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
-    assert!(!repo.path().join(".git/rebase-merge").exists());
+        // Resolve the same conflict and continue through offered Plain actions.
+        plain_gate_plan(&mut client, &uri, "conflict base");
+        plain_gate_run(&mut client, &uri, "first change", "rebase.todo-drop", None);
+        plain_gate_run(&mut client, &uri, "second change", "rebase.todo-up", None);
+        plain_gate_run(
+            &mut client,
+            &uri,
+            "second change",
+            "rebase.todo-submit",
+            None,
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "UU f.txt\n");
+        fs::write(repo.path().join("f.txt"), "resolved\n").unwrap();
+        // Conflict rows need not render resolved file text. The structured section
+        // action stages the tracked resolution without waiting for a text change.
+        plain_gate_run(&mut client, &uri, "Unstaged changes", "status.stage", None);
+        // A silently skipped stage leaves the conflict unresolved and would only
+        // surface later as a failed continue: assert the index holds the resolution.
+        assert_eq!(repo.git(&["show", ":f.txt"]), "resolved\n");
+        assert!(
+            !repo.git(&["status", "--porcelain"]).contains("UU f.txt"),
+            "stage left the conflict unresolved: {}",
+            repo.git(&["status", "--porcelain"])
+        );
+        plain_gate_run(&mut client, &uri, "", "open.rebase", None);
+        let continued = plain_gate_run(&mut client, &uri, "Rebase", "menu.run-action", Some("r"));
+        // A failed continue reports a warn message; a successful one has no message
+        // effects at all (tests/server_async.rs:1829-1832).
+        assert!(
+            !continued["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "message"),
+            "continue reported a message effect: {continued}"
+        );
+        assert_eq!(
+            repo.git(&["log", "--reverse", "--format=%s"]),
+            "conflict base\nsecond change\n"
+        );
+        assert_eq!(repo.git(&["rev-parse", "HEAD^"]), base);
+        assert_eq!(repo.git(&["show", "HEAD:f.txt"]), "resolved\n");
+        assert_eq!(fs::read(repo.path().join("f.txt")).unwrap(), b"resolved\n");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+    } else {
+        // Non-Unix has no editor bridge, so the prepared submit is refused
+        // before Git runs: the repository keeps its exact pre-submit state.
+        assert!(
+            result["result"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "message"
+                    && effect["text"] == "Rebase failed: the editor bridge is not running"),
+            "{result}"
+        );
+        assert_eq!(plain_gate_state(&repo), before);
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+        assert!(
+            !plain_code_actions(&mut client, &uri, 0).is_empty(),
+            "transport still serves after the refusal"
+        );
+    }
     plain_gate_finish(client);
 }
 
