@@ -58,7 +58,9 @@ Generated client references (`clients/neovim/lua/magit-lsp/types.lua`,
 `clients/neovim/lua/magit-lsp/shared.lua`, `clients/vscode/types/protocol.d.ts` and
 `clients/vscode/types/shared-lists.js`) stay eligible in every source-formatting
 mode and in the hook. `scripts/generate_schema.rs` owns their bytes:
-generation requires StyLua 2.6.0 on `PATH` and the locked Prettier from
+generation requires StyLua 2.6.0 on `PATH` (native installs:
+`cargo install stylua --version 2.6.0 --locked --features lua54,luajit,luau`,
+matching the locked Nix syntax feature set) and the locked Prettier from
 `make vscode-deps`, and the generator formats each file at creation through its
 owning formatter before comparing or writing, so `make schema-check` compares
 formatter-canonical output with them exactly. Handwritten Lua,

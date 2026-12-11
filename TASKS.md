@@ -9,6 +9,8 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Ad hoc
 
+- [ ] **Fix push-triggered native-lane failures on the 06:39Z push.** Ad hoc batch (Part 1/3, do not tick). Part 1 (this change): build pinned StyLua 2.6.0 with the locked Nix syntax feature set (`lua54,luajit,luau`) on both native Rust lanes; evidence `docs/evidence/native-lane-failures-v2-stylua.md`.
+
 - [x] **TEST-ANSI-READABILITY — Give colour-test ANSI values readable names.** User-provided (2026-11-30). Audit the colour/highlight tests and native UI evidence for raw ANSI/SGR literals. Where values are asserted directly, introduce a small shared enum, struct or set of named constants with readable diagnostics; preserve exact colour/attribute semantics and keep any genuinely low-level decoder tests explicit. test: focused harness coverage proves the named representation preserves the existing assertions and failures name the intended colour/attribute. check: inventory the touched tests and record any raw escape literals intentionally retained.
   - Done: `968f7bb`
   - Verified: `make ui-unit` @ `968f7bb` → exit 0; exact-byte helper tests, rewritten style fixtures and the no-raw-escape failure diagnostic pass. Retained raw literals are inventoried in `scripts/ui_lib/ansi.py` and the commit message. The follow-up `make helix-config-check` stopped before the changed reverse-video assertion on a stale `Head: main` expectation, tracked separately.

@@ -202,7 +202,7 @@ jobs:
       # Nix, so provision the mandated pin here. cargo install needs no host
       # binary and lands on PATH via the toolchain's cargo bin dir.
       - name: Install StyLua 2.6.0
-        run: cargo install stylua --version 2.6.0 --locked
+        run: cargo install stylua --version 2.6.0 --locked --features lua54,luajit,luau
 
       - name: Test Rust
         run: cargo test --workspace --locked --no-fail-fast
@@ -245,7 +245,7 @@ jobs:
       # Nix, so provision the mandated pin here. cargo install needs no host
       # binary and lands on PATH via the toolchain's cargo bin dir.
       - name: Install StyLua 2.6.0
-        run: cargo install stylua --version 2.6.0 --locked
+        run: cargo install stylua --version 2.6.0 --locked --features lua54,luajit,luau
 
       - name: Test Rust
         run: cargo test --workspace --locked --no-fail-fast
