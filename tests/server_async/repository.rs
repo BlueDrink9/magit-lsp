@@ -673,7 +673,7 @@ fn view_open_without_repo_path_refuses_ambiguous_workspaces() {
         .expect("an ambiguous workspace is a request error");
     assert!(message.contains("ambiguous"), "{refused}");
     for root in [a.path(), b.path()] {
-        let canonical = std::fs::canonicalize(root).unwrap();
+        let canonical = magit_lsp::path::canonical(root).unwrap();
         assert!(
             message.contains(&canonical.display().to_string()),
             "the refusal names {canonical:?}: {refused}"
