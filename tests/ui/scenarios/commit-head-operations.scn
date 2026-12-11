@@ -70,8 +70,9 @@ keys vim: g r
 wait
 keys: c
 wait screen contains "Reword"
-wait
+wait settled
 keys: e
+wait settled
 wait screen contains "Staged changes (0)"
 expect screen not-contains "Please enter the commit message"
 snapshot: extend-staged-no-editor
@@ -88,9 +89,11 @@ keys: -
 wait
 expect screen contains " Arguments"
 keys: - a
-wait
+wait settled
+wait screen contains "(--all)  [x]"
 snapshot: extend-all-option
 keys: e
+wait settled
 wait screen contains "Unstaged changes (0)"
 snapshot: extend-tracked-all
 keys: ":lua assert(not require('magit-lsp.view').current().document)" Enter
