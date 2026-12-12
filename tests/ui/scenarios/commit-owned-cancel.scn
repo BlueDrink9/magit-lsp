@@ -15,19 +15,17 @@ wait
 keys: c
 wait state idle == false
 snapshot: committing
-keys: ":lua local d=require('magit-lsp.debug'); assert(vim.wait(2000,function() local n=0; for t,p in pairs(d.state.progress) do if p.title=='Git' and p.message=='commit' then n=n+1; vim.g.cancel_token=t end end; return vim.fn.filereadable('.git/cancel-ready')==1 and n==1 end,10)); local v=assert(require('magit-lsp.view').current()); d.trace('cancel_requested',{token=vim.g.cancel_token}); assert(vim.lsp.get_client_by_id(v.client_id):notify('window/workDoneProgress/cancel',{token=vim.g.cancel_token}))" Enter
+keys: ":lua local d=require('magit-lsp.debug'); assert(vim.wait(2000,function() local n=0; for t,p in pairs(d.state.progress) do if p.title=='Git' and p.message=='commit' then n=n+1; vim.g.cancel_token=t end end; return vim.fn.filereadable('.git/cancel-ready')==1 and n==1 end,10)); local v=assert(require('magit-lsp.view').current()); d.trace('cancel_requested',{token=vim.g.cancel_token}); vim.fn.writefile({tostring(vim.g.cancel_token)},'.git/cancel-token'); assert(vim.lsp.get_client_by_id(v.client_id):notify('window/workDoneProgress/cancel',{token=vim.g.cancel_token}))" Enter
 wait screen contains "git commit"
 snapshot: cancellation-feedback
 # Only terminal capture is safe while a hit-enter prompt blocks Neovim RPC.
 # Dismiss an observed prompt, never send Enter into normal status mappings.
 sh: session=$(python3 -c 'import json; print(json.load(open("../state.json"))["tmux"])'); if tmux -L "$session" capture-pane -p -t magit | grep -Fq 'Press ENTER or type command to continue'; then tmux -L "$session" send-keys -t magit Enter; fi
-wait
 expect screen not-contains "Committing"
 expect screen contains "Staged changes (1)"
 snapshot: cancelled
-keys: ":lua local d=require('magit-lsp.debug'); local n={begin=0,report=0,['end']=0}; for _,e in ipairs(d.progress_events) do if e.token==vim.g.cancel_token then n[e.kind]=n[e.kind]+1; if e.kind=='report' then assert(e.message=='Cancelling…' and e.cancellable==false,'expected cancellation acknowledgement') end end end; assert(n.begin==1 and n.report==1 and n['end']==1,'expected one cancellation lifecycle'); local m=table.concat(d.notifications,'\n'); assert(m:find('`git commit` failed.',1,true),'expected readable git failure'); d.trace('cancel_feedback_checked',{token=vim.g.cancel_token,notifications=d.notifications})" Enter
-wait
-sh: test "$(git rev-parse HEAD)" = "$(cat .git/cancel-before)" && test -f .git/cancel-terminated
+keys: ":lua local d=require('magit-lsp.debug'); assert(vim.wait(2000,function() local p=d.state.progress[vim.g.cancel_token]; local m=table.concat(d.notifications,'\\n'); return p==nil and m:find('`git commit` failed.',1,true)~=nil end,10),'cancellation did not finish with readable Git feedback'); d.trace('cancel_feedback_checked',{token=vim.g.cancel_token,notifications=d.notifications})" Enter
+sh: trace=$(python3 -c 'import json; print(json.load(open("../state.json"))["trace"])'); test "$(git rev-parse HEAD)" = "$(cat .git/cancel-before)" && test -f .git/cancel-terminated && python3 ../../../../../scripts/ui_lib/commit_cancel_evidence.py "$trace" ../cancel.trace.jsonl ../../../commit-owned-cancel/standard-80x24/cancel-counts.txt "$(cat .git/cancel-token)"
 sh: rm .git/hooks/pre-commit
 keys: c
 wait
@@ -46,5 +44,5 @@ expect screen not-contains "Committing"
 snapshot: next-commit
 sh: test "$(git log -1 --format=%s)" = 'After progress cancellation'
 expect no_message /E5108|Error executing lua|expected one cancellation/
-keys: ":lua local d=require('magit-lsp.debug'); d.trace('cancel_scenario_complete',{token=vim.g.cancel_token}); local dir=assert(vim.env.MAGIT_LSP_UI_ARTIFACTS,'MAGIT_LSP_UI_ARTIFACTS is not set'); vim.fn.mkdir(dir,'p'); vim.fn.writefile(vim.fn.readfile(vim.env.MAGIT_LSP_TRACE),dir..'/cancel.trace.jsonl')" Enter
+keys: ":lua local d=require('magit-lsp.debug'); d.trace('cancel_scenario_complete',{token=vim.g.cancel_token})" Enter
 wait
