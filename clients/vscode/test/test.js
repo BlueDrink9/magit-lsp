@@ -21,7 +21,7 @@ const noVisionPolicy = require("./no-vision");
 const { warning, resolveCommand, protocolError } = require("../lib/version");
 const { createVersionFixture } = require("./e2e/version-fixture");
 const { selectSuiteMode, withSuiteMode } = require("./e2e/focused-mode");
-const { suiteResult, failureText } = require("./e2e/launcher-result");
+const { suiteResult, failureText, waitForOwnedProcesses } = require("./e2e/launcher-result");
 const renderVectors = require("../../../tests/data/client-contracts.json").renders;
 const advertisementVectors = require("../../../tests/data/client-contracts.json").advertisements;
 
@@ -119,6 +119,17 @@ test("native launcher preserves suite exception and reports original failure det
   assert.match(result.error.stack, /suite exploded/);
   assert.match(failureText(result), /suite exploded/);
   assert.match(failureText(result), /Error: suite exploded/);
+});
+
+test("native artifact launcher exposes bounded owned-process cleanup", () => {
+  assert.equal(typeof waitForOwnedProcesses, "function");
+  const runner = fs.readFileSync(path.join(__dirname, "e2e", "run.mjs"), "utf8");
+  assert.match(
+    runner,
+    /stopOwned\(directory\);\s*const remainingOwnedPids = focusedArtifact\s*\? await waitForOwnedProcesses\(\(\) => ownedPids\(directory\)\)/,
+  );
+  assert.match(runner, /remainingOwnedPids\.length === 0/);
+  assert.match(runner, /result\.status === 0 && evidenceReady/);
 });
 
 test("mismatched extension fixture isolates manifest version, runtime and cleanup", () => {
@@ -1144,6 +1155,19 @@ if (failures.length > 0) {
 const asyncStarted = Date.now();
 require("./open.test")()
   .then(async () => {
+    let observations = 0;
+    const drained = await waitForOwnedProcesses(
+      () => {
+        observations += 1;
+        return observations < 3 ? [3887] : [];
+      },
+      20,
+      1,
+    );
+    assert.deepEqual(drained, []);
+    assert.equal(observations, 3, "cleanup observes the post-kill process exit");
+    const survivors = await waitForOwnedProcesses(() => [3887], 3, 1);
+    assert.deepEqual(survivors, [3887], "a process that survives the deadline remains a failure");
     await require("./open.test").menuDocumentMode();
     await require("./open.test").protocolAdmission();
     await require("./open.test").serverStartup();

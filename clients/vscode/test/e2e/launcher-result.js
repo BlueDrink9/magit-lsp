@@ -16,4 +16,15 @@ function failureText(result) {
   return `${result.error.message}\n${result.error.stack}`;
 }
 
-module.exports = { suiteResult, failureText };
+/** Wait briefly for killed editor-owned processes to disappear from process listings. */
+async function waitForOwnedProcesses(listOwnedPids, timeoutMs = 2000, pollMs = 50) {
+  const deadline = Date.now() + timeoutMs;
+  let pids = listOwnedPids();
+  while (pids.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    pids = listOwnedPids();
+  }
+  return pids;
+}
+
+module.exports = { suiteResult, failureText, waitForOwnedProcesses };

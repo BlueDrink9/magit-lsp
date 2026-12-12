@@ -29,7 +29,7 @@ import { resolveCommand } from "../../lib/version.js";
 const root = resolve(import.meta.dirname, "../../../..");
 const require = createRequire(import.meta.url);
 const { selectSuiteMode, withSuiteMode } = require("./focused-mode.js");
-const { failureText } = require("./launcher-result.js");
+const { failureText, waitForOwnedProcesses } = require("./launcher-result.js");
 // This subprocess observes the isolated renderer; it never sets context keys or
 // dispatches commands. Image capture methods are explicitly forbidden.
 if (process.argv[2] === "--cdp") {
@@ -633,7 +633,9 @@ if (
   });
 }
 stopOwned(directory);
-const remainingOwnedPids = focusedArtifact ? ownedPids(directory) : [];
+const remainingOwnedPids = focusedArtifact
+  ? await waitForOwnedProcesses(() => ownedPids(directory))
+  : [];
 versionFixture?.cleanup();
 // Check the focused semantic run against what `ownedPids` can observe:
 // processes launched with this run's isolated profile/workspace paths. The
