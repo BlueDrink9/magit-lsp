@@ -32,9 +32,9 @@ def functional_evidence(target, executable, before, after):
 
 def vscode_evidence(native_before, native_after, vsix_before, vsix_after):
     """Return the exact installed-VSIX evidence bytes the downloaders consume."""
-    return ('{"ok":true,"native_before":"%s","native_after":"%s","vsix_before":"%s",'
+    return ('{"ok":true,"target":"%s","native_before":"%s","native_after":"%s","vsix_before":"%s",'
             '"vsix_after":"%s","cleanup":"target completed"}\n'
-            % (native_before, native_after, vsix_before, vsix_after)).encode()
+            % (TARGET, native_before, native_after, vsix_before, vsix_after)).encode()
 
 
 def step_blocks(text):
