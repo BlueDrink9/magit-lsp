@@ -9,6 +9,13 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Ad hoc
 
+- [x] **VSCODE-MISSING-INSTALL-EVIDENCE — Diagnose the hosted VSIX evidence failure and preserve the artifact oracle.** Part A's outer consumer fixture and evidence note were supplied in the worktree and left unstaged/untouched; Part B diagnoses run `48942872760` and waits boundedly for killed editor-owned processes before the existing strict cleanup gate. Evidence: `docs/evidence/vscode-missing-install-evidence.md`. Hosted Ubuntu proof for the failing run remains deferred.
+  - Verified A1: the uploaded VSIX evidence and completion report pass, while artifact evidence fails only on observed cleanup PID 3887; prior hosted Ubuntu acceptance is proven only for separate v0.2.0 run `46768769581`, not the failed v0.3.0 run. Citations and deterministic-vs-inferred distinction: evidence note above.
+  - Verified A2: `make vscode-unit` → exit 0; focused test `native artifact launcher exposes bounded owned-process cleanup` exercises delayed disappearance and persistent survivors, while existing `native launcher preserves suite exception and reports original failure details` keeps suite failures failing. Runner retains the installed-origin/render/process/hash/Git/cleanup evidence gates.
+  - Verified A3: `make vscode-unit` was selected because immutable executable/archive/manifest/VSIX inputs and the original workspace are absent from the uploaded evidence directory; no native rerun or hosted proof is claimed.
+  - Verified: `make vscode-unit` @ `5a96b66` → exit 0 (`ok: vscode-deps`, `ok: vscode-typecheck`, `ok: vscode-unit`).
+  - Done: `dbba8c7` (Part B; Part A files preserved without staging).
+
 - [x] **Fix three failure clusters from the 04:19Z push runs (Parts 1–3).** Part 1: Windows npm Prettier shim launch; Part 2: carry candidate target into installed-VSIX evidence with strict readiness validation; Part 3: wait for cancellation completion, independently verify Git state, and assert exact-token lifecycle from complete trace. Evidence: `docs/evidence/0419-ci-prettier.md` (implementation `e595339`), `docs/evidence/0419-release-readiness.md` (implementation `a6e7647`), and `docs/evidence/0419-ci-commit-owned-cancel.md` (implementation `ffd267b`). Hosted Linux rerun, Windows/macOS proof and hosted release proof deferred.
   - Done: `ffd267b`
   - Verified: `make ui-file FILE=tests/ui/scenarios/commit-owned-cancel.scn` @ `a6e7647` → exit 0 (`ok: build`, `ok: ui-file`); complete-trace token counts `begin=1 report=1 end=1`, cancellation report `Cancelling…` / non-cancellable, readable Git failure, unchanged HEAD, hook TERM, and successful next commit. Hosted/platform proof deferred.
