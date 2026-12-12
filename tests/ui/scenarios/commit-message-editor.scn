@@ -23,7 +23,7 @@ keys: i A commit from the UI
 keys: Escape
 keys standard: C-Enter
 keys vim: Z Z
-wait
+wait screen contains "Staged changes (0)"
 expect screen contains "Staged changes (0)"
 expect screen not-contains "Please enter the commit message"
 snapshot: committed
@@ -36,7 +36,7 @@ expect screen contains "git commit"
 expect screen not-contains "exit 1"
 snapshot: process-log
 keys: q
-wait
+wait screen contains "Staged changes (0)"
 expect view_stack.count == 1
 expect screen contains "Staged changes (0)"
 expect no_message /failed|error/

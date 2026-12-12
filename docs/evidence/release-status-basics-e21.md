@@ -5,17 +5,17 @@ Base: `a0bd8ee`. Failing run: macOS arm64 release artifact SHA-256
 `status-basics [standard 80x24]` → `expect: wait timed out`
 (`/tmp/nfunc/_temp/native-functional-neovim.log:39-65`).
 
-## Failing step (VERIFIED from the failure screen)
+## Failure evidence and remaining ambiguity
 
 The failure screen shows `Staged changes (1)` with `M f.txt` fully staged,
 `Unstaged changes (1)` with `M g.txt`, and `E21: Cannot make changes,
 'modifiable' is off` on the command line. That is byte-for-byte the
 post-hunk-stage state (`staged-hunk.screen`): the `s` stage keys were
-processed and the staged render was published, yet the following bare `wait`
-(`status-basics.scn:53`, after `keys standard: s`) never saw `idle()` true
-within 2000 ms. A bare-wait timeout after any other step would show a
-different staged/unstaged split, so the timed-out wait is the post-staging
-one, not the earlier fold/unstage waits and not the later stash-block waits.
+processed and the staged render was published. This identifies the rendered
+state at failure, but not which wait timed out: multiple later checkpoints can
+show the same state, including the stash-refresh block. The earlier inference
+that the post-staging wait was uniquely identified was too strong; the released
+log has no per-step trace that distinguishes that wait from the later ones.
 
 ## E21 is expected, not the cause (VERIFIED)
 
@@ -45,20 +45,27 @@ than Neovim RPC, so it is independent of that ambiguity.
 
 ## Repair (scenario-local only)
 
-`status-basics.scn:53`: bare `wait` → `wait screen contains
-"Staged changes (1)"` (existing `expect` + `snapshot: staged-hunk` kept
-verbatim). The text `Staged changes (1)` is reachable only when the server
-applied the stage and published the staged render — a dropped or refused `s`
-leaves `Staged changes (0)` and times out — so the barrier catches a missing
-operation, not just eventual idle. No Lua was added, so no `no_message`
-guard applies; no production or shared-harness code changed. The
-before-edit document oracle and the stash refresh/fold/expand checks are
-untouched.
+`status-basics.scn:63`: remove the bare idle wait immediately after the durable
+`wait screen contains "Staged changes (1)"` barrier. The subsequent explicit
+stash refresh and seeded-stash state check remain in order. The commit scenario
+uses `Staged changes (0)` screen barriers after confirmation and on return from
+the process log; the post-confirm barrier cannot pass if confirmation was
+dropped because the fixture starts with one staged change. Existing editor,
+process-log, stack, and no-error assertions remain. No production or shared
+harness code changed. The original post-stage wait replacement described below
+was a prior repair, not proof of the exact hosted failing line.
 
 ## Verification (Linux)
 
-- `make ui-file FILE=tests/ui/scenarios/status-basics.scn` → exit 0
-  (`ok: build`, `ok: ui-file`); default combo standard 80x24.
+- Base `89d208d`; `make ui-file FILE="tests/ui/scenarios/status-basics.scn
+  tests/ui/scenarios/commit-message-editor.scn"` → exit 0 (`ok: build`,
+  `ok: ui-file`). This is Linux debug evidence, not hosted release-artifact
+  evidence. Text outputs: `build/ui/status-basics/standard-80x24/staged-hunk.screen`,
+  `build/ui/status-basics/standard-80x24/stashes.screen`, and
+  `build/ui/commit-message-editor/standard-80x24/{committed,process-log}.screen`;
+  the commit screen records the committed state, and process-log screen records
+  the successful invocation. Hosted macOS arm64 proof remains deferred; no
+  readiness checkout validation is claimed.
 - Fresh `staged-hunk.screen`/`.ansi` and `stashes.screen`/`.ansi` rewritten
   under `build/ui/status-basics/`; owned tmux session stopped
   (`tmux -L magit-ui ls` → no socket); no owned `magit-lsp`/Neovim UI

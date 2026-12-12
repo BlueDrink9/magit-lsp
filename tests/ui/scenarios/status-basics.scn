@@ -60,7 +60,6 @@ snapshot: staged-hunk
 # only its own file so the staged hunk above is untouched. The explicit
 # refresh (not the watcher) publishes the stash, so the later assertions
 # never race the background refresh.
-wait
 sh: printf 'stash seed\n' > stash-seed.txt; git add stash-seed.txt; git stash push -qm "seeded stash" -- stash-seed.txt
 keys vim: g r
 keys standard: g
