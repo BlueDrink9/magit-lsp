@@ -31,7 +31,7 @@ FUNCTIONAL_EVIDENCE = (
     '"rebase_interactive"],"neovim_scenarios":["status-basics.scn",'
     '"commit-message-editor.scn"],"cleanup":"make targets completed"}\n')
 VSCODE_EVIDENCE = (
-    '{"ok":true,"native_before":"%s","native_after":"%s","vsix_before":"%s",'
+    '{"ok":true,"target":"%s","native_before":"%s","native_after":"%s","vsix_before":"%s",'
     '"vsix_after":"%s","cleanup":"target completed"}\n')
 RUST_FILTER = 'FILTER=--test server_async --test editor_bridge --test rebase_interactive'
 SKIP_PATTERN = re.compile(r'([0-9]+ ignored|skipped)')
@@ -183,6 +183,7 @@ def run_vscode_acceptance(args):
 
     def prepare():
         handoff = read_json(args.handoff)
+        state['target'] = handoff['target']
         state['archive'] = Path(handoff['archive'])
         state['manifest'] = Path(handoff['manifest'])
         state['binary'] = extract_candidate(state['archive'], args.binary_dir)
@@ -211,7 +212,7 @@ def run_vscode_acceptance(args):
 
     def write_evidence():
         evidence.write_text(VSCODE_EVIDENCE % (
-            state['native_before'], state['native_after'],
+            state['target'], state['native_before'], state['native_after'],
             state['vsix_before'], state['vsix_after']), encoding='utf-8')
 
     for phase, action in (('prepare', prepare), ('sha-precheck', sha_precheck),

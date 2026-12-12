@@ -9,7 +9,7 @@ Gate rationale (2026-11-19): revalidate Phase 6 closure after accumulated 51-fil
 
 ## Ad hoc
 
-- [ ] **Fix three failure clusters from the 04:19Z push runs (Parts 1–3).** Part 1: make the schema generator launch the Windows npm Prettier shim explicitly; preserve non-Windows launch and the formatter pipeline. Evidence: `docs/evidence/0419-ci-prettier.md`. Hosted Windows/macOS proof deferred.
+- [ ] **Fix three failure clusters from the 04:19Z push runs (Parts 1–3).** Part 1: make the schema generator launch the Windows npm Prettier shim explicitly; preserve non-Windows launch and the formatter pipeline. Evidence: `docs/evidence/0419-ci-prettier.md`. Part 2: carry the candidate target into successful installed-VSIX evidence and retain strict readiness validation. Evidence: `docs/evidence/0419-release-readiness.md`; local `make release-automation-check` passed. Hosted release and Windows/macOS proof deferred. This Part 2 record does not tick the combined batch.
 
 - [x] **Replace release UI idle waits with durable scenario barriers.** Scenario-only repair: removed the redundant status-basics idle barrier after the staged-hunk screen barrier; commit confirmation and process-log return now wait for the clean staged section. Retained stash refresh/fold/expand, editor, commit log, stack, and error assertions. Corrected `docs/evidence/release-status-basics-e21.md`: the macOS failure screen does not identify a unique timed-out wait, and Linux debug verification is not hosted macOS or readiness-checkout proof.
   - Done: `2402efc`

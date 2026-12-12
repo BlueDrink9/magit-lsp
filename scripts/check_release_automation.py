@@ -39,6 +39,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch as mock_patch
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1267,12 +1269,15 @@ def check_aggregate_gate(block, name, expected_needs):
     def allowed_use(line):
         rest = line[2:].strip() if line.startswith('- ') else line
         return (rest.startswith(f'uses: {DOWNLOAD_ARTIFACT} ')
-                or rest.startswith(f'uses: {SETUP_PYTHON}'))
+                or rest.startswith(f'uses: {SETUP_PYTHON}')
+                or rest.startswith('uses: actions/checkout@'))
 
     allowed = [line for line in uses if allowed_use(line)]
-    if len(uses) != len(allowed) or len(uses) > 2 or (uses and name != RELEASE_READINESS_JOB):
+    if len(uses) != len(allowed) or len(uses) > 3 or (uses and name != RELEASE_READINESS_JOB):
         fail(f'build workflow: {name} must not run an action or build step')
-    for forbidden in ('checkout@', 'make ', 'vsce ', 'npm ', 'pnpm ', 'cargo ',
+    if name != RELEASE_READINESS_JOB and 'checkout@' in code:
+        fail(f'build workflow: {name} must not build, install or package (checkout)')
+    for forbidden in ('make ', 'vsce ', 'npm ', 'pnpm ', 'cargo ',
                       'setup-node'):
         if forbidden in code:
             fail(f'build workflow: {name} must not build, install or package '
@@ -4197,6 +4202,68 @@ def run_self_tests():
 
     coherent_evidence = readiness_evidence_fixture()
     validate_readiness_evidence(coherent_evidence)
+    # Exercise the real VSCode evidence producer with only artifact/tool
+    # boundaries stubbed, then validate the same downloaded layout as CI.
+    from scripts import run_release_consumer_checks as consumer_checks
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        for _, target in NATIVE_MATRIX:
+            host = root / target
+            host.mkdir()
+            digest = hashlib.sha256(target.encode()).hexdigest()
+            archive = host / 'candidate.tar.gz'
+            manifest = host / 'manifest.json'
+            binary = host / 'magit-lsp'
+            vsix = host / 'candidate.vsix'
+            for path in (archive, manifest, binary, vsix):
+                path.write_bytes(b'fixture')
+            handoff = host / 'handoff.json'
+            handoff.write_text(json.dumps({'target': target, 'archive': str(archive),
+                                           'manifest': str(manifest)}), encoding='utf-8')
+            evidence_path = host / 'native-vscode-evidence.json'
+            args = SimpleNamespace(handoff=handoff, evidence=evidence_path,
+                                   binary_dir=host / 'binary', vsix_dir=host)
+            with mock_patch.object(consumer_checks, 'extract_candidate',
+                              return_value=binary), \
+                    mock_patch.object(consumer_checks, 'candidate_version', return_value='1.0.0'), \
+                    mock_patch.object(consumer_checks.native, 'digest',
+                                 side_effect=lambda path: digest if Path(path) == binary else 'b' * 64), \
+                    mock_patch.object(consumer_checks, 'make_binary', return_value='make'), \
+                    mock_patch.object(consumer_checks.subprocess, 'run'):
+                consumer_checks.run_vscode_acceptance(args)
+            vscode_record = json.loads(evidence_path.read_text(encoding='utf-8'))
+            if vscode_record.get('target') != target:
+                fail(f'self-test: VSCode producer omitted target {target}')
+            for record in coherent_evidence:
+                if record['target'] == target and record['family'] != 'vscode':
+                    filename = READINESS_EVIDENCE[record['family']][1]
+                    (host / filename).write_text(json.dumps(record), encoding='utf-8')
+            evidence_path.rename(host / READINESS_EVIDENCE['vscode'][1])
+        collect_readiness_evidence(root)
+        vscode_path = root / NATIVE_MATRIX[0][1] / READINESS_EVIDENCE['vscode'][1]
+        original = vscode_path.read_text(encoding='utf-8')
+        missing_target = json.loads(original)
+        missing_target.pop('target')
+        vscode_path.write_text(json.dumps(missing_target), encoding='utf-8')
+        expect_check('collector rejects missing VSCode target', collect_readiness_evidence,
+                     root, expected='unknown target None')
+        vscode_path.write_text(original, encoding='utf-8')
+        duplicate = vscode_path.parent / 'duplicate' / vscode_path.name
+        duplicate.parent.mkdir()
+        duplicate.write_text(original, encoding='utf-8')
+        expect_check('collector rejects duplicate VSCode identity', collect_readiness_evidence,
+                     root, expected='duplicate vscode evidence')
+        duplicate.unlink()
+        duplicate.parent.rmdir()
+        vscode_path.unlink()
+        expect_check('collector rejects missing VSCode family/target record',
+                     collect_readiness_evidence, root, expected='missing vscode evidence')
+        vscode_path.write_text(original, encoding='utf-8')
+        unexpected_target = json.loads(original)
+        unexpected_target['target'] = 'unexpected-target'
+        vscode_path.write_text(json.dumps(unexpected_target), encoding='utf-8')
+        expect_check('collector rejects unexpected VSCode target', collect_readiness_evidence,
+                     root, expected='unknown target')
     for family in READINESS_EVIDENCE:
         for _, target in NATIVE_MATRIX:
             for state in READINESS_NON_SUCCESS:
