@@ -624,7 +624,11 @@ fn run_stylua(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result
 /// falling back to unformatted text.
 fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Result<String> {
     let config = repo_root.join(".prettierrc.json");
-    let mut child = Command::new("prettier")
+    #[cfg(windows)]
+    let executable = "prettier.cmd";
+    #[cfg(not(windows))]
+    let executable = "prettier";
+    let mut child = Command::new(executable)
         .args([
             "--config",
             &config.to_string_lossy(),
@@ -639,7 +643,7 @@ fn run_prettier(repo_root: &Path, output_path: &str, raw: &str) -> std::io::Resu
         .map_err(|error| {
             std::io::Error::new(
                 error.kind(),
-                format!("cannot run prettier from PATH (install Prettier 3.9.10, or use the flake dev shell on Linux): {error}"),
+                format!("cannot run {executable} from PATH (install Prettier 3.9.10, or use the flake dev shell on Linux): {error}"),
             )
         })?;
     child
